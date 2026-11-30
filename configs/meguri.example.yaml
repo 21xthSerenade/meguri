@@ -20,6 +20,11 @@ providers:
     keys:
       - gsk-REPLACE-WITH-YOUR-GROQ-KEY
     discover: true
+    # kind groups the provider on the dashboard: "api-key" (default),
+    # "oauth" or "free-tier". Only "api-key" is built out in v4 — the
+    # other two are accepted so the shape is ready, nothing acts on
+    # them yet.
+    kind: api-key
 
   - name: gemini
     type: gemini
@@ -49,6 +54,16 @@ router:
     auto: [groq, gemini, openai, anthropic]
     fast: [groq, gemini]
     smart: [anthropic, openai]
+
+# Estimated cost: USD per 1 million tokens, split into input and output.
+# Meguri shows the estimated cost of each request in the dashboard —
+# labelled "estimated, not a bill", because it is just tokens × these
+# numbers, not a live lookup. The numbers below are EXAMPLES ONLY —
+# copy the real prices from each provider's pricing page. A model with
+# no entry has no estimated cost (the dashboard shows "—").
+prices:
+  openai/gpt-oss-120b: { input: 0.15, output: 0.60 }  # CONTOH
+  gemini-3.8-flash: { input: 0.10, output: 0.40 }  # CONTOH
 
 # Token pools: daily token limits per model (or shared across models).
 # Providers never tell Meguri how much quota is left through their APIs,

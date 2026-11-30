@@ -26,15 +26,22 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   model list at startup and refreshes it every 6 hours, so new models
   show up and retired ones disappear with no config edits. A static
   list still works if you prefer it.
-- **Local dashboard** — sidebar pages for overview, providers, models, keys,
-  routing and requests, plus a playground to try a prompt without code.
-  Provider status, usage counts, recent requests, and add/remove keys
-  without editing files.
+- **Local dashboard** — sidebar pages for overview, requests, providers,
+  models, API keys, combos, quota and connect, plus a playground to try
+  a prompt without code. Providers show their official brand icon, a
+  click opens a detail page with keys, models and usage; the overview
+  shows the endpoint, a Today / 7D / 30D filter and an estimated cost
+  per request; the quota page shows your daily token pools with a reset
+  countdown; the connect page has copy-paste guides for Claude Code,
+  OpenCode and curl. Keys are added and removed without editing files.
 - **Per-model token usage** — every request is counted per concrete model,
-  and the dashboard shows tokens used and remaining per model and per
-  provider. Limits come from `token_pools` in your config (providers do
-  not report remaining quota through their APIs), reset daily, and models
-  that share one quota share one bar.
+  split into input and output tokens, and the dashboard shows tokens
+  used and remaining per model and per provider, with an estimated cost
+  from the optional `prices` table in your config (labelled "estimated,
+  not a bill"; a model without a price shows "—"). Limits come from
+  `token_pools` in your config (providers do not report remaining quota
+  through their APIs), reset daily, and models that share one quota
+  share one bar.
 - **Boring on purpose** — small packages, one job each, no framework
   magic. See [Architecture](#architecture).
 
@@ -110,6 +117,17 @@ router:
 ```
 
 - `providers[].type` — one of `openai`, `gemini`, `groq`, `anthropic`.
+- `providers[].kind` — optional grouping for the dashboard: `api-key`
+  (default), `oauth` or `free-tier`. v4 only builds the "API Key
+  Providers" group; the other kinds are accepted so the shape is ready,
+  but nothing acts on them yet.
+- `prices` — optional per-model price table (top level, keyed by model
+  id) in USD per 1 million tokens, `{input, output}`. The dashboard
+  multiplies each request's input/output tokens by these numbers and
+  shows an estimated cost, labelled "estimated, not a bill". A model
+  with no entry shows "—" instead of a guessed number. See the example
+  config (numbers there are examples only — copy the real prices from
+  each provider's pricing page).
 - `providers[].discover` — when `true`, Meguri asks the provider for its
   current model list at startup and re-fetches it every 6 hours (change
   with `discover_refresh: "30m"` / `"12h"`, or `"0"` for startup only),
@@ -156,6 +174,15 @@ The rule that keeps this codebase small: the router and server only ever
 talk to providers through the `provider.Provider` interface. **Adding a
 provider is one new file** in `internal/provider/` — the router, server
 and dashboard never change.
+
+## Roadmap
+
+Not built yet — noted here so nobody mistakes the dashboard labels for
+features: **Round Robin** combos (rotate across models instead of
+falling back), **Smart Router** (pick a provider by cost or latency),
+**Fusion** (combine several models' answers), and **OAuth / free-tier
+providers** (Claude Code, Gemini CLI, OpenRouter, Ollama and friends).
+v4 ships Fallback combos only.
 
 ## Development
 
