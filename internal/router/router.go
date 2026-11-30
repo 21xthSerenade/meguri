@@ -128,8 +128,8 @@ func (r *Router) report(a Attempt) {
 }
 
 // Chat runs one non-streaming completion, failing over to the next provider
-// on retryable errors (429, 5xx, network). Non-retryable errors (e.g. a bad
-// request) fail immediately.
+// on retryable errors (401/403 auth, 429, 5xx, network). Non-retryable
+// errors (e.g. a bad request) fail immediately.
 func (r *Router) Chat(ctx context.Context, model string, req provider.ChatRequest) (provider.ChatResponse, error) {
 	targets, err := r.resolve(model)
 	if err != nil {

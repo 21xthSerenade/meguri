@@ -93,6 +93,38 @@ func TestChatNonRetryableFailsFast(t *testing.T) {
 	}
 }
 
+func TestChatAuthErrorFailsOver(t *testing.T) {
+	calls := 0
+	first := &stubProvider{
+		name: "first", models: []string{"m"},
+		chat: func(provider.ChatRequest) (provider.ChatResponse, error) {
+			calls++
+			return provider.ChatResponse{}, &provider.StatusError{StatusCode: 401, Body: "invalid api key"}
+		},
+	}
+	second := &stubProvider{
+		name: "second", models: []string{"m"},
+		chat: func(provider.ChatRequest) (provider.ChatResponse, error) {
+			calls++
+			return okResp("second wins")
+		},
+	}
+	var attempts []Attempt
+	r := New([]provider.Provider{first, second}, []string{"first", "second"}, nil)
+	r.OnAttempt = func(a Attempt) { attempts = append(attempts, a) }
+
+	resp, err := r.Chat(context.Background(), "m", provider.ChatRequest{})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if resp.Content != "second wins" || calls != 2 {
+		t.Fatalf("resp=%q calls=%d", resp.Content, calls)
+	}
+	if len(attempts) != 2 || attempts[0].StatusCode != 401 || attempts[1].Status != "ok" {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+}
+
 func TestChatUnknownModel(t *testing.T) {
 	r := New([]provider.Provider{
 		&stubProvider{name: "only", models: []string{"m"}, chat: chatOK},

@@ -126,7 +126,8 @@ func TestStatusErrorRetryable(t *testing.T) {
 		want bool
 	}{
 		{429, true}, {500, true}, {503, true}, {0, true},
-		{400, false}, {401, false}, {404, false},
+		{401, true}, {403, true},
+		{400, false}, {404, false},
 	} {
 		se := &StatusError{StatusCode: tc.code, Body: "x"}
 		if se.Retryable() != tc.want {

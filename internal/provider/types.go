@@ -79,9 +79,14 @@ func (e *StatusError) Error() string {
 }
 
 // Retryable reports whether the failure is worth retrying on another
-// provider/key: rate limits (429), server errors (5xx) and network errors.
+// provider/key: auth errors (401/403 — this provider's key is bad, but the
+// next provider has its own key), rate limits (429), server errors (5xx)
+// and network errors. Other 4xx errors are request errors that would
+// repeat on the next provider, so they fail fast.
 func (e *StatusError) Retryable() bool {
-	return e.StatusCode == http.StatusTooManyRequests ||
+	return e.StatusCode == http.StatusUnauthorized ||
+		e.StatusCode == http.StatusForbidden ||
+		e.StatusCode == http.StatusTooManyRequests ||
 		(e.StatusCode >= 500 && e.StatusCode <= 599) ||
 		e.StatusCode == 0
 }
