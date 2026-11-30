@@ -133,7 +133,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.writeUpstreamError(w, err)
 		return
 	}
-	s.st.AddTokens(resp.Provider, resp.Model, resp.Usage.TotalTokens)
+	s.st.AddTokens(resp.Provider, resp.Model, resp.Usage)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      newCompletionID(),
 		"object":  "chat.completion",
@@ -230,7 +230,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, req pr
 		return
 	}
 	if lastUsage != nil {
-		s.st.AddTokens(servedBy, streamModel, lastUsage.TotalTokens)
+		s.st.AddTokens(servedBy, streamModel, *lastUsage)
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()

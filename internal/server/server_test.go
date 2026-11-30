@@ -74,7 +74,7 @@ router:
 	}
 	p := provider.NewOpenAI("mock", cfg.Providers[0].BaseURL, cfg.Providers[0].Keys, cfg.Providers[0].Models)
 	rt := router.New([]provider.Provider{p}, cfg.Router.Order, cfg.Router.Aliases)
-	rt.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
+	rt.OnAttempt = func(a router.Attempt) { st.Record(a) }
 	srv := New(rt, st, cfg, cfgPath, func(*config.Config) error { return nil }, ui.FS)
 	return httptest.NewServer(srv.Handler()), cfgPath
 }

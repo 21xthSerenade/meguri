@@ -64,7 +64,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("router: %v", err)
 	}
-	rt.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
+	rt.OnAttempt = func(a router.Attempt) { st.Record(a) }
 
 	// Discovery keeps auto-discovering providers' model lists fresh; it
 	// runs in the background so a slow upstream never delays startup.
@@ -79,7 +79,7 @@ func main() {
 		if err != nil {
 			return err
 		}
-		newRT.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
+		newRT.OnAttempt = func(a router.Attempt) { st.Record(a) }
 		srv.SetRouter(newRT)
 		srv.SetConfig(newCfg)
 		// The old refresh loops keep pointing at the old providers, so

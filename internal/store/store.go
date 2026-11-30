@@ -12,26 +12,41 @@ import (
 	"sync"
 	"time"
 
+	"github.com/21xthSerenade/meguri/internal/provider"
 	"github.com/21xthSerenade/meguri/internal/router"
 )
 
 // MaxLogEntries caps how many recent attempts are kept.
 const MaxLogEntries = 100
 
+// MaxHistoryDays caps how many past calendar days of usage are kept, so
+// the dashboard can answer Today / 7D / 30D ranges.
+const MaxHistoryDays = 30
+
 // ProviderUsage counts requests per provider.
 type ProviderUsage struct {
-	Requests int `json:"requests"`
-	Errors   int `json:"errors"`
-	Tokens   int `json:"tokens"`
+	Requests         int `json:"requests"`
+	Errors           int `json:"errors"`
+	Tokens           int `json:"tokens"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
 }
 
 // ModelUsage counts requests per concrete model (provider + model id).
 // It is keyed by provider, then model id, so model ids containing "/"
 // (e.g. openai/gpt-oss-120b) never collide.
 type ModelUsage struct {
-	Requests int `json:"requests"`
-	Errors   int `json:"errors"`
-	Tokens   int `json:"tokens"`
+	Requests         int `json:"requests"`
+	Errors           int `json:"errors"`
+	Tokens           int `json:"tokens"`
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}
+
+// dayState is one finished calendar day's usage counters.
+type dayState struct {
+	Usage  map[string]*ProviderUsage         `json:"usage"`
+	Models map[string]map[string]*ModelUsage `json:"models,omitempty"`
 }
 
 type state struct {
@@ -40,8 +55,11 @@ type state struct {
 	Models map[string]map[string]*ModelUsage `json:"models,omitempty"`
 	// UsageDay is the calendar day (server local time, YYYY-MM-DD) the
 	// usage counters belong to. Counters reset when the day changes.
-	UsageDay string           `json:"usage_day"`
-	Log      []router.Attempt `json:"log"`
+	UsageDay string `json:"usage_day"`
+	// History holds finished days' counters, so the dashboard can show
+	// 7D/30D ranges. At most MaxHistoryDays days are kept.
+	History map[string]*dayState `json:"history,omitempty"`
+	Log     []router.Attempt     `json:"log"`
 }
 
 // Store is a goroutine-safe, file-persisted usage + log store.
@@ -55,7 +73,8 @@ type Store struct {
 }
 
 // New opens the store at path, loading existing state if the file exists.
-// Counters from a previous day are reset (the request log is kept).
+// Counters from a previous day are archived into history (the request
+// log is kept).
 func New(path string) (*Store, error) {
 	s := &Store{
 		path: path,
@@ -91,15 +110,29 @@ func (s *Store) today() string {
 	return s.now().Format("2006-01-02")
 }
 
-// resetIfNewDayLocked clears the usage counters when the stored day is
-// strictly before today — i.e. a new calendar day has begun. A stored day
-// in the future (clock skew, or a state file from another machine) is
-// kept, never wiped. The request log is history, not usage, so it is kept.
-// Callers must hold s.mu.
+// resetIfNewDayLocked archives the finished day's counters into history
+// and clears the current counters when a new calendar day has begun. A
+// stored day in the future (clock skew, or a state file from another
+// machine) is kept, never wiped. The request log is history, not usage,
+// so it is kept. Callers must hold s.mu.
 func (s *Store) resetIfNewDayLocked() {
 	today := s.today()
-	if s.st.UsageDay != "" && s.st.UsageDay >= today {
+	if s.st.UsageDay == "" {
+		s.st.UsageDay = today
 		return
+	}
+	if s.st.UsageDay >= today {
+		return
+	}
+	if s.st.History == nil {
+		s.st.History = make(map[string]*dayState)
+	}
+	s.st.History[s.st.UsageDay] = &dayState{Usage: s.st.Usage, Models: s.st.Models}
+	cutoff := s.now().AddDate(0, 0, -(MaxHistoryDays - 1)).Format("2006-01-02")
+	for day := range s.st.History {
+		if day < cutoff {
+			delete(s.st.History, day)
+		}
 	}
 	s.st.Usage = make(map[string]*ProviderUsage)
 	s.st.Models = make(map[string]map[string]*ModelUsage)
@@ -107,10 +140,10 @@ func (s *Store) resetIfNewDayLocked() {
 	s.saveLocked()
 }
 
-// Record logs one upstream attempt and updates the usage counters. tokens
-// is the total tokens reported by the upstream for this request (0 when
-// unknown).
-func (s *Store) Record(a router.Attempt, tokens int) {
+// Record logs one upstream attempt and updates the request/error
+// counters. Token counts are added separately by AddTokens, once the
+// upstream reports usage for the request.
+func (s *Store) Record(a router.Attempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resetIfNewDayLocked()
@@ -120,14 +153,12 @@ func (s *Store) Record(a router.Attempt, tokens int) {
 		s.st.Usage[a.Provider] = u
 	}
 	u.Requests++
-	u.Tokens += tokens
 	if a.Status == "error" {
 		u.Errors++
 	}
 	if a.Model != "" {
 		m := s.modelLocked(a.Provider, a.Model)
 		m.Requests++
-		m.Tokens += tokens
 		if a.Status == "error" {
 			m.Errors++
 		}
@@ -155,53 +186,128 @@ func (s *Store) modelLocked(provider, model string) *ModelUsage {
 	return m
 }
 
-// AddTokens adds tokens to a provider's and a concrete model's usage
-// counters without touching the request/error counts (used when a
-// response reports usage after the attempt was already recorded).
-func (s *Store) AddTokens(provider, model string, tokens int) {
-	if tokens <= 0 {
+// AddTokens adds one response's token usage to a provider's and a
+// concrete model's counters, split into prompt and completion tokens.
+// When the upstream reports no total, prompt + completion is used as
+// the total. A zero report adds nothing.
+func (s *Store) AddTokens(providerName, model string, u provider.Usage) {
+	total := u.TotalTokens
+	if total <= 0 {
+		total = u.PromptTokens + u.CompletionTokens
+	}
+	if total <= 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resetIfNewDayLocked()
-	u := s.st.Usage[provider]
-	if u == nil {
-		u = &ProviderUsage{}
-		s.st.Usage[provider] = u
+	pu := s.st.Usage[providerName]
+	if pu == nil {
+		pu = &ProviderUsage{}
+		s.st.Usage[providerName] = pu
 	}
-	u.Tokens += tokens
+	pu.Tokens += total
+	pu.PromptTokens += u.PromptTokens
+	pu.CompletionTokens += u.CompletionTokens
 	if model != "" {
-		s.modelLocked(provider, model).Tokens += tokens
+		m := s.modelLocked(providerName, model)
+		m.Tokens += total
+		m.PromptTokens += u.PromptTokens
+		m.CompletionTokens += u.CompletionTokens
 	}
 	s.saveLocked()
 }
 
-// Usage returns a copy of the per-provider usage counters.
-func (s *Store) Usage() map[string]ProviderUsage {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string]ProviderUsage, len(s.st.Usage))
-	for k, v := range s.st.Usage {
-		out[k] = *v
+// rangeDays returns the calendar days (YYYY-MM-DD, server local time)
+// covered by a range: "today" is just today, "7d" today + the previous
+// 6 days, "30d" today + the previous 29. Anything else means today.
+func rangeDays(now time.Time, r string) []string {
+	days := 1
+	switch r {
+	case "7d":
+		days = 7
+	case "30d":
+		days = 30
+	}
+	out := make([]string, 0, days)
+	for i := days - 1; i >= 0; i-- {
+		out = append(out, now.AddDate(0, 0, -i).Format("2006-01-02"))
 	}
 	return out
 }
 
-// ModelUsage returns a deep copy of the per-model usage counters:
-// provider -> model -> counters.
-func (s *Store) ModelUsage() map[string]map[string]ModelUsage {
+// UsageRange returns aggregated per-provider counters for the range:
+// "today" (default), "7d" or "30d".
+func (s *Store) UsageRange(r string) map[string]ProviderUsage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]map[string]ModelUsage, len(s.st.Models))
-	for p, byModel := range s.st.Models {
-		cp := make(map[string]ModelUsage, len(byModel))
-		for m, v := range byModel {
-			cp[m] = *v
+	out := make(map[string]ProviderUsage)
+	for _, day := range rangeDays(s.now(), r) {
+		var src map[string]*ProviderUsage
+		if day == s.st.UsageDay {
+			src = s.st.Usage
+		} else if h := s.st.History[day]; h != nil {
+			src = h.Usage
+		} else {
+			continue
 		}
-		out[p] = cp
+		for k, v := range src {
+			agg := out[k]
+			agg.Requests += v.Requests
+			agg.Errors += v.Errors
+			agg.Tokens += v.Tokens
+			agg.PromptTokens += v.PromptTokens
+			agg.CompletionTokens += v.CompletionTokens
+			out[k] = agg
+		}
 	}
 	return out
+}
+
+// ModelUsageRange returns aggregated per-model counters for the range:
+// "today" (default), "7d" or "30d".
+func (s *Store) ModelUsageRange(r string) map[string]map[string]ModelUsage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]map[string]ModelUsage)
+	for _, day := range rangeDays(s.now(), r) {
+		var src map[string]map[string]*ModelUsage
+		if day == s.st.UsageDay {
+			src = s.st.Models
+		} else if h := s.st.History[day]; h != nil {
+			src = h.Models
+		} else {
+			continue
+		}
+		for p, byModel := range src {
+			cp := out[p]
+			if cp == nil {
+				cp = make(map[string]ModelUsage)
+				out[p] = cp
+			}
+			for m, v := range byModel {
+				agg := cp[m]
+				agg.Requests += v.Requests
+				agg.Errors += v.Errors
+				agg.Tokens += v.Tokens
+				agg.PromptTokens += v.PromptTokens
+				agg.CompletionTokens += v.CompletionTokens
+				cp[m] = agg
+			}
+		}
+	}
+	return out
+}
+
+// Usage returns today's per-provider usage counters.
+func (s *Store) Usage() map[string]ProviderUsage {
+	return s.UsageRange("today")
+}
+
+// ModelUsage returns today's per-model usage counters:
+// provider -> model -> counters.
+func (s *Store) ModelUsage() map[string]map[string]ModelUsage {
+	return s.ModelUsageRange("today")
 }
 
 // UsageDay returns the calendar day the counters belong to (YYYY-MM-DD,
@@ -210,6 +316,14 @@ func (s *Store) UsageDay() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.st.UsageDay
+}
+
+// ResetIn returns how long until the daily counters reset (midnight,
+// server local time).
+func (s *Store) ResetIn() time.Duration {
+	now := s.now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1)
+	return midnight.Sub(now)
 }
 
 // Log returns a copy of the recent attempts, newest last.
