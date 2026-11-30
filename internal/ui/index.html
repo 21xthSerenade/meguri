@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meguri — AI Router</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px/1.5 system-ui, sans-serif; }
+  header { padding: 20px 24px; border-bottom: 1px solid #21262d; display: flex; align-items: baseline; gap: 12px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header h1 span { color: #f0a832; }
+  header p { margin: 0; color: #8b949e; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; display: grid; gap: 24px; }
+  section h2 { font-size: 15px; margin: 0 0 10px; color: #e6edf3; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #21262d; vertical-align: top; }
+  th { color: #8b949e; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .tag { display: inline-block; background: #1f6feb33; border: 1px solid #1f6feb66; border-radius: 999px; padding: 1px 8px; margin: 1px 2px 1px 0; font-size: 12px; }
+  .ok { color: #3fb950; } .err { color: #f85149; } .muted { color: #8b949e; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input, select, button { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input { flex: 1 1 260px; }
+  button { cursor: pointer; background: #238636; border-color: #238636; color: #fff; }
+  button.danger { background: transparent; border-color: #f85149; color: #f85149; padding: 2px 8px; font-size: 12px; }
+  button:hover { filter: brightness(1.15); }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  #status { color: #8b949e; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>●</span> Meguri <small style="color:#8b949e;font-weight:400">AI Router</small></h1>
+  <p id="status">loading…</p>
+</header>
+<main>
+  <section>
+    <h2>Providers</h2>
+    <table><thead><tr><th>Name</th><th>Type</th><th>Models</th><th>Keys</th><th>Usage</th></tr></thead>
+    <tbody id="providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+  </section>
+  <section>
+    <h2>Add a key</h2>
+    <form id="add-key">
+      <select id="key-provider"></select>
+      <input id="key-value" type="password" placeholder="paste API key" autocomplete="off" required>
+      <button type="submit">Add key</button>
+    </form>
+    <p class="muted">Keys are stored only in your local meguri.yaml. Remove a key:</p>
+    <form id="remove-key">
+      <select id="remove-provider"></select>
+      <select id="remove-key-select"></select>
+      <button type="submit" class="danger" style="padding:8px 10px">Remove key</button>
+    </form>
+  </section>
+  <section>
+    <h2>Aliases &amp; order</h2>
+    <p id="aliases" class="mono">loading…</p>
+  </section>
+  <section>
+    <h2>Recent requests</h2>
+    <table><thead><tr><th>Time</th><th>Provider</th><th>Model</th><th>Status</th><th>Latency</th><th>Error</th></tr></thead>
+    <tbody id="logs"><tr><td colspan="6" class="muted">no requests yet</td></tr></tbody></table>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
