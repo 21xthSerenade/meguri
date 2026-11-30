@@ -5,65 +5,294 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Meguri — AI Router</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f14;
+    --sidebar: #0e131a;
+    --surface: #12181f;
+    --surface-2: #161d26;
+    --border: #212a35;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #f0a832;
+    --accent-soft: rgba(240, 168, 50, .12);
+    --green: #3fb950;
+    --red: #f85149;
+    --blue: #58a6ff;
+    --radius: 10px;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px/1.5 system-ui, sans-serif; }
-  header { padding: 20px 24px; border-bottom: 1px solid #21262d; display: flex; align-items: baseline; gap: 12px; }
-  header h1 { margin: 0; font-size: 20px; }
-  header h1 span { color: #f0a832; }
-  header p { margin: 0; color: #8b949e; }
-  main { max-width: 960px; margin: 0 auto; padding: 24px; display: grid; gap: 24px; }
-  section h2 { font-size: 15px; margin: 0 0 10px; color: #e6edf3; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; overflow: hidden;
+  }
+  a { color: var(--blue); text-decoration: none; }
+
+  /* ---------- sidebar ---------- */
+  #sidebar {
+    width: 232px; flex: none; height: 100%;
+    background: var(--sidebar); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    transition: width .2s ease;
+  }
+  body.collapsed #sidebar { width: 64px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 16px 16px 14px; border-bottom: 1px solid var(--border);
+    white-space: nowrap; overflow: hidden;
+  }
+  .brand .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); flex: none;
+    box-shadow: 0 0 10px rgba(240, 168, 50, .7);
+  }
+  .brand b { font-size: 17px; letter-spacing: .01em; }
+  .brand small { color: var(--muted); font-weight: 400; }
+  nav { flex: 1; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .nav-label {
+    padding: 12px 10px 4px; font-size: 11px; text-transform: uppercase;
+    letter-spacing: .08em; color: var(--muted); white-space: nowrap; overflow: hidden;
+  }
+  body.collapsed .nav-label { display: none; }
+  .nav-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 9px 10px; border-radius: 8px; color: var(--muted);
+    cursor: pointer; white-space: nowrap; overflow: hidden;
+    border-left: 3px solid transparent;
+  }
+  .nav-item:hover { background: var(--surface-2); color: var(--text); }
+  .nav-item.active { background: var(--accent-soft); color: var(--text); border-left-color: var(--accent); }
+  .nav-item svg { width: 18px; height: 18px; flex: none; }
+  .nav-item span { overflow: hidden; text-overflow: ellipsis; }
+  body.collapsed .nav-item { justify-content: center; padding: 9px 0; }
+  body.collapsed .nav-item span { display: none; }
+  body.collapsed .brand b, body.collapsed .brand small { display: none; }
+  body.collapsed .brand { justify-content: center; padding: 16px 0 14px; }
+  .side-foot { padding: 10px 8px; border-top: 1px solid var(--border); }
+  #toggle {
+    width: 100%; display: flex; align-items: center; gap: 12px;
+    padding: 9px 10px; border-radius: 8px; border: 0; cursor: pointer;
+    background: transparent; color: var(--muted); font: inherit; text-align: left;
+  }
+  #toggle:hover { background: var(--surface-2); color: var(--text); }
+  #toggle svg { width: 18px; height: 18px; flex: none; transition: transform .2s ease; }
+  body.collapsed #toggle svg { transform: rotate(180deg); }
+  body.collapsed #toggle { justify-content: center; padding: 9px 0; }
+  body.collapsed #toggle span { display: none; }
+
+  /* ---------- main ---------- */
+  #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #topbar {
+    height: 57px; flex: none; display: flex; align-items: center; gap: 14px;
+    padding: 0 24px; border-bottom: 1px solid var(--border);
+  }
+  #topbar h1 { margin: 0; font-size: 17px; font-weight: 650; }
+  #status { color: var(--muted); font-size: 13px; }
+  #topbar .spacer { flex: 1; }
+  .pill {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+  }
+  .pill.ok { color: var(--green); border-color: rgba(63, 185, 80, .4); }
+  #content { flex: 1; overflow-y: auto; padding: 24px; }
+  .page { max-width: 980px; margin: 0 auto; display: none; }
+  .page.active { display: block; }
+  .page > p.lead { color: var(--muted); margin: 0 0 20px; }
+
+  /* ---------- cards & tables ---------- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px 18px;
+  }
+  .card h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .card .big { font-size: 26px; font-weight: 700; line-height: 1.2; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 20px; }
+  .panel h2 { margin: 0 0 4px; font-size: 15px; }
+  .panel p.desc { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
   table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #21262d; vertical-align: top; }
-  th { color: #8b949e; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-  .tag { display: inline-block; background: #1f6feb33; border: 1px solid #1f6feb66; border-radius: 999px; padding: 1px 8px; margin: 1px 2px 1px 0; font-size: 12px; }
-  .ok { color: #3fb950; } .err { color: #f85149; } .muted { color: #8b949e; }
-  form { display: flex; gap: 8px; flex-wrap: wrap; }
-  input, select, button { background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font: inherit; }
-  input { flex: 1 1 260px; }
-  button { cursor: pointer; background: #238636; border-color: #238636; color: #fff; }
-  button.danger { background: transparent; border-color: #f85149; color: #f85149; padding: 2px 8px; font-size: 12px; }
-  button:hover { filter: brightness(1.15); }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tr:last-child td { border-bottom: 0; }
+  .tag {
+    display: inline-block; background: rgba(88, 166, 255, .12); border: 1px solid rgba(88, 166, 255, .35);
+    border-radius: 999px; padding: 1px 9px; margin: 1px 3px 1px 0; font-size: 12px; font-family: ui-monospace, monospace;
+  }
+  .ok { color: var(--green); } .err { color: var(--red); } .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, monospace; font-size: 12px; }
-  #status { color: #8b949e; }
+  .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; font-size: 13px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  .flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-family: ui-monospace, monospace; font-size: 13px; }
+  .flow .step { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 4px 10px; }
+  .flow .arrow { color: var(--muted); }
+
+  /* ---------- forms ---------- */
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  form.stacked { flex-direction: column; align-items: stretch; }
+  input, select, textarea, button {
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font: inherit;
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid rgba(240, 168, 50, .45); border-color: var(--accent); }
+  input { flex: 1 1 260px; }
+  textarea { width: 100%; min-height: 110px; resize: vertical; }
+  button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #1a1206; font-weight: 600; }
+  button.ghost { background: transparent; color: var(--text); }
+  button.danger { background: transparent; border-color: var(--red); color: var(--red); }
+  button:hover { filter: brightness(1.12); }
+  button:disabled { opacity: .55; cursor: default; }
+  #playground-out {
+    white-space: pre-wrap; word-break: break-word;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 14px; min-height: 80px; font-size: 13px;
+  }
+  .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+
+  @media (max-width: 720px) {
+    #sidebar { width: 64px; }
+    #sidebar .nav-item span, #sidebar .brand b, #sidebar .brand small, #sidebar .nav-label, #toggle span { display: none; }
+    #sidebar .nav-item, #toggle { justify-content: center; padding: 9px 0; }
+    #sidebar .brand { justify-content: center; padding: 16px 0 14px; }
+    #content { padding: 16px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1><span>●</span> Meguri <small style="color:#8b949e;font-weight:400">AI Router</small></h1>
-  <p id="status">loading…</p>
-</header>
-<main>
-  <section>
-    <h2>Providers</h2>
-    <table><thead><tr><th>Name</th><th>Type</th><th>Models</th><th>Keys</th><th>Usage</th></tr></thead>
-    <tbody id="providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
-  </section>
-  <section>
-    <h2>Add a key</h2>
-    <form id="add-key">
-      <select id="key-provider"></select>
-      <input id="key-value" type="password" placeholder="paste API key" autocomplete="off" required>
-      <button type="submit">Add key</button>
-    </form>
-    <p class="muted">Keys are stored only in your local meguri.yaml. Remove a key:</p>
-    <form id="remove-key">
-      <select id="remove-provider"></select>
-      <select id="remove-key-select"></select>
-      <button type="submit" class="danger" style="padding:8px 10px">Remove key</button>
-    </form>
-  </section>
-  <section>
-    <h2>Aliases &amp; order</h2>
-    <p id="aliases" class="mono">loading…</p>
-  </section>
-  <section>
-    <h2>Recent requests</h2>
-    <table><thead><tr><th>Time</th><th>Provider</th><th>Model</th><th>Status</th><th>Latency</th><th>Error</th></tr></thead>
-    <tbody id="logs"><tr><td colspan="6" class="muted">no requests yet</td></tr></tbody></table>
-  </section>
-</main>
+<aside id="sidebar">
+  <div class="brand"><span class="dot"></span><b>Meguri</b><small>AI Router</small></div>
+  <nav>
+    <div class="nav-label">Monitor</div>
+    <a class="nav-item" data-route="overview" href="#/overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg><span>Overview</span></a>
+    <a class="nav-item" data-route="requests" href="#/requests"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg><span>Requests</span></a>
+    <div class="nav-label">Configure</div>
+    <a class="nav-item" data-route="providers" href="#/providers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"/><rect x="2" y="14" width="20" height="6" rx="1"/><path d="M6 7h.01M6 17h.01"/></svg><span>Providers</span></a>
+    <a class="nav-item" data-route="models" href="#/models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg><span>Models</span></a>
+    <a class="nav-item" data-route="keys" href="#/keys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 4l3 3M14 7l3 3"/></svg><span>API Keys</span></a>
+    <a class="nav-item" data-route="routing" href="#/routing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Routing</span></a>
+    <div class="nav-label">Try it</div>
+    <a class="nav-item" data-route="playground" href="#/playground"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 01-8 8H4l2-3a8 8 0 1115-5z"/></svg><span>Playground</span></a>
+  </nav>
+  <div class="side-foot">
+    <button id="toggle" type="button" title="Collapse sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 6l-6 6 6 6"/></svg><span>Collapse</span></button>
+  </div>
+</aside>
+
+<div id="main">
+  <header id="topbar">
+    <h1 id="page-title">Overview</h1>
+    <span id="status">loading…</span>
+    <span class="spacer"></span>
+    <span class="pill ok" id="listen-pill">:8080</span>
+  </header>
+
+  <div id="content">
+    <!-- Overview -->
+    <section class="page" id="page-overview">
+      <p class="lead">Everything at a glance — providers, traffic and tokens through this router.</p>
+      <div class="cards">
+        <div class="card"><h3>Providers</h3><div class="big" id="stat-providers">–</div><div class="sub" id="stat-providers-sub">configured</div></div>
+        <div class="card"><h3>Requests</h3><div class="big" id="stat-requests">–</div><div class="sub">total proxied</div></div>
+        <div class="card"><h3>Errors</h3><div class="big" id="stat-errors">–</div><div class="sub">failed attempts</div></div>
+        <div class="card"><h3>Tokens</h3><div class="big" id="stat-tokens">–</div><div class="sub">reported by upstreams</div></div>
+      </div>
+      <div class="panel">
+        <h2>Providers</h2>
+        <p class="desc">Usage per provider. Manage them under <a href="#/providers">Providers</a>.</p>
+        <table><thead><tr><th>Name</th><th>Models</th><th>Keys</th><th>Requests</th><th>Errors</th><th>Tokens</th></tr></thead>
+        <tbody id="overview-providers"><tr><td colspan="6" class="muted">loading…</td></tr></tbody></table>
+      </div>
+      <div class="panel">
+        <h2>Latest requests</h2>
+        <p class="desc">The 5 most recent attempts. Full history lives under <a href="#/requests">Requests</a>.</p>
+        <table><thead><tr><th>Time</th><th>Provider</th><th>Model</th><th>Status</th><th>Latency</th><th>Error</th></tr></thead>
+        <tbody id="overview-logs"><tr><td colspan="6" class="muted">no requests yet</td></tr></tbody></table>
+      </div>
+    </section>
+
+    <!-- Providers -->
+    <section class="page" id="page-providers">
+      <p class="lead">Upstream providers this router can call. Keys are managed under <a href="#/keys">API Keys</a>.</p>
+      <div class="panel">
+        <table><thead><tr><th>Name</th><th>Type</th><th>Models</th><th>Keys</th><th>Usage</th></tr></thead>
+        <tbody id="providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+      </div>
+    </section>
+
+    <!-- Models -->
+    <section class="page" id="page-models">
+      <p class="lead">Every model the router exposes through <span class="mono">GET /v1/models</span>, grouped by provider.</p>
+      <div id="models-list"></div>
+    </section>
+
+    <!-- Keys -->
+    <section class="page" id="page-keys">
+      <p class="lead">Keys live only in your local <span class="mono">meguri.yaml</span> — they are never sent to the browser in full, only as masked previews.</p>
+      <div class="panel">
+        <h2>Add a key</h2>
+        <p class="desc">The key is appended to the provider's key list and used in round-robin rotation.</p>
+        <form id="add-key">
+          <select id="key-provider"></select>
+          <input id="key-value" type="password" placeholder="paste API key" autocomplete="off" required>
+          <button type="submit">Add key</button>
+        </form>
+      </div>
+      <div class="panel">
+        <h2>Remove a key</h2>
+        <p class="desc">Pick a provider, then the masked key to remove.</p>
+        <form id="remove-key">
+          <select id="remove-provider"></select>
+          <select id="remove-key-select"></select>
+          <button type="submit" class="danger">Remove key</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Routing -->
+    <section class="page" id="page-routing">
+      <p class="lead">How the router picks a provider: aliases first, then the configured order. On 429 / 5xx / network errors it fails over to the next provider; 4xx errors fail fast.</p>
+      <div class="panel">
+        <h2>Aliases</h2>
+        <p class="desc">Use an alias as the <span class="mono">model</span> in <span class="mono">POST /v1/chat/completions</span> and the router tries its providers in order.</p>
+        <div id="aliases"></div>
+      </div>
+      <div class="panel">
+        <h2>Default order</h2>
+        <p class="desc">The fallback chain for the <span class="mono">auto</span> alias and for models without an alias.</p>
+        <div class="flow" id="order"></div>
+      </div>
+    </section>
+
+    <!-- Requests -->
+    <section class="page" id="page-requests">
+      <p class="lead">The last 100 proxied attempts, newest first. Stored locally in <span class="mono">data/meguri-state.json</span>.</p>
+      <div class="panel">
+        <table><thead><tr><th>Time</th><th>Provider</th><th>Model</th><th>Status</th><th>Latency</th><th>Error</th></tr></thead>
+        <tbody id="logs"><tr><td colspan="6" class="muted">no requests yet</td></tr></tbody></table>
+      </div>
+    </section>
+
+    <!-- Playground -->
+    <section class="page" id="page-playground">
+      <p class="lead">Send a real chat completion through the router and see what comes back — no code needed.</p>
+      <div class="panel">
+        <h2>Try a prompt</h2>
+        <p class="desc">Model can be an alias (<span class="mono">auto</span>, <span class="mono">fast</span>, <span class="mono">smart</span>) or a concrete model id.</p>
+        <form id="playground" class="stacked">
+          <select id="playground-model"></select>
+          <textarea id="playground-prompt" placeholder="Say hello…" required>Hello! What can you do?</textarea>
+          <div><button type="submit" id="playground-send">Send</button></div>
+        </form>
+        <p class="hint" id="playground-meta"></p>
+        <div id="playground-out" style="margin-top:12px">The reply will appear here.</div>
+      </div>
+    </section>
+  </div>
+</div>
+
 <script src="/app.js"></script>
 </body>
 </html>
