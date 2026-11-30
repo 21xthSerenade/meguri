@@ -1,0 +1,166 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+)
+
+// openAICompatible is a Provider for any upstream that speaks the OpenAI
+// chat-completions wire format (OpenAI itself, Groq, Gemini's OpenAI
+// endpoint, ...). One struct, one translation — each compatible provider is
+// just a different base URL and key set.
+type openAICompatible struct {
+	name    string
+	baseURL string
+	models  []string
+	keys    []string
+	client  *http.Client
+	counter atomic.Uint64
+}
+
+// NewOpenAICompatible builds a provider for an OpenAI-compatible upstream.
+// baseURL is the API root, e.g. "https://api.openai.com/v1".
+func NewOpenAICompatible(name, baseURL string, keys, models []string) *openAICompatible {
+	return &openAICompatible{
+		name:    name,
+		baseURL: strings.TrimSuffix(baseURL, "/"),
+		models:  append([]string(nil), models...),
+		keys:    append([]string(nil), keys...),
+		client:  DefaultClient(),
+	}
+}
+
+// NewOpenAI builds the OpenAI provider. An empty baseURL falls back to the
+// public OpenAI API root.
+func NewOpenAI(name, baseURL string, keys, models []string) *openAICompatible {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = "https://api.openai.com/v1"
+	}
+	return NewOpenAICompatible(name, baseURL, keys, models)
+}
+
+func (p *openAICompatible) Name() string    { return p.name }
+func (p *openAICompatible) Models() []string { return append([]string(nil), p.models...) }
+
+// nextKey returns the next API key in round-robin order.
+func (p *openAICompatible) nextKey() string {
+	n := p.counter.Add(1) - 1
+	return p.keys[n%uint64(len(p.keys))]
+}
+
+// openAIChatBody is the wire format for POST /chat/completions.
+type openAIChatBody struct {
+	Model       string    `json:"model"`
+	Messages    []Message `json:"messages"`
+	Temperature *float64  `json:"temperature,omitempty"`
+	MaxTokens   *int      `json:"max_tokens,omitempty"`
+	Stream      bool      `json:"stream"`
+}
+
+// openAIChatResponse is the wire format of a non-streaming completion.
+type openAIChatResponse struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+// openAIStreamChunk is one SSE data payload of a streaming completion.
+type openAIStreamChunk struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage,omitempty"`
+}
+
+func (p *openAICompatible) body(req ChatRequest) openAIChatBody {
+	return openAIChatBody{
+		Model:       req.Model,
+		Messages:    req.Messages,
+		Temperature: req.Temperature,
+		MaxTokens:   req.MaxTokens,
+		Stream:      req.Stream,
+	}
+}
+
+func (p *openAICompatible) headers(key string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + key}
+}
+
+// Chat performs one non-streaming chat completion.
+func (p *openAICompatible) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+	body := p.body(req)
+	body.Stream = false
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(p.nextKey()), body)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	defer resp.Body.Close()
+	var out openAIChatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return ChatResponse{}, fmt.Errorf("decode response: %w", err)
+	}
+	content := ""
+	if len(out.Choices) > 0 {
+		content = out.Choices[0].Message.Content
+	}
+	return ChatResponse{
+		Model:   out.Model,
+		Content: content,
+		Usage: Usage{
+			PromptTokens:     out.Usage.PromptTokens,
+			CompletionTokens: out.Usage.CompletionTokens,
+			TotalTokens:      out.Usage.TotalTokens,
+		},
+	}, nil
+}
+
+// ChatStream performs a streaming chat completion, calling fn per chunk.
+func (p *openAICompatible) ChatStream(ctx context.Context, req ChatRequest, fn func(StreamChunk) error) error {
+	body := p.body(req)
+	body.Stream = true
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(p.nextKey()), body)
+	if err != nil {
+		return err
+	}
+	return readSSE(resp, func(data []byte) error {
+		var chunk openAIStreamChunk
+		if err := json.Unmarshal(data, &chunk); err != nil {
+			return fmt.Errorf("decode stream chunk: %w", err)
+		}
+		sc := StreamChunk{}
+		if len(chunk.Choices) > 0 {
+			sc.Content = chunk.Choices[0].Delta.Content
+			if chunk.Choices[0].FinishReason != nil {
+				sc.Done = true
+			}
+		}
+		if chunk.Usage != nil {
+			sc.Usage = &Usage{
+				PromptTokens:     chunk.Usage.PromptTokens,
+				CompletionTokens: chunk.Usage.CompletionTokens,
+				TotalTokens:      chunk.Usage.TotalTokens,
+			}
+		}
+		return fn(sc)
+	})
+}
