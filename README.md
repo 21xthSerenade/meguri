@@ -22,6 +22,10 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   others). On a bad request it fails fast instead of burning calls.
 - **Key rotation** — several keys per provider are used round-robin, so
   free tiers last longer.
+- **Auto-discovered models** — Meguri asks each provider for its current
+  model list at startup and refreshes it every 6 hours, so new models
+  show up and retired ones disappear with no config edits. A static
+  list still works if you prefer it.
 - **Local dashboard** — sidebar pages for overview, providers, models, keys,
   routing and requests, plus a playground to try a prompt without code.
   Provider status, usage counts, recent requests, and add/remove keys
@@ -83,19 +87,14 @@ providers:
     base_url: https://api.groq.com/openai/v1
     keys:
       - gsk-YOUR-GROQ-KEY
-    models:
-      - openai/gpt-oss-120b
-      - openai/gpt-oss-20b
+    discover: true
 
   - name: gemini
     type: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     keys:
       - AIza-YOUR-GEMINI-KEY
-    models:
-      - gemini-4-carbon
-      - gemini-4-argon
-      - gemini-3.8-flash
+    discover: true
 
 router:
   order: [groq, gemini, openai, anthropic]
@@ -106,6 +105,15 @@ router:
 ```
 
 - `providers[].type` — one of `openai`, `gemini`, `groq`, `anthropic`.
+- `providers[].discover` — when `true`, Meguri asks the provider for its
+  current model list at startup and re-fetches it every 6 hours (change
+  with `discover_refresh: "30m"` / `"12h"`, or `"0"` for startup only),
+  so new models appear and retired ones vanish without editing the
+  config. Only text-chat models are kept — audio, image, embedding and
+  realtime models are filtered out. A failed fetch never wipes the
+  current list; the provider keeps its previous models and the failure
+  is logged. You can still list `models:` explicitly as a fallback, and
+  setting `discover: false` goes back to a fully static list.
 - `router.order` — the try-order for the `auto` alias and the default
   fallback chain.
 - `router.aliases` — friendly model names. Requesting `auto` tries each
