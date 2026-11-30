@@ -1,6 +1,6 @@
 # Meguri Dashboard v4 — Spek Redesign
 
-**Status:** APPROVED 2026-12-01 — Arief approved the build ("Oke, bangun v4 ayy", 06:31 WIB). Build in progress.
+**Status:** BUILT 2026-12-01 — v4 dibangun dan diverifikasi live (mock upstream + placeholder keys) lalu di-push ke master. Semua halaman di-screenshot desktop 1280×900 dan phone 390×844 di `~/workspace/meguri-ui-v4-2026-12-01/`, tanpa JS error. Selama verifikasi ditemukan dan diperbaiki satu bug lama (deadlock `cfgMu` saat add/remove key — `mutateConfig` memegang lock sambil memanggil `reload` → `SetConfig`) plus dua perbaikan kecil UI (modal key tidak menutup saat pindah halaman; URL endpoint terpotong di layar phone; label "Auto-refresh" terpotong di Quota).
 **Tanggal:** 30 November 2026
 **Penulis:** Hoshilily
 **Acuan:** screenshot 9router v0.5.123 dari Arief (localhost:20128/dashboard, 10 foto, 30 Nov 2026 18:33–18:35 WIB) + diskusi di chat.
