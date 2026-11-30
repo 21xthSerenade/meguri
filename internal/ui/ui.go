@@ -5,5 +5,5 @@ package ui
 
 import "embed"
 
-//go:embed index.html app.js
+//go:embed index.html app.js icons
 var FS embed.FS
