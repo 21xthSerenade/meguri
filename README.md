@@ -21,8 +21,10 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   next provider. On a bad request it fails fast instead of burning calls.
 - **Key rotation** — several keys per provider are used round-robin, so
   free tiers last longer.
-- **Local dashboard** — provider status, usage counts, recent requests,
-  and add/remove keys without editing files.
+- **Local dashboard** — sidebar pages for overview, providers, models, keys,
+  routing and requests, plus a playground to try a prompt without code.
+  Provider status, usage counts, recent requests, and add/remove keys
+  without editing files.
 - **Boring on purpose** — small packages, one job each, no framework
   magic. See [Architecture](#architecture).
 
