@@ -125,6 +125,26 @@ func TestChatAuthErrorFailsOver(t *testing.T) {
 	}
 }
 
+func TestChatAliasUsesConcreteModel(t *testing.T) {
+	var gotModel string
+	first := &stubProvider{
+		name: "first", models: []string{"m1", "m2"},
+		chat: func(req provider.ChatRequest) (provider.ChatResponse, error) {
+			gotModel = req.Model
+			return okResp("ok")
+		},
+	}
+	r := New([]provider.Provider{first}, []string{"first"}, map[string][]string{"auto": {"first"}})
+	if _, err := r.Chat(context.Background(), "auto", provider.ChatRequest{}); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	// The alias must never reach the upstream: the provider gets its
+	// first configured model instead.
+	if gotModel != "m1" {
+		t.Fatalf("upstream got model %q, want %q", gotModel, "m1")
+	}
+}
+
 func TestChatUnknownModel(t *testing.T) {
 	r := New([]provider.Provider{
 		&stubProvider{name: "only", models: []string{"m"}, chat: chatOK},
@@ -152,8 +172,12 @@ func TestChatStreamFailover(t *testing.T) {
 	}
 	r := New([]provider.Provider{first, second}, []string{"first", "second"}, map[string][]string{"auto": {"first", "second"}})
 	var got string
+	var gotModel string
 	name, err := r.ChatStream(context.Background(), "auto", provider.ChatRequest{}, func(c provider.StreamChunk) error {
 		got += c.Content
+		if c.Model != "" {
+			gotModel = c.Model
+		}
 		return nil
 	})
 	if err != nil {
@@ -161,6 +185,9 @@ func TestChatStreamFailover(t *testing.T) {
 	}
 	if got != "streamed" || name != "second" {
 		t.Fatalf("got %q from %q", got, name)
+	}
+	if gotModel != "m" {
+		t.Fatalf("stream chunk model = %q, want %q", gotModel, "m")
 	}
 }
 

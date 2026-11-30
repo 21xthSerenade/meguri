@@ -48,6 +48,9 @@ type StreamChunk struct {
 	Content string
 	Done    bool
 	Usage   *Usage
+	// Model is the concrete model serving this chunk, filled in by the
+	// router (providers leave it empty).
+	Model string
 }
 
 // Provider is the contract every upstream implements.

@@ -79,36 +79,54 @@ func (r *Router) Models() []ModelInfo {
 	return out
 }
 
-// resolve turns a requested model name into the ordered list of providers to
-// try. Aliases expand to their provider list; a concrete model id expands
-// to the providers that serve it (in router order); anything else is an
-// error so a typo fails fast instead of burning a request.
-func (r *Router) resolve(model string) ([]provider.Provider, error) {
+// target is one provider plus the concrete model id to send it.
+// Aliases never reach an upstream: they are resolved to a real model
+// before any request is made.
+type target struct {
+	p     provider.Provider
+	model string
+}
+
+// resolve turns a requested model name into the ordered list of targets
+// to try. Aliases expand to their provider list, each mapped to that
+// provider's first configured model; a concrete model id expands to the
+// providers that serve it (in router order); anything else is an error so
+// a typo fails fast instead of burning a request.
+func (r *Router) resolve(model string) ([]target, error) {
 	if names, ok := r.aliases[model]; ok {
-		return r.lookup(names), nil
+		var out []target
+		for _, p := range r.lookup(names) {
+			ms := p.Models()
+			if len(ms) == 0 {
+				continue
+			}
+			out = append(out, target{p: p, model: ms[0]})
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("%w %q (alias has no provider with a configured model)", ErrUnknownModel, model)
+		}
+		return out, nil
 	}
-	var names []string
+	var out []target
 	for _, name := range r.order {
 		p, ok := r.providers[name]
-		if !ok {
+		if !ok || !contains(p.Models(), model) {
 			continue
 		}
-		if contains(p.Models(), model) {
-			names = append(names, name)
-		}
+		out = append(out, target{p: p, model: model})
 	}
-	if len(names) == 0 {
+	if len(out) == 0 {
 		// Fall back to providers outside the order list too.
-		for name, p := range r.providers {
+		for _, p := range r.providers {
 			if contains(p.Models(), model) {
-				names = append(names, name)
+				out = append(out, target{p: p, model: model})
 			}
 		}
 	}
-	if len(names) == 0 {
+	if len(out) == 0 {
 		return nil, fmt.Errorf("%w %q (no provider serves it; check aliases and config)", ErrUnknownModel, model)
 	}
-	return r.lookup(names), nil
+	return out, nil
 }
 
 func (r *Router) lookup(names []string) []provider.Provider {
@@ -135,18 +153,18 @@ func (r *Router) Chat(ctx context.Context, model string, req provider.ChatReques
 	if err != nil {
 		return provider.ChatResponse{}, err
 	}
-	req.Model = model
 	var lastErr error
-	for _, p := range targets {
+	for _, t := range targets {
 		start := time.Now()
-		resp, err := p.Chat(ctx, req)
+		req.Model = t.model
+		resp, err := t.p.Chat(ctx, req)
 		latency := time.Since(start).Milliseconds()
 		if err == nil {
-			r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "ok", LatencyMs: latency})
+			r.report(Attempt{Time: start, Provider: t.p.Name(), Model: t.model, Status: "ok", LatencyMs: latency})
 			return resp, nil
 		}
 		lastErr = err
-		r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "error", StatusCode: provider.StatusCodeOf(err), LatencyMs: latency, Error: err.Error()})
+		r.report(Attempt{Time: start, Provider: t.p.Name(), Model: t.model, Status: "error", StatusCode: provider.StatusCodeOf(err), LatencyMs: latency, Error: err.Error()})
 		if !provider.IsRetryable(err) {
 			return provider.ChatResponse{}, err
 		}
@@ -163,22 +181,23 @@ func (r *Router) ChatStream(ctx context.Context, model string, req provider.Chat
 	if err != nil {
 		return "", err
 	}
-	req.Model = model
 	var lastErr error
-	for _, p := range targets {
+	for _, t := range targets {
 		start := time.Now()
 		streamed := false
-		err := p.ChatStream(ctx, req, func(chunk provider.StreamChunk) error {
+		req.Model = t.model
+		err := t.p.ChatStream(ctx, req, func(chunk provider.StreamChunk) error {
 			streamed = true
+			chunk.Model = t.model
 			return fn(chunk)
 		})
 		latency := time.Since(start).Milliseconds()
 		if err == nil {
-			r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "ok", LatencyMs: latency})
-			return p.Name(), nil
+			r.report(Attempt{Time: start, Provider: t.p.Name(), Model: t.model, Status: "ok", LatencyMs: latency})
+			return t.p.Name(), nil
 		}
 		lastErr = err
-		r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "error", StatusCode: provider.StatusCodeOf(err), LatencyMs: latency, Error: err.Error()})
+		r.report(Attempt{Time: start, Provider: t.p.Name(), Model: t.model, Status: "error", StatusCode: provider.StatusCodeOf(err), LatencyMs: latency, Error: err.Error()})
 		if streamed || !provider.IsRetryable(err) {
 			return "", err
 		}

@@ -166,10 +166,14 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, req pr
 	id := newCompletionID()
 	created := time.Now().Unix()
 	written := false
+	// streamModel is the concrete model serving this stream (aliases are
+	// resolved by the router); it starts as the requested name and is
+	// corrected by the first chunk that carries one.
+	streamModel := req.Model
 	writeChunk := func(content string, done bool, usage *provider.Usage) {
 		chunk := map[string]any{
 			"id": id, "object": "chat.completion.chunk", "created": created,
-			"model": req.Model,
+			"model": streamModel,
 			"choices": []map[string]any{{
 				"index":         0,
 				"delta":         map[string]string{"content": content},
@@ -197,6 +201,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, req pr
 
 	var lastUsage *provider.Usage
 	servedBy, err := s.rt.Load().ChatStream(r.Context(), req.Model, req, func(chunk provider.StreamChunk) error {
+		if chunk.Model != "" {
+			streamModel = chunk.Model
+		}
 		if chunk.Usage != nil {
 			lastUsage = chunk.Usage
 		}
