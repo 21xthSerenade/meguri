@@ -175,10 +175,12 @@ function render() {
   }
 
   if (page === "keys") {
-    const opts = providers.map((p) => '<option value="' + esc(p.name) + '">' + esc(p.name) + "</option>").join("");
-    $("key-provider").innerHTML = opts;
-    $("remove-provider").innerHTML = opts;
-    fillRemoveKeys();
+    $("key-grid").innerHTML = providers.map((p) =>
+      '<button type="button" class="key-card" data-provider="' + esc(p.name) + '">' +
+      tile(p.name) + "<b>" + esc(p.name) + "</b><span>" + p.keys + " key" +
+      (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</span></button>"
+    ).join("") || '<p class="muted">no providers configured</p>';
+    if (modalProvider) fillModalKeys();
   }
 
   if (page === "routing") {
@@ -221,42 +223,75 @@ async function refresh() {
   }
 }
 
-function fillRemoveKeys() {
-  const name = $("remove-provider").value;
-  const p = providers.find((x) => x.name === name);
-  $("remove-key-select").innerHTML = (p ? p.key_previews : []).map((k) =>
-    '<option value="' + k.index + '">' + esc(k.preview) + "</option>").join("");
-}
+// --- API Keys grid + modal ---
+let modalProvider = null;
 
-$("remove-provider").addEventListener("change", fillRemoveKeys);
-
-$("add-key").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try {
-    await api("/api/keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: $("key-provider").value, key: $("key-value").value }),
-    });
-    $("key-value").value = "";
-    await refresh();
-  } catch (err) {
-    alert("add key failed: " + err.message);
-  }
+$("key-grid").addEventListener("click", (e) => {
+  const card = e.target.closest(".key-card");
+  if (!card) return;
+  openKeyModal(card.dataset.provider);
 });
 
-$("remove-key").addEventListener("submit", async (e) => {
-  e.preventDefault();
+function openKeyModal(name) {
+  modalProvider = name;
+  const p = providers.find((x) => x.name === name);
+  $("modal-tile").innerHTML = tile(name);
+  $("modal-title").textContent = name;
+  $("modal-sub").textContent = p ? p.type + " · " + p.keys + " key" + (p.keys === 1 ? "" : "s") : "";
+  fillModalKeys();
+  $("key-modal").hidden = false;
+}
+
+function fillModalKeys() {
+  const p = providers.find((x) => x.name === modalProvider);
+  $("modal-keys").innerHTML = (p ? p.key_previews : []).map((k) =>
+    '<div class="modal-key-row"><span class="mono">' + esc(k.preview) + "</span>" +
+    '<button type="button" class="danger" data-index="' + k.index + '">Remove</button></div>'
+  ).join("") || '<p class="muted">no keys</p>';
+}
+
+function closeKeyModal() {
+  modalProvider = null;
+  $("key-modal").hidden = true;
+}
+
+$("modal-close").addEventListener("click", closeKeyModal);
+$("key-modal").addEventListener("click", (e) => {
+  if (e.target === $("key-modal")) closeKeyModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && modalProvider) closeKeyModal();
+});
+
+$("modal-keys").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-index]");
+  if (!btn || !modalProvider) return;
   if (!confirm("Remove this key?")) return;
   try {
     await api("/api/keys", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: $("remove-provider").value, index: parseInt($("remove-key-select").value, 10) }),
+      body: JSON.stringify({ provider: modalProvider, index: parseInt(btn.dataset.index, 10) }),
     });
     await refresh();
   } catch (err) {
     alert("remove key failed: " + err.message);
+  }
+});
+
+$("modal-add-key").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!modalProvider) return;
+  try {
+    await api("/api/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: modalProvider, key: $("modal-key-value").value }),
+    });
+    $("modal-key-value").value = "";
+    await refresh();
+  } catch (err) {
+    alert("add key failed: " + err.message);
   }
 });
 
