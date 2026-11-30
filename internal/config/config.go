@@ -35,6 +35,21 @@ type Config struct {
 	Listen    string           `yaml:"listen"`
 	Providers []ProviderConfig `yaml:"providers"`
 	Router    RouterConfig     `yaml:"router"`
+	// TokenPools groups models that share one daily token limit. Providers
+	// never report remaining quota through their chat APIs, so limits are
+	// config-only by design: the user fills in their own plan's per-model
+	// (or shared) limits and Meguri counts usage locally against them.
+	TokenPools []TokenPoolConfig `yaml:"token_pools"`
+}
+
+// TokenPoolConfig is one shared daily token budget: Limit tokens per day
+// across every model listed in Models. A model belongs to at most one
+// pool; models in no pool are tracked for usage but have no limit (and
+// therefore no remaining bar).
+type TokenPoolConfig struct {
+	Name   string   `yaml:"name"`
+	Limit  int      `yaml:"limit"`
+	Models []string `yaml:"models"`
 }
 
 // ProviderConfig is one upstream AI provider: its API keys and the models
@@ -167,6 +182,45 @@ func (c *Config) Validate() error {
 		for _, name := range names {
 			if !seen[name] {
 				return fmt.Errorf("router.aliases[%q]: unknown provider %q", alias, name)
+			}
+		}
+	}
+	poolSeen := make(map[string]bool)
+	modelPools := make(map[string]string)
+	for i, pool := range c.TokenPools {
+		if strings.TrimSpace(pool.Name) == "" {
+			return fmt.Errorf("token_pools[%d]: name is required", i)
+		}
+		if poolSeen[pool.Name] {
+			return fmt.Errorf("token_pools[%d]: duplicate pool name %q", i, pool.Name)
+		}
+		poolSeen[pool.Name] = true
+		if pool.Limit <= 0 {
+			return fmt.Errorf("token_pools[%d] (%s): limit must be > 0 tokens per day", i, pool.Name)
+		}
+		if len(pool.Models) == 0 {
+			return fmt.Errorf("token_pools[%d] (%s): at least one model is required", i, pool.Name)
+		}
+		for _, m := range pool.Models {
+			if strings.TrimSpace(m) == "" {
+				return fmt.Errorf("token_pools[%d] (%s): empty model", i, pool.Name)
+			}
+			if prev, ok := modelPools[m]; ok {
+				return fmt.Errorf("token_pools[%d] (%s): model %q is already in pool %q (a model belongs to at most one pool)", i, pool.Name, m, prev)
+			}
+			modelPools[m] = pool.Name
+		}
+	}
+	return nil
+}
+
+// PoolForModel returns the token pool a model belongs to, or nil when the
+// model has no configured limit.
+func (c *Config) PoolForModel(model string) *TokenPoolConfig {
+	for i := range c.TokenPools {
+		for _, m := range c.TokenPools[i].Models {
+			if m == model {
+				return &c.TokenPools[i]
 			}
 		}
 	}

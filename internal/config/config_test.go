@@ -112,3 +112,44 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatalf("expected Load to fail on missing file")
 	}
 }
+
+func TestTokenPoolsValid(t *testing.T) {
+	yaml := validYAML + `
+token_pools:
+  - name: gemini-hydrogen
+    limit: 1000000
+    models: [gemini-4-hydrogen]
+  - name: gemini-flash-lite
+    limit: 500000
+    models: [gemini-3.8-flash, gemini-3.5-flash-lite]
+`
+	cfg, err := Load(writeTemp(t, yaml))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.TokenPools) != 2 {
+		t.Fatalf("pools = %d, want 2", len(cfg.TokenPools))
+	}
+	if p := cfg.PoolForModel("gemini-3.5-flash-lite"); p == nil || p.Name != "gemini-flash-lite" || p.Limit != 500000 {
+		t.Fatalf("PoolForModel(gemini-3.5-flash-lite) = %+v", p)
+	}
+	if p := cfg.PoolForModel("openai/gpt-oss-120b"); p != nil {
+		t.Fatalf("PoolForModel(unpooled) = %+v, want nil", p)
+	}
+}
+
+func TestTokenPoolsRejects(t *testing.T) {
+	cases := map[string]string{
+		"duplicate pool name": "token_pools:\n  - {name: p, limit: 10, models: [a]}\n  - {name: p, limit: 10, models: [b]}\n",
+		"zero limit":          "token_pools:\n  - {name: p, limit: 0, models: [a]}\n",
+		"negative limit":      "token_pools:\n  - {name: p, limit: -5, models: [a]}\n",
+		"no models":           "token_pools:\n  - {name: p, limit: 10, models: []}\n",
+		"model in two pools":  "token_pools:\n  - {name: p1, limit: 10, models: [a]}\n  - {name: p2, limit: 10, models: [a, b]}\n",
+		"empty pool name":     "token_pools:\n  - {name: '', limit: 10, models: [a]}\n",
+	}
+	for name, pools := range cases {
+		if _, err := Load(writeTemp(t, validYAML+"\n"+pools)); err == nil {
+			t.Fatalf("expected Load to fail for %s", name)
+		}
+	}
+}
