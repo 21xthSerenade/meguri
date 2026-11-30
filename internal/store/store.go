@@ -108,10 +108,13 @@ func (s *Store) Usage() map[string]ProviderUsage {
 }
 
 // Log returns a copy of the recent attempts, newest last.
+// It never returns nil, so the JSON encoding is always an array ([]),
+// never null — the dashboard reads .length on it.
 func (s *Store) Log() []router.Attempt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]router.Attempt(nil), s.st.Log...)
+	out := make([]router.Attempt, 0, len(s.st.Log))
+	return append(out, s.st.Log...)
 }
 
 func (s *Store) saveLocked() {

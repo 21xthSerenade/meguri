@@ -49,3 +49,18 @@ func TestLogCap(t *testing.T) {
 		t.Fatalf("log len = %d, want %d", len(s.Log()), MaxLogEntries)
 	}
 }
+
+func TestEmptyLogIsNotNil(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := New(path)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	log := s.Log()
+	if log == nil {
+		t.Fatalf("Log() is nil, want empty non-nil slice (JSON must be [], not null)")
+	}
+	if len(log) != 0 {
+		t.Fatalf("log len = %d, want 0", len(log))
+	}
+}
