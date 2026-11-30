@@ -41,7 +41,7 @@ func NewOpenAI(name, baseURL string, keys, models []string) *openAICompatible {
 	return NewOpenAICompatible(name, baseURL, keys, models)
 }
 
-func (p *openAICompatible) Name() string    { return p.name }
+func (p *openAICompatible) Name() string     { return p.name }
 func (p *openAICompatible) Models() []string { return append([]string(nil), p.models...) }
 
 // nextKey returns the next API key in round-robin order.

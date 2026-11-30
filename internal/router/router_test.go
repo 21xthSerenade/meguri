@@ -16,7 +16,7 @@ type stubProvider struct {
 	stream func(provider.ChatRequest, func(provider.StreamChunk) error) error
 }
 
-func (s *stubProvider) Name() string    { return s.name }
+func (s *stubProvider) Name() string     { return s.name }
 func (s *stubProvider) Models() []string { return s.models }
 func (s *stubProvider) Chat(_ context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
 	return s.chat(req)

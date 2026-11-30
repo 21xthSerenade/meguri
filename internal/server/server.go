@@ -84,11 +84,11 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 // --- OpenAI-compatible API ---
 
 type chatRequestBody struct {
-	Model       string            `json:"model"`
+	Model       string             `json:"model"`
 	Messages    []provider.Message `json:"messages"`
-	Temperature *float64          `json:"temperature"`
-	MaxTokens   *int              `json:"max_tokens"`
-	Stream      bool              `json:"stream"`
+	Temperature *float64           `json:"temperature"`
+	MaxTokens   *int               `json:"max_tokens"`
+	Stream      bool               `json:"stream"`
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
@@ -171,8 +171,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, req pr
 			"id": id, "object": "chat.completion.chunk", "created": created,
 			"model": req.Model,
 			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]string{"content": content},
+				"index":         0,
+				"delta":         map[string]string{"content": content},
 				"finish_reason": nil,
 			}},
 		}

@@ -26,7 +26,7 @@ type ProviderUsage struct {
 
 type state struct {
 	Usage map[string]*ProviderUsage `json:"usage"`
-	Log   []router.Attempt         `json:"log"`
+	Log   []router.Attempt          `json:"log"`
 }
 
 // Store is a goroutine-safe, file-persisted usage + log store.

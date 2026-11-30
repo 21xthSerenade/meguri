@@ -58,10 +58,10 @@ func TestLoadRejects(t *testing.T) {
 		"bad version":  "version: 99\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n",
 		"no providers": "version: 1\nproviders: []\n",
 		"unknown type": "version: 1\nproviders:\n  - name: a\n    type: wat\n    keys: [k]\n    models: [m]\n",
-		"dup name": "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n",
-		"no keys": "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: []\n    models: [m]\n",
-		"bad order": "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  order: [nope]\n",
-		"bad alias": "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  aliases:\n    auto: [nope]\n",
+		"dup name":     "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n",
+		"no keys":      "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: []\n    models: [m]\n",
+		"bad order":    "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  order: [nope]\n",
+		"bad alias":    "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  aliases:\n    auto: [nope]\n",
 	}
 	for name, yaml := range cases {
 		t.Run(name, func(t *testing.T) {
