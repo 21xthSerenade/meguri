@@ -1,0 +1,104 @@
+// Package provider is the only place that knows how to talk to an upstream
+// AI provider.
+//
+// Every provider implements the same Provider interface. The router and the
+// server only ever use that interface, so adding a new provider means adding
+// one new file in this package — nothing else changes.
+package provider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+)
+
+// Message is one turn of a chat conversation.
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// ChatRequest is Meguri's internal, provider-neutral chat request.
+type ChatRequest struct {
+	Model       string
+	Messages    []Message
+	Temperature *float64
+	MaxTokens   *int
+	Stream      bool
+}
+
+// Usage counts tokens reported by the upstream, when it reports any.
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+// ChatResponse is Meguri's internal, provider-neutral chat response.
+type ChatResponse struct {
+	Model   string
+	Content string
+	Usage   Usage
+}
+
+// StreamChunk is one piece of a streaming response.
+type StreamChunk struct {
+	Content string
+	Done    bool
+	Usage   *Usage
+}
+
+// Provider is the contract every upstream implements.
+type Provider interface {
+	// Name is the provider's config name (e.g. "groq").
+	Name() string
+	// Models lists the model IDs this provider serves.
+	Models() []string
+	// Chat performs one non-streaming chat completion.
+	Chat(ctx context.Context, req ChatRequest) (ChatResponse, error)
+	// ChatStream performs a streaming chat completion, calling fn for
+	// each chunk. fn receives a final chunk with Done=true.
+	ChatStream(ctx context.Context, req ChatRequest, fn func(StreamChunk) error) error
+}
+
+// StatusError is an upstream failure that carries an HTTP status code so the
+// router can decide whether another provider is worth trying. A StatusCode
+// of 0 means the request never reached the upstream (network error).
+type StatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	if e.StatusCode == 0 {
+		return fmt.Sprintf("upstream error: %s", e.Body)
+	}
+	return fmt.Sprintf("upstream error: HTTP %d: %s", e.StatusCode, e.Body)
+}
+
+// Retryable reports whether the failure is worth retrying on another
+// provider/key: rate limits (429), server errors (5xx) and network errors.
+func (e *StatusError) Retryable() bool {
+	return e.StatusCode == http.StatusTooManyRequests ||
+		(e.StatusCode >= 500 && e.StatusCode <= 599) ||
+		e.StatusCode == 0
+}
+
+// IsRetryable reports whether err is a retryable upstream failure.
+func IsRetryable(err error) bool {
+	var se *StatusError
+	if ok := errors.As(err, &se); ok {
+		return se.Retryable()
+	}
+	return false
+}
+
+// StatusCodeOf extracts the HTTP status code from err, or 0.
+func StatusCodeOf(err error) int {
+	var se *StatusError
+	if ok := errors.As(err, &se); ok {
+		return se.StatusCode
+	}
+	return 0
+}
