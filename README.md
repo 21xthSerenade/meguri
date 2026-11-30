@@ -17,8 +17,9 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   setup beyond one YAML file.
 - **OpenAI-compatible** — point any OpenAI client at it (curl, Python,
   Claude Code, OpenCode, …) and it just works.
-- **Failover** — on a 429 or 5xx the request automatically retries on the
-  next provider. On a bad request it fails fast instead of burning calls.
+- **Failover** — on a 401, 403, 429 or 5xx the request automatically retries
+  on the next provider (a bad key on one provider no longer blocks the
+  others). On a bad request it fails fast instead of burning calls.
 - **Key rotation** — several keys per provider are used round-robin, so
   free tiers last longer.
 - **Local dashboard** — sidebar pages for overview, providers, models, keys,

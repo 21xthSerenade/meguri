@@ -253,7 +253,7 @@
 
     <!-- Routing -->
     <section class="page" id="page-routing">
-      <p class="lead">How the router picks a provider: aliases first, then the configured order. On 429 / 5xx / network errors it fails over to the next provider; 4xx errors fail fast.</p>
+      <p class="lead">How the router picks a provider: aliases first, then the configured order. On 401 / 403 / 429 / 5xx / network errors it fails over to the next provider; other 4xx errors fail fast.</p>
       <div class="panel">
         <h2>Aliases</h2>
         <p class="desc">Use an alias as the <span class="mono">model</span> in <span class="mono">POST /v1/chat/completions</span> and the router tries its providers in order.</p>
