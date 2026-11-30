@@ -1,5 +1,15 @@
 # Meguri example config. Copy to meguri.yaml and fill in your own keys.
 # meguri.yaml itself is gitignored — never commit real API keys.
+#
+# Model lists are a snapshot dated 2026-11-30, checked against each
+# provider's live model list / official docs that day. Providers retire
+# models with little warning — if a model starts 404ing, check the
+# provider's current list and delete the dead id from your meguri.yaml.
+# (Groq: GET https://api.groq.com/openai/v1/models. Gemini:
+# https://ai.google.dev/gemini-api/docs/models. OpenAI:
+# https://platform.openai.com/docs/models. Anthropic:
+# https://docs.anthropic.com/en/docs/about-claude/models)
+# The first model listed per provider is the one aliases resolve to.
 version: 1
 listen: ":8080"
 
@@ -10,11 +20,13 @@ providers:
     keys:
       - gsk-REPLACE-WITH-YOUR-GROQ-KEY
     models:
-      # Verified against Groq's live model list 2026-11-30. Groq retires
-      # models without warning — if a model 404s, check
-      # GET https://api.groq.com/openai/v1/models for the current list.
+      # Chat models only — Groq's guard classifiers and Whisper audio
+      # models are not listed here.
       - openai/gpt-oss-120b
       - openai/gpt-oss-20b
+      - qwen/qwen3.8-27b
+      - allam-2-7b
+      - openai/gpt-oss-safeguard-20b
 
   - name: gemini
     type: gemini
@@ -22,8 +34,17 @@ providers:
     keys:
       - AIza-REPLACE-WITH-YOUR-GEMINI-KEY
     models:
-      - gemini-2.0-flash
-      - gemini-2.5-flash
+      # Text chat models, stable only (no Live/TTS/image/preview models).
+      # gemini-2.5-pro/flash retired 2026-12-01; gemini-2.0-flash is gone.
+      - gemini-4-carbon
+      - gemini-4-neon
+      - gemini-4-hydrogen
+      - gemini-4-argon
+      - gemini-3.8-flash
+      - gemini-3.6-flash
+      - gemini-3.5-flash-lite
+      - gemini-3.1-flash-lite
+      - gemini-2.5-flash-lite
 
   - name: openai
     type: openai
@@ -31,8 +52,21 @@ providers:
     keys:
       - sk-REPLACE-WITH-YOUR-OPENAI-KEY
     models:
-      - gpt-4o-mini
-      - gpt-4o
+      # gpt-5/5-mini/5-nano/5-pro and o3/o3-pro retire 2026-12-11;
+      # gpt-4o/4o-mini/4.1 retire 2027-01-14 — not listed here.
+      - gpt-6.2-astra
+      - gpt-6.2-sol
+      - gpt-6.1-terra
+      - gpt-6.1-sol
+      - gpt-6-luna
+      - gpt-6-sol
+      - gpt-6-astra
+      - gpt-5.6-sol
+      - gpt-5.6-terra
+      - gpt-5.6-luna
+      - gpt-5.5
+      - gpt-5.4
+      - gpt-5.4-mini
 
   - name: anthropic
     type: anthropic
@@ -40,7 +74,19 @@ providers:
     keys:
       - sk-ant-REPLACE-WITH-YOUR-ANTHROPIC-KEY
     models:
-      - claude-sonnet-4-5
+      # claude-sonnet-4-5 retired 2026-11-30; claude-opus-4-5 retires
+      # 2027-01-22; older 4.0/4.1 models are already retired.
+      - claude-opus-5-5
+      - claude-sonnet-5-5
+      - claude-haiku-5-5
+      - claude-fable-5-2
+      - claude-opus-5
+      - claude-sonnet-5
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-opus-4-6
+      - claude-sonnet-4-6
+      - claude-haiku-4-5
 
 router:
   # Provider try-order for the "auto" alias and the default fallback chain.

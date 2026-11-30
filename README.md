@@ -85,6 +85,7 @@ providers:
       - gsk-YOUR-GROQ-KEY
     models:
       - openai/gpt-oss-120b
+      - openai/gpt-oss-20b
 
   - name: gemini
     type: gemini
@@ -92,7 +93,9 @@ providers:
     keys:
       - AIza-YOUR-GEMINI-KEY
     models:
-      - gemini-2.0-flash
+      - gemini-4-carbon
+      - gemini-4-argon
+      - gemini-3.8-flash
 
 router:
   order: [groq, gemini, openai, anthropic]
