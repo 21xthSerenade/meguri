@@ -81,6 +81,8 @@
   body.collapsed #toggle svg { transform: rotate(180deg); }
   body.collapsed #toggle { justify-content: center; padding: 9px 0; }
   body.collapsed #toggle span { display: none; }
+  #nav-toggle { display: none; }
+  #nav-backdrop { display: none; }
 
   /* ---------- main ---------- */
   #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -96,21 +98,21 @@
     border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
   }
   .pill.ok { color: var(--green); border-color: rgba(63, 185, 80, .4); }
-  #content { flex: 1; overflow-y: auto; padding: 24px; }
+  #content { flex: 1; overflow-y: auto; padding: 28px; }
   .page { max-width: 980px; margin: 0 auto; display: none; }
   .page.active { display: block; }
   .page > p.lead { color: var(--muted); margin: 0 0 20px; }
 
   /* ---------- cards & tables ---------- */
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 20px; }
   .card {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 16px 18px;
+    border-radius: var(--radius); padding: 18px 20px;
   }
   .card h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
   .card .big { font-size: 26px; font-weight: 700; line-height: 1.2; }
   .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 20px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; margin-bottom: 20px; }
   .panel h2 { margin: 0 0 4px; font-size: 15px; }
   .panel p.desc { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
   table { width: 100%; border-collapse: collapse; }
@@ -123,6 +125,7 @@
   }
   .ok { color: var(--green); } .err { color: var(--red); } .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+  .sub-num { color: var(--muted); font-size: 11px; margin-top: 1px; }
 
   /* ---------- segmented token bar ---------- */
   /* Green segments = tokens remaining, transparent segments = tokens used. */
@@ -131,6 +134,20 @@
   .segbar i.off { background: transparent; border: 1px solid var(--border); }
   .segbar.mini i { width: 6px; height: 10px; }
   .bar-nums { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  /* ---------- brand icon tiles ---------- */
+  /* Official brand marks, inlined SVG inheriting the tile colour. */
+  .brand-tile {
+    width: 56px; height: 56px; border-radius: 12px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff;
+  }
+  .brand-tile.small { width: 40px; height: 40px; border-radius: 10px; }
+  .brand-tile svg { width: 72%; height: 72%; fill: currentColor; }
+  .tile-groq { background: #f55036; }
+  .tile-gemini { background: linear-gradient(135deg, #4285f4, #a142f5); }
+  .tile-openai { background: #000; border: 1px solid var(--border); }
+  .tile-anthropic { background: #d97757; }
 
   /* ---------- models page: wide cards ---------- */
   .provider-group { font-size: 15px; margin: 22px 0 10px; }
@@ -155,8 +172,39 @@
   .model-nums { font-size: 13px; }
   .model-pool { color: var(--muted); font-size: 12px; }
 
+  /* ---------- providers page: card grid + detail ---------- */
+  .group-title { font-size: 15px; margin: 22px 0 12px; }
+  .group-title:first-child { margin-top: 0; }
+  .group-title span { color: var(--muted); font-weight: 400; font-size: 13px; }
+  .provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+  .provider-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px 20px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .provider-card:hover { border-color: var(--accent); }
+  .provider-card:focus-visible { outline: 2px solid var(--accent); }
+  .pc-head { display: flex; gap: 12px; align-items: center; }
+  .pc-name { font-size: 15px; font-weight: 650; }
+  .pc-status { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .pc-usage { font-size: 13px; }
+  .pc-bar .segbar { display: flex; width: 100%; }
+  .pc-bar .segbar i { flex: 1; width: auto; height: 10px; }
+  .pc-bar .bar-nums { margin-top: 4px; }
+  .detail-head { display: flex; gap: 16px; align-items: center; margin-bottom: 20px; }
+  .detail-head h2 { margin: 0; font-size: 20px; }
+  .detail-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .model-chip {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 6px; align-items: flex-start;
+  }
+  .model-chip .mono { font-size: 13px; font-weight: 600; word-break: break-all; }
+  .model-chip .muted { font-size: 12px; }
+
   /* ---------- api keys page: provider grid + modal ---------- */
-  .key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
+  .key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
   .key-card {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 18px; cursor: pointer;
@@ -180,13 +228,43 @@
   .modal-head h2 { margin: 0; flex: 1; font-size: 17px; }
   .modal-key-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
   .modal-key-row .mono { flex: 1; }
-  .modal-panel form { margin-top: 16px; }
+
+  /* ---------- combos ---------- */
+  .combo-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px 20px; margin-bottom: 12px;
+  }
+  .combo-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .combo-head b { font-size: 15px; }
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .05em; background: var(--accent-soft); color: var(--accent);
+    border: 1px solid rgba(240, 168, 50, .4); border-radius: 999px; padding: 2px 9px;
+  }
   .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; font-size: 13px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; }
   .flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-family: ui-monospace, monospace; font-size: 13px; }
   .flow .step { background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 4px 10px; }
   .flow .arrow { color: var(--muted); }
+
+  /* ---------- endpoint card + range filter ---------- */
+  .endpoint-code {
+    display: flex; gap: 10px; align-items: center;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; margin-bottom: 8px;
+  }
+  .endpoint-code code { flex: 1; min-width: 0; overflow-x: auto; font-family: ui-monospace, monospace; font-size: 13px; white-space: nowrap; }
+  .range-filter { display: flex; gap: 6px; margin-bottom: 16px; }
+  .range-filter button { background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+  .range-filter button.active { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
+  .quota-auto { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin: 0 0 14px; cursor: pointer; white-space: nowrap; }
+  .quota-auto input { accent-color: var(--accent); }
+
+  /* ---------- connect page ---------- */
+  .code-block { position: relative; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+  .code-block pre { margin: 0; padding-right: 64px; white-space: pre-wrap; word-break: break-word; font: 12px/1.6 ui-monospace, monospace; }
+  .code-block .copy-btn { position: absolute; top: 8px; right: 8px; }
 
   /* ---------- forms ---------- */
   form { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -211,11 +289,43 @@
   .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
 
   @media (max-width: 720px) {
-    #sidebar { width: 64px; }
-    #sidebar .nav-item span, #sidebar .brand b, #sidebar .brand small, #sidebar .nav-label, #toggle span { display: none; }
-    #sidebar .nav-item, #toggle { justify-content: center; padding: 9px 0; }
-    #sidebar .brand { justify-content: center; padding: 16px 0 14px; }
+    #nav-toggle {
+      display: flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; padding: 0; flex: none;
+      background: transparent; border: 1px solid var(--border); color: var(--text);
+    }
+    #nav-toggle svg { width: 18px; height: 18px; }
+    #sidebar {
+      position: fixed; left: 0; top: 0; z-index: 60; width: 264px;
+      transform: translateX(-105%); transition: transform .2s ease;
+      box-shadow: 8px 0 32px rgba(0, 0, 0, .5);
+    }
+    body.collapsed #sidebar { width: 264px; }
+    body.nav-open #sidebar { transform: none; }
+    #nav-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 55;
+      background: rgba(0, 0, 0, .55);
+    }
+    body.nav-open #nav-backdrop { display: block; }
+    .side-foot { display: none; }
+    #topbar { padding: 0 16px; }
+    #status { display: none; }
     #content { padding: 16px; }
+    /* Tables become stacked cards on phones. */
+    .panel table, .panel tbody, .panel tr, .panel td { display: block; width: 100%; }
+    .panel thead { display: none; }
+    .panel tr { border-bottom: 1px solid var(--border); padding: 6px 0; }
+    .panel tr:last-child { border-bottom: 0; }
+    .panel td { display: flex; justify-content: space-between; gap: 12px; border-bottom: 0; padding: 5px 0; text-align: right; }
+    .panel td::before { content: attr(data-label); color: var(--muted); font-weight: 600; text-align: left; flex: none; }
+    /* Endpoint URLs wrap instead of scrolling off-screen on phones. */
+    .endpoint-code { flex-wrap: wrap; }
+    .endpoint-code code { white-space: normal; word-break: break-all; overflow-x: visible; }
+    /* Model cards stack: icon row on top, bar full width below. */
+    .model-card { flex-wrap: wrap; }
+    .model-left { width: 100%; flex-direction: row; align-items: center; }
+    .model-right { flex-basis: 100%; }
+    .provider-grid { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -230,17 +340,21 @@
     <a class="nav-item" data-route="providers" href="#/providers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"/><rect x="2" y="14" width="20" height="6" rx="1"/><path d="M6 7h.01M6 17h.01"/></svg><span>Providers</span></a>
     <a class="nav-item" data-route="models" href="#/models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg><span>Models</span></a>
     <a class="nav-item" data-route="keys" href="#/keys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 4l3 3M14 7l3 3"/></svg><span>API Keys</span></a>
-    <a class="nav-item" data-route="routing" href="#/routing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Routing</span></a>
+    <a class="nav-item" data-route="combos" href="#/combos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg><span>Combos</span></a>
+    <a class="nav-item" data-route="quota" href="#/quota"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg><span>Quota</span></a>
     <div class="nav-label">Try it</div>
     <a class="nav-item" data-route="playground" href="#/playground"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 01-8 8H4l2-3a8 8 0 1115-5z"/></svg><span>Playground</span></a>
+    <a class="nav-item" data-route="connect" href="#/connect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/></svg><span>Connect</span></a>
   </nav>
   <div class="side-foot">
     <button id="toggle" type="button" title="Collapse sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 6l-6 6 6 6"/></svg><span>Collapse</span></button>
   </div>
 </aside>
+<div id="nav-backdrop"></div>
 
 <div id="main">
   <header id="topbar">
+    <button id="nav-toggle" type="button" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <h1 id="page-title">Overview</h1>
     <span id="status">loading…</span>
     <span class="spacer"></span>
@@ -251,23 +365,36 @@
     <!-- Overview -->
     <section class="page" id="page-overview">
       <p class="lead">Everything at a glance — providers, traffic and tokens through this router.</p>
+      <div class="panel">
+        <h2>Endpoint</h2>
+        <p class="desc">Point any OpenAI-compatible client at this router. No key needed on localhost.</p>
+        <div class="endpoint-code"><code id="endpoint-chat">POST http://localhost:8080/v1/chat/completions</code><button type="button" class="ghost copy-btn" data-copy-for="endpoint-chat">Copy</button></div>
+        <div class="endpoint-code"><code id="endpoint-models">GET http://localhost:8080/v1/models</code><button type="button" class="ghost copy-btn" data-copy-for="endpoint-models">Copy</button></div>
+        <p class="hint" id="endpoint-status">listening on :8080</p>
+      </div>
+      <div class="range-filter" role="group" aria-label="Time range">
+        <button type="button" class="range-btn active" data-range="today">Today</button>
+        <button type="button" class="range-btn" data-range="7d">7D</button>
+        <button type="button" class="range-btn" data-range="30d">30D</button>
+      </div>
       <div class="cards">
         <div class="card"><h3>Providers</h3><div class="big" id="stat-providers">–</div><div class="sub" id="stat-providers-sub">configured</div></div>
         <div class="card"><h3>Requests</h3><div class="big" id="stat-requests">–</div><div class="sub">total proxied</div></div>
         <div class="card"><h3>Errors</h3><div class="big" id="stat-errors">–</div><div class="sub">failed attempts</div></div>
         <div class="card"><h3>Tokens</h3><div class="big" id="stat-tokens">–</div><div class="sub">reported by upstreams</div></div>
+        <div class="card"><h3>Est. cost</h3><div class="big" id="stat-cost">–</div><div class="sub">estimated, not a bill</div></div>
       </div>
       <div class="panel">
         <h2>Usage matrix</h2>
-        <p class="desc">Tokens used and remaining per provider, today. Remaining is the sum of the provider's token pools — set them in <span class="mono">meguri.yaml</span> under <span class="mono">token_pools</span>.</p>
-        <table><thead><tr><th>Name</th><th>Requests</th><th>Errors</th><th>Tokens used</th><th>Tokens remaining</th></tr></thead>
-        <tbody id="overview-providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+        <p class="desc">Tokens used and remaining per provider. Input/output are split; remaining is today's (pools reset daily) — set them in <span class="mono">meguri.yaml</span> under <span class="mono">token_pools</span>.</p>
+        <table><thead><tr><th>Name</th><th>Requests</th><th>Errors</th><th>Tokens used</th><th>Est. cost</th><th>Tokens remaining</th></tr></thead>
+        <tbody id="overview-providers"><tr><td colspan="6" class="muted">loading…</td></tr></tbody></table>
       </div>
       <div class="panel">
-        <h2>Usage per model</h2>
-        <p class="desc">Models used today, most tokens first. The bar is green where tokens remain, transparent where they are spent. Full detail lives under <a href="#/models">Models</a>.</p>
-        <table><thead><tr><th>Model</th><th>Provider</th><th>Requests</th><th>Tokens used</th><th>Remaining</th></tr></thead>
-        <tbody id="overview-models"><tr><td colspan="5" class="muted">no requests yet today</td></tr></tbody></table>
+        <h2>Top models</h2>
+        <p class="desc">Models used in the selected range, most tokens first. The bar is green where tokens remain today, transparent where they are spent. Full detail lives under <a href="#/models">Models</a>.</p>
+        <table><thead><tr><th>Model</th><th>Provider</th><th>Requests</th><th>Tokens used</th><th>Est. cost</th><th>Remaining</th></tr></thead>
+        <tbody id="overview-models"><tr><td colspan="6" class="muted">no requests yet</td></tr></tbody></table>
       </div>
       <div class="panel">
         <h2>Latest requests</h2>
@@ -279,10 +406,32 @@
 
     <!-- Providers -->
     <section class="page" id="page-providers">
-      <p class="lead">Upstream providers this router can call. Keys are managed under <a href="#/keys">API Keys</a>. Models live under <a href="#/models">Models</a>.</p>
+      <p class="lead">Upstream providers this router can call. Click a provider for its keys, models and usage. Keys are managed under <a href="#/keys">API Keys</a>.</p>
+      <div id="provider-groups"></div>
+    </section>
+
+    <!-- Provider detail -->
+    <section class="page" id="page-provider-detail">
+      <p><a href="#/providers">← All providers</a></p>
+      <div class="detail-head" id="detail-head"></div>
       <div class="panel">
-        <table><thead><tr><th>Name</th><th>Type</th><th>Models</th><th>Keys</th><th>Usage</th></tr></thead>
-        <tbody id="providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+        <h2>Usage today</h2>
+        <p class="desc">Requests, errors and tokens for today. Remaining is the sum of this provider's token pools.</p>
+        <div id="detail-usage"></div>
+      </div>
+      <div class="panel">
+        <h2>Keys</h2>
+        <p class="desc">Keys are used in round-robin rotation. They are never shown in full — only as masked previews.</p>
+        <div id="detail-keys"></div>
+        <form id="detail-add-key">
+          <input id="detail-key-value" type="password" placeholder="paste API key" autocomplete="off" required>
+          <button type="submit">Add key</button>
+        </form>
+      </div>
+      <div class="panel">
+        <h2>Available models</h2>
+        <p class="desc">Models this provider serves. Copy a model id to use it directly in <span class="mono">POST /v1/chat/completions</span>.</p>
+        <div id="detail-models" class="model-grid"></div>
       </div>
     </section>
 
@@ -316,18 +465,28 @@
       </div>
     </div>
 
-    <!-- Routing -->
-    <section class="page" id="page-routing">
-      <p class="lead">How the router picks a provider: aliases first, then the configured order. On 401 / 403 / 429 / 5xx / network errors it fails over to the next provider; other 4xx errors fail fast.</p>
-      <div class="panel">
-        <h2>Aliases</h2>
-        <p class="desc">Use an alias as the <span class="mono">model</span> in <span class="mono">POST /v1/chat/completions</span> and the router tries its providers in order.</p>
-        <div id="aliases"></div>
+    <!-- Combos -->
+    <section class="page" id="page-combos">
+      <p class="lead">A combo groups providers under one name with a strategy. Request a combo as the <span class="mono">model</span> in <span class="mono">POST /v1/chat/completions</span>. On 401 / 403 / 429 / 5xx / network errors it fails over to the next provider; other 4xx errors fail fast.</p>
+      <div id="combos-list"></div>
+      <p class="hint">More strategies (round-robin across models, smart routing, fusion) are on the roadmap — see README. v4 ships Fallback only.</p>
+    </section>
+
+    <!-- Quota -->
+    <section class="page" id="page-quota">
+      <p class="lead">Daily token pools from your config. Bars and remaining are today's — pools reset at midnight, server time.</p>
+      <div class="range-filter" role="group" aria-label="Time range">
+        <button type="button" class="range-btn active" data-range="today">Today</button>
+        <button type="button" class="range-btn" data-range="7d">7D</button>
+        <button type="button" class="range-btn" data-range="30d">30D</button>
       </div>
       <div class="panel">
-        <h2>Default order</h2>
-        <p class="desc">The fallback chain for the <span class="mono">auto</span> alias and for models without an alias.</p>
-        <div class="flow" id="order"></div>
+        <h2>Token pools</h2>
+        <p class="desc" id="quota-countdown">Pools reset daily.</p>
+        <label class="quota-auto"><input type="checkbox" id="quota-auto" checked> Auto-refresh</label>
+        <table><thead><tr><th>Pool</th><th>Models</th><th>Limit / day</th><th>Used</th><th>Remaining</th></tr></thead>
+        <tbody id="quota-list"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+        <p class="hint" id="quota-note"></p>
       </div>
     </section>
 
@@ -353,6 +512,27 @@
         </form>
         <p class="hint" id="playground-meta"></p>
         <div id="playground-out" style="margin-top:12px">The reply will appear here.</div>
+      </div>
+    </section>
+
+    <!-- Connect -->
+    <section class="page" id="page-connect">
+      <p class="lead">Point other tools at Meguri as if it were OpenAI. Everything below is generated from your running config — the endpoint and model names are live, not hardcoded.</p>
+      <div class="panel">
+        <h2>Claude Code</h2>
+        <p class="desc">Run Claude Code against Meguri. Any token works — Meguri does not check it.</p>
+        <div class="code-block"><pre id="connect-claude"></pre><button type="button" class="ghost copy-btn" data-copy-for="connect-claude">Copy</button></div>
+      </div>
+      <div class="panel">
+        <h2>OpenCode</h2>
+        <p class="desc">Add Meguri as a custom provider in <span class="mono">opencode.json</span>.</p>
+        <div class="code-block"><pre id="connect-opencode"></pre><button type="button" class="ghost copy-btn" data-copy-for="connect-opencode">Copy</button></div>
+      </div>
+      <div class="panel">
+        <h2>curl / any OpenAI client</h2>
+        <p class="desc">Set the base URL to Meguri and use any alias or concrete model id.</p>
+        <div class="code-block"><pre id="connect-curl"></pre><button type="button" class="ghost copy-btn" data-copy-for="connect-curl">Copy</button></div>
+        <p class="hint" id="connect-models"></p>
       </div>
     </section>
   </div>
