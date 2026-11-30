@@ -1,0 +1,48 @@
+# Meguri example config. Copy to meguri.yaml and fill in your own keys.
+# meguri.yaml itself is gitignored — never commit real API keys.
+version: 1
+listen: ":8080"
+
+providers:
+  - name: groq
+    type: groq
+    base_url: https://api.groq.com/openai/v1
+    keys:
+      - gsk-REPLACE-WITH-YOUR-GROQ-KEY
+    models:
+      - llama-3.3-70b-versatile
+      - llama-3.1-8b-instant
+
+  - name: gemini
+    type: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    keys:
+      - AIza-REPLACE-WITH-YOUR-GEMINI-KEY
+    models:
+      - gemini-2.0-flash
+      - gemini-2.5-flash
+
+  - name: openai
+    type: openai
+    base_url: https://api.openai.com/v1
+    keys:
+      - sk-REPLACE-WITH-YOUR-OPENAI-KEY
+    models:
+      - gpt-4o-mini
+      - gpt-4o
+
+  - name: anthropic
+    type: anthropic
+    base_url: https://api.anthropic.com
+    keys:
+      - sk-ant-REPLACE-WITH-YOUR-ANTHROPIC-KEY
+    models:
+      - claude-sonnet-4-5
+
+router:
+  # Provider try-order for the "auto" alias and the default fallback chain.
+  order: [groq, gemini, openai, anthropic]
+  aliases:
+    auto: [groq, gemini, openai, anthropic]
+    fast: [groq, gemini]
+    smart: [anthropic, openai]
