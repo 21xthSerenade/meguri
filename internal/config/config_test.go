@@ -168,3 +168,69 @@ func TestLoadExampleConfig(t *testing.T) {
 		t.Fatalf("PoolForModel(gemini-3.8-flash) = %+v", p)
 	}
 }
+
+// TestLoadKindAndPrices covers the v4 config additions: provider kind
+// defaults to "api-key", and the optional per-model price table.
+func TestLoadKindAndPrices(t *testing.T) {
+	yaml := validYAML + `
+prices:
+  openai/gpt-oss-120b:
+    input: 0.15
+    output: 0.60
+`
+	cfg, err := Load(writeTemp(t, yaml))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// No kind in the YAML: defaults to api-key.
+	if cfg.Providers[0].Kind != KindAPIKey {
+		t.Fatalf("kind = %q, want %q (default)", cfg.Providers[0].Kind, KindAPIKey)
+	}
+	p, ok := cfg.PriceForModel("openai/gpt-oss-120b")
+	if !ok || p.Input != 0.15 || p.Output != 0.60 {
+		t.Fatalf("PriceForModel = %+v, %v", p, ok)
+	}
+	if _, ok := cfg.PriceForModel("no-such-model"); ok {
+		t.Fatalf("PriceForModel for an unpriced model must report false")
+	}
+
+	// Explicit kind is kept.
+	yaml2 := `version: 1
+listen: ":8080"
+providers:
+  - name: groq
+    type: groq
+    kind: free-tier
+    keys: [gsk-test]
+    models: [openai/gpt-oss-120b]
+router:
+  order: [groq]
+`
+	cfg2, err := Load(writeTemp(t, yaml2))
+	if err != nil {
+		t.Fatalf("Load explicit kind: %v", err)
+	}
+	if cfg2.Providers[0].Kind != KindFreeTier {
+		t.Fatalf("kind = %q, want %q", cfg2.Providers[0].Kind, KindFreeTier)
+	}
+}
+
+func TestLoadKindAndPricesRejects(t *testing.T) {
+	cases := map[string]string{
+		"unknown kind": `version: 1
+providers:
+  - name: a
+    type: groq
+    kind: magic
+    keys: [k]
+    models: [m]
+`,
+		"negative input price":  validYAML + "\nprices:\n  m:\n    input: -1\n    output: 0\n",
+		"negative output price": validYAML + "\nprices:\n  m:\n    input: 0\n    output: -0.5\n",
+	}
+	for name, content := range cases {
+		if _, err := Load(writeTemp(t, content)); err == nil {
+			t.Fatalf("expected Load to fail for %s", name)
+		}
+	}
+}

@@ -40,7 +40,28 @@ type Config struct {
 	// config-only by design: the user fills in their own plan's per-model
 	// (or shared) limits and Meguri counts usage locally against them.
 	TokenPools []TokenPoolConfig `yaml:"token_pools"`
+	// Prices is an optional per-model price table for the dashboard's
+	// estimated cost: USD per 1 million tokens, split into input and
+	// output. A model with no entry has no estimated cost (the dashboard
+	// shows "—" instead of guessing). The numbers are the user's own
+	// reading of each provider's pricing page, not a live lookup.
+	Prices map[string]PriceConfig `yaml:"prices"`
 }
+
+// PriceConfig is one model's price in USD per 1 million tokens.
+type PriceConfig struct {
+	Input  float64 `yaml:"input"`
+	Output float64 `yaml:"output"`
+}
+
+// Provider kinds understood by Meguri. v4 only builds "api-key"
+// providers; "oauth" and "free-tier" are accepted in the config so the
+// shape is ready, but nothing in the code acts on them yet.
+const (
+	KindAPIKey   = "api-key"
+	KindOAuth    = "oauth"
+	KindFreeTier = "free-tier"
+)
 
 // TokenPoolConfig is one shared daily token budget: Limit tokens per day
 // across every model listed in Models. A model belongs to at most one
@@ -65,6 +86,9 @@ type ProviderConfig struct {
 	BaseURL string   `yaml:"base_url"`
 	Keys    []string `yaml:"keys"`
 	Models  []string `yaml:"models"`
+	// Kind groups the provider on the dashboard ("api-key", "oauth" or
+	// "free-tier"). Empty means "api-key".
+	Kind string `yaml:"kind"`
 	// Discover fetches the model list from the provider instead of
 	// relying on the static Models list.
 	Discover bool `yaml:"discover"`
@@ -152,6 +176,14 @@ func (c *Config) Validate() error {
 		default:
 			return fmt.Errorf("providers[%d] (%s): unknown type %q", i, p.Name, p.Type)
 		}
+		if strings.TrimSpace(p.Kind) == "" {
+			c.Providers[i].Kind = KindAPIKey
+		}
+		switch c.Providers[i].Kind {
+		case KindAPIKey, KindOAuth, KindFreeTier:
+		default:
+			return fmt.Errorf("providers[%d] (%s): unknown kind %q", i, p.Name, p.Kind)
+		}
 		if len(p.Keys) == 0 {
 			return fmt.Errorf("providers[%d] (%s): at least one key is required", i, p.Name)
 		}
@@ -185,6 +217,11 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	for name, price := range c.Prices {
+		if price.Input < 0 || price.Output < 0 {
+			return fmt.Errorf("prices[%q]: prices must be >= 0", name)
+		}
+	}
 	poolSeen := make(map[string]bool)
 	modelPools := make(map[string]string)
 	for i, pool := range c.TokenPools {
@@ -212,6 +249,14 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// PriceForModel returns the configured price for a model, or false
+// when the model has no price entry (the dashboard then shows no
+// estimated cost instead of guessing one).
+func (c *Config) PriceForModel(model string) (PriceConfig, bool) {
+	p, ok := c.Prices[model]
+	return p, ok
 }
 
 // PoolForModel returns the token pool a model belongs to, or nil when the
