@@ -9,12 +9,17 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
 // SupportedVersion is the only config format version v0.1.0 understands.
 const SupportedVersion = 1
+
+// DefaultDiscoverRefresh is how often a provider's model list is
+// re-fetched when discover is on and no discover_refresh is set.
+const DefaultDiscoverRefresh = 6 * time.Hour
 
 // Provider types understood by Meguri.
 const (
@@ -34,12 +39,37 @@ type Config struct {
 
 // ProviderConfig is one upstream AI provider: its API keys and the models
 // Meguri may route to through it.
+//
+// Models can come from two places. A static Models list is always allowed.
+// When Discover is true, Meguri instead asks the provider for its current
+// model list at startup (and again every DiscoverRefresh) and uses that;
+// the static list is then only a fallback for when the fetch fails.
 type ProviderConfig struct {
 	Name    string   `yaml:"name"`
 	Type    string   `yaml:"type"`
 	BaseURL string   `yaml:"base_url"`
 	Keys    []string `yaml:"keys"`
 	Models  []string `yaml:"models"`
+	// Discover fetches the model list from the provider instead of
+	// relying on the static Models list.
+	Discover bool `yaml:"discover"`
+	// DiscoverRefresh is how often the model list is re-fetched, e.g.
+	// "6h". Empty means the 6h default; "0" means fetch once at startup
+	// and never again.
+	DiscoverRefresh string `yaml:"discover_refresh"`
+}
+
+// RefreshInterval parses DiscoverRefresh: the default (6h) when empty,
+// 0 when disabled, or the configured duration.
+func (p ProviderConfig) RefreshInterval() (time.Duration, error) {
+	if strings.TrimSpace(p.DiscoverRefresh) == "" {
+		return DefaultDiscoverRefresh, nil
+	}
+	d, err := time.ParseDuration(p.DiscoverRefresh)
+	if err != nil {
+		return 0, fmt.Errorf("invalid discover_refresh %q: %w", p.DiscoverRefresh, err)
+	}
+	return d, nil
 }
 
 // RouterConfig controls selection order and model aliases.
@@ -115,8 +145,14 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("providers[%d] (%s): empty key", i, p.Name)
 			}
 		}
-		if len(p.Models) == 0 {
-			return fmt.Errorf("providers[%d] (%s): at least one model is required", i, p.Name)
+		if len(p.Models) == 0 && !p.Discover {
+			return fmt.Errorf("providers[%d] (%s): at least one model is required (or set discover: true)", i, p.Name)
+		}
+		if _, err := p.RefreshInterval(); err != nil {
+			return fmt.Errorf("providers[%d] (%s): %w", i, p.Name, err)
+		}
+		if d, err := p.RefreshInterval(); err == nil && d != 0 && d < time.Minute {
+			return fmt.Errorf("providers[%d] (%s): discover_refresh must be 0 or at least 1m", i, p.Name)
 		}
 	}
 	for _, name := range c.Router.Order {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // anthropicVersion is the API version header Anthropic requires.
@@ -18,6 +19,7 @@ const anthropicVersion = "2023-06-01"
 type anthropicProvider struct {
 	name    string
 	baseURL string
+	mu      sync.RWMutex
 	models  []string
 	keys    keyRing
 	client  *http.Client
@@ -38,8 +40,29 @@ func NewAnthropic(name, baseURL string, keys, models []string) *anthropicProvide
 	}
 }
 
-func (p *anthropicProvider) Name() string     { return p.name }
-func (p *anthropicProvider) Models() []string { return append([]string(nil), p.models...) }
+func (p *anthropicProvider) Name() string { return p.name }
+
+// Models lists the model IDs this provider currently serves. The list is
+// replaced whenever discovery runs, so it is read under a lock.
+func (p *anthropicProvider) Models() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return append([]string(nil), p.models...)
+}
+
+// SetModels replaces the model list, e.g. with freshly discovered models.
+func (p *anthropicProvider) SetModels(models []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.models = append([]string(nil), models...)
+}
+
+// DiscoverModels asks Anthropic for its current model list
+// (GET {baseURL}/v1/models) and returns the chat models it serves. It does
+// not change the provider's list — the caller decides what to do with it.
+func (p *anthropicProvider) DiscoverModels(ctx context.Context) ([]string, error) {
+	return fetchModelList(ctx, p.client, p.baseURL+"/v1/models", p.headers(p.keys.next()))
+}
 
 // anthropicMessage is one turn in Anthropic's wire format.
 type anthropicMessage struct {

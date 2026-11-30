@@ -72,6 +72,41 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
+func TestLoadDiscover(t *testing.T) {
+	// discover: true needs no static model list.
+	discoverYAML := "version: 1\nproviders:\n  - name: groq\n    type: groq\n    keys: [k]\n    discover: true\nrouter:\n  order: [groq]\n"
+	cfg, err := Load(writeTemp(t, discoverYAML))
+	if err != nil {
+		t.Fatalf("Load discover: %v", err)
+	}
+	if !cfg.Providers[0].Discover {
+		t.Fatal("Discover not set")
+	}
+	if d, err := cfg.Providers[0].RefreshInterval(); err != nil || d != DefaultDiscoverRefresh {
+		t.Fatalf("default refresh = %v, err = %v", d, err)
+	}
+
+	// Without discover, an empty model list is still an error.
+	noModels := "version: 1\nproviders:\n  - name: groq\n    type: groq\n    keys: [k]\nrouter:\n  order: [groq]\n"
+	if _, err := Load(writeTemp(t, noModels)); err == nil {
+		t.Fatal("expected Load to fail without models or discover")
+	}
+
+	// discover_refresh "0" disables periodic refresh; "30s" is too short.
+	for _, refresh := range []string{"0", "30m", "12h"} {
+		yaml := "version: 1\nproviders:\n  - name: groq\n    type: groq\n    keys: [k]\n    discover: true\n    discover_refresh: \"" + refresh + "\"\nrouter:\n  order: [groq]\n"
+		if _, err := Load(writeTemp(t, yaml)); err != nil {
+			t.Fatalf("Load discover_refresh %q: %v", refresh, err)
+		}
+	}
+	for _, refresh := range []string{"soon", "30s", "-1h"} {
+		yaml := "version: 1\nproviders:\n  - name: groq\n    type: groq\n    keys: [k]\n    discover: true\n    discover_refresh: \"" + refresh + "\"\nrouter:\n  order: [groq]\n"
+		if _, err := Load(writeTemp(t, yaml)); err == nil {
+			t.Fatalf("expected Load to fail for discover_refresh %q", refresh)
+		}
+	}
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
 		t.Fatalf("expected Load to fail on missing file")

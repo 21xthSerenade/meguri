@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // openAICompatible is a Provider for any upstream that speaks the OpenAI
@@ -15,6 +16,7 @@ import (
 type openAICompatible struct {
 	name    string
 	baseURL string
+	mu      sync.RWMutex
 	models  []string
 	keys    keyRing
 	client  *http.Client
@@ -41,8 +43,29 @@ func NewOpenAI(name, baseURL string, keys, models []string) *openAICompatible {
 	return NewOpenAICompatible(name, baseURL, keys, models)
 }
 
-func (p *openAICompatible) Name() string     { return p.name }
-func (p *openAICompatible) Models() []string { return append([]string(nil), p.models...) }
+func (p *openAICompatible) Name() string { return p.name }
+
+// Models lists the model IDs this provider currently serves. The list is
+// replaced whenever discovery runs, so it is read under a lock.
+func (p *openAICompatible) Models() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return append([]string(nil), p.models...)
+}
+
+// SetModels replaces the model list, e.g. with freshly discovered models.
+func (p *openAICompatible) SetModels(models []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.models = append([]string(nil), models...)
+}
+
+// DiscoverModels asks the upstream for its current model list
+// (GET {baseURL}/models) and returns the chat models it serves. It does
+// not change the provider's list — the caller decides what to do with it.
+func (p *openAICompatible) DiscoverModels(ctx context.Context) ([]string, error) {
+	return fetchModelList(ctx, p.client, p.baseURL+"/models", p.headers(p.nextKey()))
+}
 
 // nextKey returns the next API key in round-robin order.
 func (p *openAICompatible) nextKey() string {

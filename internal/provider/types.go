@@ -66,6 +66,20 @@ type Provider interface {
 	ChatStream(ctx context.Context, req ChatRequest, fn func(StreamChunk) error) error
 }
 
+// ModelDiscoverer is implemented by providers that can fetch their model
+// list from the upstream. The main command uses it to keep the list fresh;
+// the router only ever reads Models().
+type ModelDiscoverer interface {
+	Provider
+	// DiscoverModels asks the upstream for its current model list and
+	// returns the chat models it serves. It does not change the
+	// provider's list — the caller decides what to do with it.
+	DiscoverModels(ctx context.Context) ([]string, error)
+	// SetModels replaces the model list, e.g. with freshly discovered
+	// models.
+	SetModels(models []string)
+}
+
 // StatusError is an upstream failure that carries an HTTP status code so the
 // router can decide whether another provider is worth trying. A StatusCode
 // of 0 means the request never reached the upstream (network error).

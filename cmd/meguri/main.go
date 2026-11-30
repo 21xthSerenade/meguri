@@ -60,27 +60,42 @@ func main() {
 		log.Fatalf("store: %v", err)
 	}
 
-	rt, err := buildRouter(cfg)
+	rt, providers, err := buildRouter(cfg)
 	if err != nil {
 		log.Fatalf("router: %v", err)
 	}
 	rt.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
 
+	// Discovery keeps auto-discovering providers' model lists fresh; it
+	// runs in the background so a slow upstream never delays startup.
+	discCtx, discCancel := context.WithCancel(context.Background())
+	defer discCancel()
+	startDiscovery(discCtx, cfg, providers)
+
 	// srv is declared first so the reload closure can refer to it.
 	var srv *server.Server
 	srv = server.New(rt, st, cfg, *configPath, func(newCfg *config.Config) error {
-		newRT, err := buildRouter(newCfg)
+		newRT, newProviders, err := buildRouter(newCfg)
 		if err != nil {
 			return err
 		}
 		newRT.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
 		srv.SetRouter(newRT)
 		srv.SetConfig(newCfg)
+		// The old refresh loops keep pointing at the old providers, so
+		// stop them and start fresh ones for the new config.
+		discCancel()
+		discCtx, discCancel = context.WithCancel(context.Background())
+		startDiscovery(discCtx, newCfg, newProviders)
 		return nil
 	}, ui.FS)
 
 	for _, p := range cfg.Providers {
-		log.Printf("provider %-10s %-10s %d key(s), %d model(s)", p.Name, p.Type, len(p.Keys), len(p.Models))
+		extra := ""
+		if p.Discover {
+			extra = " — auto-discovering models"
+		}
+		log.Printf("provider %-10s %-10s %d key(s), %d model(s)%s", p.Name, p.Type, len(p.Keys), len(p.Models), extra)
 	}
 	log.Printf("listening on %s — dashboard at http://localhost%s/", cfg.Listen, cfg.Listen)
 
@@ -107,12 +122,71 @@ func main() {
 }
 
 // buildRouter turns config into providers and a router.
-func buildRouter(cfg *config.Config) (*router.Router, error) {
+func buildRouter(cfg *config.Config) (*router.Router, []provider.Provider, error) {
 	providers, err := buildProviders(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return router.New(providers, cfg.Router.Order, cfg.Router.Aliases), nil
+	return router.New(providers, cfg.Router.Order, cfg.Router.Aliases), providers, nil
+}
+
+// startDiscovery fetches model lists for every provider with discover: true
+// and keeps them fresh. The first fetch runs right away in the background
+// so a slow upstream never delays startup; later fetches run on the
+// configured interval until ctx is done.
+func startDiscovery(ctx context.Context, cfg *config.Config, providers []provider.Provider) {
+	byName := make(map[string]provider.Provider, len(providers))
+	for _, p := range providers {
+		byName[p.Name()] = p
+	}
+	for _, pc := range cfg.Providers {
+		if !pc.Discover {
+			continue
+		}
+		p, ok := byName[pc.Name]
+		if !ok {
+			continue
+		}
+		d, ok := p.(provider.ModelDiscoverer)
+		if !ok {
+			log.Printf("provider %s: discover is on but this provider type cannot discover models", pc.Name)
+			continue
+		}
+		interval, _ := pc.RefreshInterval() // validated at load
+		go refreshLoop(ctx, d, interval)
+	}
+}
+
+// refreshLoop fetches one provider's model list now and again every
+// interval. A failed fetch never wipes the current list — the provider
+// keeps serving its previous (or static fallback) models and the failure
+// is logged.
+func refreshLoop(ctx context.Context, p provider.ModelDiscoverer, interval time.Duration) {
+	refresh := func() {
+		c, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		models, err := p.DiscoverModels(c)
+		if err != nil {
+			log.Printf("provider %s: model discovery failed (%v) — keeping %d known model(s)", p.Name(), err, len(p.Models()))
+			return
+		}
+		p.SetModels(models)
+		log.Printf("provider %s: discovered %d model(s)", p.Name(), len(models))
+	}
+	refresh()
+	if interval <= 0 {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			refresh()
+		}
+	}
 }
 
 // buildProviders constructs one Provider per configured upstream.
