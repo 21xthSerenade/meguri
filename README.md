@@ -1,0 +1,138 @@
+# Meguri AI Router
+
+**Meguri** (巡り — "going around") is a lightweight, self-hosted AI router.
+One small binary speaks the OpenAI chat-completions API and routes each
+request to the upstream provider you choose — OpenAI, Gemini, Groq or
+Anthropic — with automatic failover and API-key rotation. Your keys never
+leave your machine.
+
+```
+you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthropic
+              ▲ dashboard at http://localhost:8080/
+```
+
+## Why Meguri
+
+- **Lightweight** — a single static binary, no Docker, no database, no
+  setup beyond one YAML file.
+- **OpenAI-compatible** — point any OpenAI client at it (curl, Python,
+  Claude Code, OpenCode, …) and it just works.
+- **Failover** — on a 429 or 5xx the request automatically retries on the
+  next provider. On a bad request it fails fast instead of burning calls.
+- **Key rotation** — several keys per provider are used round-robin, so
+  free tiers last longer.
+- **Local dashboard** — provider status, usage counts, recent requests,
+  and add/remove keys without editing files.
+- **Boring on purpose** — small packages, one job each, no framework
+  magic. See [Architecture](#architecture).
+
+## Quickstart
+
+```sh
+git clone https://github.com/21xthSerenade/meguri
+cd meguri
+cp configs/meguri.example.yaml meguri.yaml
+# edit meguri.yaml and paste your API keys
+go run ./cmd/meguri
+```
+
+Or build a binary:
+
+```sh
+go build -o meguri ./cmd/meguri
+./meguri -config meguri.yaml
+```
+
+Then try it:
+
+```sh
+# list models
+curl localhost:8080/v1/models
+
+# chat — "auto" tries providers in router order
+curl localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "auto",
+  "messages": [{"role": "user", "content": "Say hello in one word."}]
+}'
+
+# streaming
+curl -N localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "fast",
+  "stream": true,
+  "messages": [{"role": "user", "content": "Count to three."}]
+}'
+```
+
+Open http://localhost:8080/ for the dashboard.
+
+## Configuration
+
+One file, `meguri.yaml` (versioned — the `version` field must be `1`).
+Never commit it; it holds your keys.
+
+```yaml
+version: 1
+listen: ":8080"
+
+providers:
+  - name: groq
+    type: groq
+    base_url: https://api.groq.com/openai/v1
+    keys:
+      - gsk-YOUR-GROQ-KEY
+    models:
+      - llama-3.3-70b-versatile
+
+  - name: gemini
+    type: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    keys:
+      - AIza-YOUR-GEMINI-KEY
+    models:
+      - gemini-2.0-flash
+
+router:
+  order: [groq, gemini, openai, anthropic]
+  aliases:
+    auto: [groq, gemini, openai, anthropic]
+    fast: [groq, gemini]
+    smart: [anthropic, openai]
+```
+
+- `providers[].type` — one of `openai`, `gemini`, `groq`, `anthropic`.
+- `router.order` — the try-order for the `auto` alias and the default
+  fallback chain.
+- `router.aliases` — friendly model names. Requesting `auto` tries each
+  listed provider in order; requesting a concrete model id (e.g.
+  `llama-3.3-70b-versatile`) tries the providers that serve it.
+
+## Architecture
+
+```
+meguri/
+  cmd/meguri/      main only: flags, startup, graceful shutdown
+  internal/
+    config/        read + validate the versioned YAML config
+    provider/      the Provider interface + one file per provider
+    router/        alias resolution, provider selection, failover
+    server/        HTTP handlers: OpenAI-compatible API + dashboard API
+    store/         file-backed usage counts + request log
+    ui/            the dashboard (embedded HTML/JS, no framework)
+```
+
+The rule that keeps this codebase small: the router and server only ever
+talk to providers through the `provider.Provider` interface. **Adding a
+provider is one new file** in `internal/provider/` — the router, server
+and dashboard never change.
+
+## Development
+
+```sh
+go build ./...   # build everything
+go vet ./...     # static checks
+go test ./...    # unit + integration tests (mock upstreams only, no keys)
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
