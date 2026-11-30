@@ -41,7 +41,9 @@ type modelUsageRow struct {
 
 // providerUsageRow is one provider aggregate in GET /api/model-usage.
 // Remaining is the sum of what is left in the pools attributed to this
-// provider, or nil when it has no pool with a limit. Cost is nil when
+// provider, or nil when it has no pool with a limit. Limit is the sum
+// of those pools' daily limits (nil when there is no pool), so the
+// dashboard can draw the provider's remaining bar. Cost is nil when
 // none of the provider's models has a price entry.
 type providerUsageRow struct {
 	Name             string   `json:"name"`
@@ -51,6 +53,7 @@ type providerUsageRow struct {
 	PromptTokens     int      `json:"prompt_tokens"`
 	CompletionTokens int      `json:"completion_tokens"`
 	Cost             *float64 `json:"cost"`
+	Limit            *int     `json:"limit"`
 	Remaining        *int     `json:"remaining"`
 }
 
@@ -195,6 +198,7 @@ func (s *Server) handleModelUsage(w http.ResponseWriter, r *http.Request) {
 			row.Cost = &total
 		}
 		totalRemaining := 0
+		totalLimit := 0
 		hasPool := false
 		for name, provider := range poolProvider {
 			if provider != m.Provider {
@@ -207,12 +211,14 @@ func (s *Server) handleModelUsage(w http.ResponseWriter, r *http.Request) {
 						left = 0
 					}
 					totalRemaining += left
+					totalLimit += pools[j].Limit
 					hasPool = true
 				}
 			}
 		}
 		if hasPool {
 			row.Remaining = &totalRemaining
+			row.Limit = &totalLimit
 		}
 		provRows = append(provRows, row)
 	}

@@ -120,6 +120,7 @@ func TestModelUsageEndpoint(t *testing.T) {
 			Name      string `json:"name"`
 			Requests  int    `json:"requests"`
 			Tokens    int    `json:"tokens"`
+			Limit     *int   `json:"limit"`
 			Remaining *int   `json:"remaining"`
 		} `json:"providers"`
 	}
@@ -159,7 +160,7 @@ func TestModelUsageEndpoint(t *testing.T) {
 	if a3.Requests != 0 || a3.Tokens != 0 || a3.Limit != nil || a3.Remaining != nil || a3.Pool != "" {
 		t.Fatalf("m-a3 (no pool): %+v", a3)
 	}
-	// Provider aggregates: mock-a has shared-a (986 left), mock-b solo-b (493).
+	// Provider aggregates: mock-a has shared-a (986 left of 1000), mock-b solo-b (493 of 500).
 	byProv := make(map[string]int)
 	for i, p := range out.Providers {
 		byProv[p.Name] = i
@@ -168,9 +169,15 @@ func TestModelUsageEndpoint(t *testing.T) {
 	if pa.Requests != 2 || pa.Tokens != 14 || pa.Remaining == nil || *pa.Remaining != 986 {
 		t.Fatalf("mock-a: %+v", pa)
 	}
+	if pa.Limit == nil || *pa.Limit != 1000 {
+		t.Fatalf("mock-a limit = %v, want 1000", pa.Limit)
+	}
 	pb := out.Providers[byProv["mock-b"]]
 	if pb.Requests != 1 || pb.Tokens != 7 || pb.Remaining == nil || *pb.Remaining != 493 {
 		t.Fatalf("mock-b: %+v", pb)
+	}
+	if pb.Limit == nil || *pb.Limit != 500 {
+		t.Fatalf("mock-b limit = %v, want 500", pb.Limit)
 	}
 }
 
