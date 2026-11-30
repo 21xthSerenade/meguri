@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/provider"
@@ -228,5 +229,95 @@ func TestKeysAddRemove(t *testing.T) {
 	}
 	if len(cfg.Providers[0].Keys) != 1 || cfg.Providers[0].Keys[0] != "sk-test-key-1234" {
 		t.Fatalf("keys after remove = %v", cfg.Providers[0].Keys)
+	}
+}
+
+// TestKeysAddRemoveWithRealReload covers the production reload path:
+// main.go's reload closure swaps the config through SetConfig, which
+// takes the same mutex mutateConfig holds. Holding the lock across
+// reload deadlocked the server on the first key add (found live in the
+// v4 verification: /api/providers hung forever after one add, while
+// /v1/models kept answering). The HTTP client timeout turns a
+// deadlock into a test failure instead of a hung test run.
+func TestKeysAddRemoveWithRealReload(t *testing.T) {
+	upstream := mockUpstream(t)
+	t.Cleanup(upstream.Close)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "meguri.yaml")
+	cfgYAML := fmt.Sprintf(`version: 1
+listen: ":18080"
+providers:
+  - name: mock
+    type: openai
+    base_url: %s
+    keys: [sk-test-key-1234]
+    models: [mock-model]
+router:
+  order: [mock]
+  aliases:
+    auto: [mock]
+`, upstream.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := provider.NewOpenAI("mock", cfg.Providers[0].BaseURL, cfg.Providers[0].Keys, cfg.Providers[0].Models)
+	rt := router.New([]provider.Provider{p}, cfg.Router.Order, cfg.Router.Aliases)
+	rt.OnAttempt = func(a router.Attempt) { st.Record(a) }
+	var srv *Server
+	srv = New(rt, st, cfg, cfgPath, func(newCfg *config.Config) error {
+		srv.SetConfig(newCfg)
+		return nil
+	}, ui.FS)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	postKeys := func(body string) int {
+		t.Helper()
+		resp, err := client.Post(ts.URL+"/api/keys", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST /api/keys: %v", err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.ReadAll(resp.Body)
+		return resp.StatusCode
+	}
+	if status := postKeys(`{"provider":"mock","key":"sk-second-key"}`); status != 200 {
+		t.Fatalf("add key status = %d", status)
+	}
+	if cfg, err := config.Load(cfgPath); err != nil || len(cfg.Providers[0].Keys) != 2 {
+		t.Fatalf("keys after add = %v, err = %v", cfg.Providers[0].Keys, err)
+	}
+	// A following /api/providers call must answer, not hang on the mutex.
+	resp, err := client.Get(ts.URL + "/api/providers")
+	if err != nil {
+		t.Fatalf("GET /api/providers after add: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("providers status = %d", resp.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/keys",
+		strings.NewReader(`{"provider":"mock","index":1}`))
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("DELETE /api/keys: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("remove key status = %d", resp.StatusCode)
+	}
+	if cfg, err := config.Load(cfgPath); err != nil || len(cfg.Providers[0].Keys) != 1 {
+		t.Fatalf("keys after remove = %v, err = %v", cfg.Providers[0].Keys, err)
 	}
 }

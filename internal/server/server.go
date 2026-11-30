@@ -327,23 +327,33 @@ type keyRequest struct {
 // mutateConfig loads the config from disk, applies fn, saves it, reloads
 // the router and swaps the in-memory config. The file on disk is the
 // source of truth.
+//
+// The lock is released before calling reload: reload swaps the config
+// through SetConfig, which takes the same mutex, so holding it across
+// the call would deadlock the server (and with it /api/providers and
+// /api/config) on the first key add or remove.
 func (s *Server) mutateConfig(fn func(*config.Config) error) error {
 	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
 	cfg, err := config.Load(s.cfgPath)
 	if err != nil {
+		s.cfgMu.Unlock()
 		return fmt.Errorf("reload config: %w", err)
 	}
 	if err := fn(cfg); err != nil {
+		s.cfgMu.Unlock()
 		return err
 	}
 	if err := cfg.Save(s.cfgPath); err != nil {
+		s.cfgMu.Unlock()
 		return err
 	}
+	s.cfgMu.Unlock()
 	if err := s.reload(cfg); err != nil {
 		return fmt.Errorf("apply new config: %w", err)
 	}
+	s.cfgMu.Lock()
 	s.cfg = cfg
+	s.cfgMu.Unlock()
 	return nil
 }
 
