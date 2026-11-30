@@ -32,6 +32,7 @@ const ROUTES = {
 
 let providers = [];
 let usage = {};
+let modelUsage = { day: "", models: [], providers: [] };
 let logs = [];
 let cfg = { order: [], aliases: {} };
 
@@ -44,6 +45,22 @@ function route() {
     el.classList.toggle("active", el.dataset.route === page));
   $("page-title").textContent = ROUTES[page];
   return page;
+}
+
+function fmt(n) {
+  return (n ?? 0).toLocaleString();
+}
+
+// segBar renders a segmented token bar: n segments, green = remaining,
+// transparent = used. Without a limit there is nothing to segment.
+function segBar(used, limit, n, mini) {
+  if (limit == null || limit <= 0) return "";
+  const segs = n || 20;
+  const usedFrac = Math.min(1, (used || 0) / limit);
+  const off = Math.round(usedFrac * segs);
+  let html = '<span class="segbar' + (mini ? " mini" : "") + '">';
+  for (let i = 0; i < segs; i++) html += '<i class="' + (i < off ? "off" : "") + '"></i>';
+  return html + "</span>";
 }
 
 function logRow(l) {
@@ -72,12 +89,23 @@ function render() {
     $("stat-requests").textContent = total.requests;
     $("stat-errors").textContent = total.errors;
     $("stat-tokens").textContent = total.tokens.toLocaleString();
-    $("overview-providers").innerHTML = providers.map((p) => {
-      const u = usage[p.name] || { requests: 0, errors: 0, tokens: 0 };
-      return "<tr><td><strong>" + esc(p.name) + "</strong></td>" +
-        "<td>" + p.models.map((m) => '<span class="tag">' + esc(m) + "</span>").join("") + "</td>" +
-        "<td>" + p.keys + "</td><td>" + u.requests + "</td><td>" + u.errors + "</td><td>" + u.tokens + "</td></tr>";
-    }).join("") || '<tr><td colspan="6" class="muted">no providers configured</td></tr>';
+    const provRows = (modelUsage.providers || []).length ? modelUsage.providers :
+      providers.map((p) => ({ name: p.name, ...(usage[p.name] || { requests: 0, errors: 0, tokens: 0 }), remaining: null }));
+    $("overview-providers").innerHTML = provRows.map((p) =>
+      "<tr><td><strong>" + esc(p.name) + "</strong></td>" +
+      "<td>" + p.requests + "</td><td>" + p.errors + "</td><td>" + fmt(p.tokens) + "</td>" +
+      "<td>" + (p.remaining == null ? '<span class="muted">—</span>' : fmt(p.remaining)) + "</td></tr>"
+    ).join("") || '<tr><td colspan="5" class="muted">no providers configured</td></tr>';
+    const usedModels = (modelUsage.models || []).filter((m) => m.requests > 0)
+      .sort((a, b) => (b.tokens || 0) - (a.tokens || 0));
+    $("overview-models").innerHTML = usedModels.length === 0
+      ? '<tr><td colspan="5" class="muted">no requests yet today</td></tr>'
+      : usedModels.map((m) =>
+        "<tr><td class=\"mono\">" + esc(m.model) + "</td><td>" + esc(m.provider) + "</td>" +
+        "<td>" + m.requests + "</td><td>" + fmt(m.tokens) + "</td><td>" +
+        (m.limit == null ? '<span class="muted">no limit set</span>' :
+          segBar(m.tokens, m.limit, 10, true) + " " + fmt(m.remaining) + " left") + "</td></tr>"
+      ).join("");
     const latest = logs.slice(-5).reverse();
     $("overview-logs").innerHTML = latest.length === 0
       ? '<tr><td colspan="6" class="muted">no requests yet</td></tr>'
@@ -88,9 +116,9 @@ function render() {
     $("providers").innerHTML = providers.map((p) => {
       const u = usage[p.name] || { requests: 0, errors: 0, tokens: 0 };
       return "<tr><td><strong>" + esc(p.name) + "</strong></td><td>" + esc(p.type) + "</td>" +
-        "<td>" + p.models.map((m) => '<span class="tag">' + esc(m) + "</span>").join("") + "</td>" +
+        "<td>" + p.models.length + " model" + (p.models.length === 1 ? "" : "s") + "</td>" +
         "<td>" + p.keys + "</td>" +
-        "<td>" + u.requests + " req · " + u.errors + " err · " + u.tokens + " tok</td></tr>";
+        "<td>" + u.requests + " req · " + u.errors + " err · " + fmt(u.tokens) + " tok</td></tr>";
     }).join("") || '<tr><td colspan="5" class="muted">no providers configured</td></tr>';
   }
 
@@ -135,11 +163,12 @@ function render() {
 
 async function refresh() {
   try {
-    const [prov, use, lg, c] = await Promise.all([
-      api("/api/providers"), api("/api/usage"), api("/api/logs"), api("/api/config"),
+    const [prov, use, mu, lg, c] = await Promise.all([
+      api("/api/providers"), api("/api/usage"), api("/api/model-usage"), api("/api/logs"), api("/api/config"),
     ]);
     providers = prov || [];
     usage = use || {};
+    modelUsage = mu || { day: "", models: [], providers: [] };
     logs = lg || [];
     cfg = c || { order: [], aliases: {} };
     render();

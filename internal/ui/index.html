@@ -123,6 +123,14 @@
   }
   .ok { color: var(--green); } .err { color: var(--red); } .muted { color: var(--muted); }
   .mono { font-family: ui-monospace, monospace; font-size: 12px; }
+
+  /* ---------- segmented token bar ---------- */
+  /* Green segments = tokens remaining, transparent segments = tokens used. */
+  .segbar { display: inline-flex; gap: 2px; vertical-align: middle; }
+  .segbar i { width: 8px; height: 14px; border-radius: 2px; background: var(--green); }
+  .segbar i.off { background: transparent; border: 1px solid var(--border); }
+  .segbar.mini i { width: 6px; height: 10px; }
+  .bar-nums { color: var(--muted); font-size: 12px; margin-top: 6px; }
   .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; font-size: 13px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; }
@@ -200,10 +208,16 @@
         <div class="card"><h3>Tokens</h3><div class="big" id="stat-tokens">–</div><div class="sub">reported by upstreams</div></div>
       </div>
       <div class="panel">
-        <h2>Providers</h2>
-        <p class="desc">Usage per provider. Manage them under <a href="#/providers">Providers</a>.</p>
-        <table><thead><tr><th>Name</th><th>Models</th><th>Keys</th><th>Requests</th><th>Errors</th><th>Tokens</th></tr></thead>
-        <tbody id="overview-providers"><tr><td colspan="6" class="muted">loading…</td></tr></tbody></table>
+        <h2>Usage matrix</h2>
+        <p class="desc">Tokens used and remaining per provider, today. Remaining is the sum of the provider's token pools — set them in <span class="mono">meguri.yaml</span> under <span class="mono">token_pools</span>.</p>
+        <table><thead><tr><th>Name</th><th>Requests</th><th>Errors</th><th>Tokens used</th><th>Tokens remaining</th></tr></thead>
+        <tbody id="overview-providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
+      </div>
+      <div class="panel">
+        <h2>Usage per model</h2>
+        <p class="desc">Models used today, most tokens first. The bar is green where tokens remain, transparent where they are spent. Full detail lives under <a href="#/models">Models</a>.</p>
+        <table><thead><tr><th>Model</th><th>Provider</th><th>Requests</th><th>Tokens used</th><th>Remaining</th></tr></thead>
+        <tbody id="overview-models"><tr><td colspan="5" class="muted">no requests yet today</td></tr></tbody></table>
       </div>
       <div class="panel">
         <h2>Latest requests</h2>
@@ -215,7 +229,7 @@
 
     <!-- Providers -->
     <section class="page" id="page-providers">
-      <p class="lead">Upstream providers this router can call. Keys are managed under <a href="#/keys">API Keys</a>.</p>
+      <p class="lead">Upstream providers this router can call. Keys are managed under <a href="#/keys">API Keys</a>. Models live under <a href="#/models">Models</a>.</p>
       <div class="panel">
         <table><thead><tr><th>Name</th><th>Type</th><th>Models</th><th>Keys</th><th>Usage</th></tr></thead>
         <tbody id="providers"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
