@@ -32,7 +32,12 @@ func mockUpstream(t *testing.T) *httptest.Server {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"mock-model","choices":[{"message":{"content":"hello from mock"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`))
+		// Echo the requested model back, like a real upstream does.
+		model, _ := body["model"].(string)
+		if model == "" {
+			model = "mock-model"
+		}
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"model":%q,"choices":[{"message":{"content":"hello from mock"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`, model)))
 	}))
 }
 
