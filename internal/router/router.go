@@ -156,11 +156,12 @@ func (r *Router) Chat(ctx context.Context, model string, req provider.ChatReques
 
 // ChatStream runs one streaming completion with the same failover rules as
 // Chat. Once the first chunk has been delivered, failover is no longer
-// possible and later errors are returned to the caller.
-func (r *Router) ChatStream(ctx context.Context, model string, req provider.ChatRequest, fn func(provider.StreamChunk) error) error {
+// possible and later errors are returned to the caller. On success it
+// returns the name of the provider that served the request.
+func (r *Router) ChatStream(ctx context.Context, model string, req provider.ChatRequest, fn func(provider.StreamChunk) error) (string, error) {
 	targets, err := r.resolve(model)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Model = model
 	var lastErr error
@@ -174,15 +175,15 @@ func (r *Router) ChatStream(ctx context.Context, model string, req provider.Chat
 		latency := time.Since(start).Milliseconds()
 		if err == nil {
 			r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "ok", LatencyMs: latency})
-			return nil
+			return p.Name(), nil
 		}
 		lastErr = err
 		r.report(Attempt{Time: start, Provider: p.Name(), Model: model, Status: "error", StatusCode: provider.StatusCodeOf(err), LatencyMs: latency, Error: err.Error()})
 		if streamed || !provider.IsRetryable(err) {
-			return err
+			return "", err
 		}
 	}
-	return fmt.Errorf("all providers failed for model %q: %w", model, lastErr)
+	return "", fmt.Errorf("all providers failed for model %q: %w", model, lastErr)
 }
 
 func contains(list []string, want string) bool {
