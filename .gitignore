@@ -1,0 +1,19 @@
+# Meguri runtime files — never commit real keys.
+meguri.yaml
+meguri.yml
+*.local.yaml
+.env
+
+# Build output
+/meguri
+/meguri-*
+dist/
+
+# Local state (usage counts, request log)
+/data/
+
+# OS / editor noise
+.DS_Store
+*.log
+.idea/
+.vscode/
