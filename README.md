@@ -84,7 +84,7 @@ providers:
     keys:
       - gsk-YOUR-GROQ-KEY
     models:
-      - llama-3.3-70b-versatile
+      - openai/gpt-oss-120b
 
   - name: gemini
     type: gemini
@@ -106,8 +106,9 @@ router:
 - `router.order` — the try-order for the `auto` alias and the default
   fallback chain.
 - `router.aliases` — friendly model names. Requesting `auto` tries each
-  listed provider in order; requesting a concrete model id (e.g.
-  `llama-3.3-70b-versatile`) tries the providers that serve it.
+  listed provider in order (each with its first configured model);
+  requesting a concrete model id (e.g.
+  `openai/gpt-oss-120b`) tries the providers that serve it.
 
 ## Architecture
 

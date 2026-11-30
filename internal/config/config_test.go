@@ -13,7 +13,7 @@ providers:
     type: groq
     base_url: https://api.groq.com/openai/v1
     keys: [gsk-test]
-    models: [llama-3.3-70b-versatile]
+    models: [openai/gpt-oss-120b]
 router:
   order: [groq]
   aliases:
