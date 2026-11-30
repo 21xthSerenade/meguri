@@ -9,8 +9,25 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// keyRing holds a provider's API keys and hands them out round-robin, so
+// traffic spreads across keys instead of hammering the first one.
+type keyRing struct {
+	keys    []string
+	counter atomic.Uint64
+}
+
+func newKeyRing(keys []string) keyRing {
+	return keyRing{keys: append([]string(nil), keys...)}
+}
+
+func (r *keyRing) next() string {
+	n := r.counter.Add(1) - 1
+	return r.keys[n%uint64(len(r.keys))]
+}
 
 // DefaultClient is the shared HTTP client for upstream calls.
 func DefaultClient() *http.Client {

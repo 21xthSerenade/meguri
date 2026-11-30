@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
 )
 
 // openAICompatible is a Provider for any upstream that speaks the OpenAI
@@ -17,9 +16,8 @@ type openAICompatible struct {
 	name    string
 	baseURL string
 	models  []string
-	keys    []string
+	keys    keyRing
 	client  *http.Client
-	counter atomic.Uint64
 }
 
 // NewOpenAICompatible builds a provider for an OpenAI-compatible upstream.
@@ -29,7 +27,7 @@ func NewOpenAICompatible(name, baseURL string, keys, models []string) *openAICom
 		name:    name,
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		models:  append([]string(nil), models...),
-		keys:    append([]string(nil), keys...),
+		keys:    newKeyRing(keys),
 		client:  DefaultClient(),
 	}
 }
@@ -48,8 +46,7 @@ func (p *openAICompatible) Models() []string { return append([]string(nil), p.mo
 
 // nextKey returns the next API key in round-robin order.
 func (p *openAICompatible) nextKey() string {
-	n := p.counter.Add(1) - 1
-	return p.keys[n%uint64(len(p.keys))]
+	return p.keys.next()
 }
 
 // openAIChatBody is the wire format for POST /chat/completions.
