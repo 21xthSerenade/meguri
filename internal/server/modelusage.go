@@ -1,10 +1,17 @@
 // Per-model usage reporting for the dashboard.
 //
 // GET /api/model-usage answers three questions the old per-provider
-// /api/usage cannot: how many tokens each concrete model used today,
-// how much of its daily token pool is left, and which models share one
+// /api/usage cannot: how many tokens each concrete model used, how
+// much of its daily token pool is left, and which models share one
 // pool. Pools come from the config (token_pools); providers never report
 // remaining quota, so a model with no pool simply has no limit.
+//
+// The ?range=today|7d|30d parameter (default today) selects which
+// days the request/error/token counts cover. Pool limits and remaining
+// are always today's — pools are daily budgets, so a 7-day total
+// against a daily limit would be meaningless. Cost is estimated from
+// the config price table for the same range; a model with no price
+// entry has no estimated cost (null, shown as "—").
 
 package server
 
@@ -15,28 +22,36 @@ import (
 )
 
 // modelUsageRow is one model in GET /api/model-usage. Limit and Remaining
-// are nil when the model belongs to no token pool.
+// are nil when the model belongs to no token pool; Cost is nil when the
+// model has no price entry in the config.
 type modelUsageRow struct {
-	Provider   string   `json:"provider"`
-	Model      string   `json:"model"`
-	Requests   int      `json:"requests"`
-	Errors     int      `json:"errors"`
-	Tokens     int      `json:"tokens"`
-	Pool       string   `json:"pool,omitempty"`
-	Limit      *int     `json:"limit"`
-	Remaining  *int     `json:"remaining"`
-	SharedWith []string `json:"shared_with,omitempty"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model"`
+	Requests         int      `json:"requests"`
+	Errors           int      `json:"errors"`
+	Tokens           int      `json:"tokens"`
+	PromptTokens     int      `json:"prompt_tokens"`
+	CompletionTokens int      `json:"completion_tokens"`
+	Cost             *float64 `json:"cost"`
+	Pool             string   `json:"pool,omitempty"`
+	Limit            *int     `json:"limit"`
+	Remaining        *int     `json:"remaining"`
+	SharedWith       []string `json:"shared_with,omitempty"`
 }
 
 // providerUsageRow is one provider aggregate in GET /api/model-usage.
 // Remaining is the sum of what is left in the pools attributed to this
-// provider, or nil when it has no pool with a limit.
+// provider, or nil when it has no pool with a limit. Cost is nil when
+// none of the provider's models has a price entry.
 type providerUsageRow struct {
-	Name      string `json:"name"`
-	Requests  int    `json:"requests"`
-	Errors    int    `json:"errors"`
-	Tokens    int    `json:"tokens"`
-	Remaining *int   `json:"remaining"`
+	Name             string   `json:"name"`
+	Requests         int      `json:"requests"`
+	Errors           int      `json:"errors"`
+	Tokens           int      `json:"tokens"`
+	PromptTokens     int      `json:"prompt_tokens"`
+	CompletionTokens int      `json:"completion_tokens"`
+	Cost             *float64 `json:"cost"`
+	Remaining        *int     `json:"remaining"`
 }
 
 // poolTotals sums, per pool, the tokens used today by all of its models
@@ -68,29 +83,60 @@ func poolTotals(pools []config.TokenPoolConfig, models []modelUsageRow) (used ma
 	return used, attributed
 }
 
+// estimateCost prices one usage from a config price entry (USD per 1M
+// tokens). It reports false when the model has no price entry, so the
+// dashboard shows "—" instead of a guessed cost.
+func estimateCost(prompt, completion int, price config.PriceConfig, ok bool) (float64, bool) {
+	if !ok {
+		return 0, false
+	}
+	return float64(prompt)/1e6*price.Input + float64(completion)/1e6*price.Output, true
+}
+
 func (s *Server) handleModelUsage(w http.ResponseWriter, r *http.Request) {
+	rng, ok := parseRange(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "range must be today, 7d or 30d")
+		return
+	}
 	s.cfgMu.Lock()
 	pools := make([]config.TokenPoolConfig, len(s.cfg.TokenPools))
 	copy(pools, s.cfg.TokenPools)
+	cfg := s.cfg
 	s.cfgMu.Unlock()
 
-	usage := s.st.ModelUsage()
-	provUsage := s.st.Usage()
+	usage := s.st.ModelUsageRange(rng)
+	provUsage := s.st.UsageRange(rng)
+	// Pool math always uses today's usage: pools are daily budgets.
+	todayUsage := s.st.ModelUsage()
 
 	// One row per model the router serves, in router order — including
 	// models with no usage yet, so the Models page can render them.
 	rows := make([]modelUsageRow, 0)
+	todayRows := make([]modelUsageRow, 0)
 	for _, m := range s.rt.Load().Models() {
 		row := modelUsageRow{Provider: m.Provider, Model: m.ID}
 		if byModel, ok := usage[m.Provider]; ok {
 			if u, ok := byModel[m.ID]; ok {
 				row.Requests, row.Errors, row.Tokens = u.Requests, u.Errors, u.Tokens
+				row.PromptTokens, row.CompletionTokens = u.PromptTokens, u.CompletionTokens
 			}
 		}
+		price, hasPrice := cfg.PriceForModel(m.ID)
+		if cost, ok := estimateCost(row.PromptTokens, row.CompletionTokens, price, hasPrice); ok {
+			row.Cost = &cost
+		}
 		rows = append(rows, row)
+		todayRow := modelUsageRow{Provider: m.Provider, Model: m.ID}
+		if byModel, ok := todayUsage[m.Provider]; ok {
+			if u, ok := byModel[m.ID]; ok {
+				todayRow.Tokens = u.Tokens
+			}
+		}
+		todayRows = append(todayRows, todayRow)
 	}
 
-	poolUsed, poolProvider := poolTotals(pools, rows)
+	poolUsed, poolProvider := poolTotals(pools, todayRows)
 	for i := range rows {
 		var pool *config.TokenPoolConfig
 		for j := range pools {
@@ -132,8 +178,23 @@ func (s *Server) handleModelUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[m.Provider] = true
 		u := provUsage[m.Provider]
-		row := providerUsageRow{Name: m.Provider, Requests: u.Requests, Errors: u.Errors, Tokens: u.Tokens}
-		total := 0
+		row := providerUsageRow{
+			Name: m.Provider, Requests: u.Requests, Errors: u.Errors, Tokens: u.Tokens,
+			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+		}
+		// Cost is the sum of the provider's models' costs for the range.
+		var total float64
+		priced := false
+		for _, mr := range rows {
+			if mr.Provider == m.Provider && mr.Cost != nil {
+				total += *mr.Cost
+				priced = true
+			}
+		}
+		if priced {
+			row.Cost = &total
+		}
+		totalRemaining := 0
 		hasPool := false
 		for name, provider := range poolProvider {
 			if provider != m.Provider {
@@ -145,20 +206,37 @@ func (s *Server) handleModelUsage(w http.ResponseWriter, r *http.Request) {
 					if left < 0 {
 						left = 0
 					}
-					total += left
+					totalRemaining += left
 					hasPool = true
 				}
 			}
 		}
 		if hasPool {
-			row.Remaining = &total
+			row.Remaining = &totalRemaining
 		}
 		provRows = append(provRows, row)
 	}
 
+	// Total estimated cost across all priced models for the range.
+	var totalCost float64
+	priced := false
+	for _, mr := range rows {
+		if mr.Cost != nil {
+			totalCost += *mr.Cost
+			priced = true
+		}
+	}
+	var costOut *float64
+	if priced {
+		costOut = &totalCost
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"day":       s.st.UsageDay(),
-		"models":    rows,
-		"providers": provRows,
+		"day":              s.st.UsageDay(),
+		"range":            rng,
+		"reset_in_seconds": int64(s.st.ResetIn().Seconds()),
+		"cost":             costOut,
+		"models":           rows,
+		"providers":        provRows,
 	})
 }

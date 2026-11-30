@@ -274,15 +274,34 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			previews = append(previews, keyPreview{Index: i, Preview: previewKey(k)})
 		}
 		out = append(out, map[string]any{
-			"name": p.Name, "type": p.Type, "models": p.Models,
+			"name": p.Name, "type": p.Type, "kind": p.Kind, "models": p.Models,
 			"keys": len(p.Keys), "key_previews": previews,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// parseRange reads the ?range= query parameter shared by /api/usage
+// and /api/model-usage: "today" (default), "7d" or "30d".
+func parseRange(r *http.Request) (string, bool) {
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		return "today", true
+	}
+	switch rng {
+	case "today", "7d", "30d":
+		return rng, true
+	}
+	return "", false
+}
+
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.st.Usage())
+	rng, ok := parseRange(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "range must be today, 7d or 30d")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.st.UsageRange(rng))
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {

@@ -49,6 +49,15 @@ token_pools:
   - name: solo-b
     limit: 500
     models: [m-b1]
+prices:
+  # m-a1: $1.00 / $2.00 per 1M tokens (input/output). m-a2 is
+  # deliberately unpriced: its cost must come back null, not guessed.
+  m-a1:
+    input: 1.00
+    output: 2.00
+  m-b1:
+    input: 0.50
+    output: 0.50
 router:
   order: [mock-a, mock-b]
   aliases:
@@ -163,4 +172,144 @@ func TestModelUsageEndpoint(t *testing.T) {
 	if pb.Requests != 1 || pb.Tokens != 7 || pb.Remaining == nil || *pb.Remaining != 493 {
 		t.Fatalf("mock-b: %+v", pb)
 	}
+}
+
+// TestModelUsageRangeAndCost checks the v4 additions: the ?range=
+// parameter, the prompt/completion split (the mock reports 3 prompt /
+// 4 completion / 7 total tokens per chat), estimated cost from the
+// config price table (null for the unpriced model), and the reset
+// countdown.
+func TestModelUsageRangeAndCost(t *testing.T) {
+	srv := modelUsageServer(t)
+	defer srv.Close()
+
+	for _, model := range []string{"m-a1", "m-a2", "m-b1"} {
+		status, raw := postJSON(t, srv.URL+"/v1/chat/completions",
+			fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`, model))
+		if status != 200 {
+			t.Fatalf("chat %s: status = %d, body = %s", model, status, raw)
+		}
+	}
+
+	get := func(path string) (int, []byte) {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, body
+	}
+
+	// An invalid range is a 400, not a silent default.
+	if status, _ := get("/api/model-usage?range=bogus"); status != 400 {
+		t.Fatalf("range=bogus: status = %d, want 400", status)
+	}
+	if status, _ := get("/api/usage?range=bogus"); status != 400 {
+		t.Fatalf("usage range=bogus: status = %d, want 400", status)
+	}
+
+	status, body := get("/api/model-usage?range=7d")
+	if status != 200 {
+		t.Fatalf("model-usage 7d: status = %d, body = %s", status, body)
+	}
+	var out struct {
+		Range          string   `json:"range"`
+		ResetInSeconds int64    `json:"reset_in_seconds"`
+		Cost           *float64 `json:"cost"`
+		Models         []struct {
+			Model            string   `json:"model"`
+			Requests         int      `json:"requests"`
+			Tokens           int      `json:"tokens"`
+			PromptTokens     int      `json:"prompt_tokens"`
+			CompletionTokens int      `json:"completion_tokens"`
+			Cost             *float64 `json:"cost"`
+			Remaining        *int     `json:"remaining"`
+		} `json:"models"`
+		Providers []struct {
+			Name         string   `json:"name"`
+			Requests     int      `json:"requests"`
+			Tokens       int      `json:"tokens"`
+			PromptTokens int      `json:"prompt_tokens"`
+			Cost         *float64 `json:"cost"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode: %v (body %s)", err, body)
+	}
+	if out.Range != "7d" {
+		t.Fatalf("range = %q, want 7d", out.Range)
+	}
+	if out.ResetInSeconds <= 0 || out.ResetInSeconds > 86400 {
+		t.Fatalf("reset_in_seconds = %d, want (0, 86400]", out.ResetInSeconds)
+	}
+	byModel := make(map[string]int)
+	for i, m := range out.Models {
+		byModel[m.Model] = i
+	}
+	// m-a1: 3 prompt + 4 completion = 7 total; cost 3e-6*1.00 + 4e-6*2.00 = 1.1e-5.
+	a1 := out.Models[byModel["m-a1"]]
+	if a1.PromptTokens != 3 || a1.CompletionTokens != 4 || a1.Tokens != 7 {
+		t.Fatalf("m-a1 tokens = %d/%d/%d", a1.PromptTokens, a1.CompletionTokens, a1.Tokens)
+	}
+	if a1.Cost == nil || !almostEqual(*a1.Cost, 1.1e-5) {
+		t.Fatalf("m-a1 cost = %v, want 1.1e-5", a1.Cost)
+	}
+	// m-a2 is unpriced: cost must be null, and its pool remaining is
+	// still today's (986), even for a 7d range.
+	a2 := out.Models[byModel["m-a2"]]
+	if a2.Cost != nil {
+		t.Fatalf("m-a2 cost = %v, want null (no price entry)", *a2.Cost)
+	}
+	if a2.Remaining == nil || *a2.Remaining != 986 {
+		t.Fatalf("m-a2 remaining = %v, want 986 (today's pool)", a2.Remaining)
+	}
+	// m-b1: cost 3e-6*0.50 + 4e-6*0.50 = 3.5e-6.
+	b1 := out.Models[byModel["m-b1"]]
+	if b1.Cost == nil || !almostEqual(*b1.Cost, 3.5e-6) {
+		t.Fatalf("m-b1 cost = %v, want 3.5e-6", b1.Cost)
+	}
+	// Total cost = 1.1e-5 + 3.5e-6 = 1.45e-5 (unpriced m-a2 excluded).
+	if out.Cost == nil || !almostEqual(*out.Cost, 1.45e-5) {
+		t.Fatalf("total cost = %v, want 1.45e-5", out.Cost)
+	}
+	// Provider aggregates carry the split and the summed cost.
+	byProv := make(map[string]int)
+	for i, p := range out.Providers {
+		byProv[p.Name] = i
+	}
+	pa := out.Providers[byProv["mock-a"]]
+	if pa.Requests != 2 || pa.Tokens != 14 || pa.PromptTokens != 6 {
+		t.Fatalf("mock-a: %+v", pa)
+	}
+	if pa.Cost == nil || !almostEqual(*pa.Cost, 1.1e-5) {
+		t.Fatalf("mock-a cost = %v, want 1.1e-5 (only m-a1 is priced)", pa.Cost)
+	}
+
+	// /api/usage honours the range too, with the split.
+	status, body = get("/api/usage?range=7d")
+	if status != 200 {
+		t.Fatalf("usage 7d: status = %d, body = %s", status, body)
+	}
+	var usage map[string]struct {
+		Requests         int `json:"requests"`
+		Tokens           int `json:"tokens"`
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	}
+	if err := json.Unmarshal(body, &usage); err != nil {
+		t.Fatalf("decode usage: %v", err)
+	}
+	if u := usage["mock-a"]; u.Requests != 2 || u.Tokens != 14 || u.PromptTokens != 6 || u.CompletionTokens != 8 {
+		t.Fatalf("mock-a usage = %+v", u)
+	}
+}
+
+func almostEqual(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < 1e-9
 }
