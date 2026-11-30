@@ -7,11 +7,15 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/provider"
 )
+
+// ErrUnknownModel is returned when no provider serves the requested model.
+var ErrUnknownModel = errors.New("unknown model")
 
 // Attempt is one try against one upstream, reported to whoever observes the
 // router (the store keeps them for the dashboard).
@@ -102,7 +106,7 @@ func (r *Router) resolve(model string) ([]provider.Provider, error) {
 		}
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("unknown model %q (no provider serves it; check aliases and config)", model)
+		return nil, fmt.Errorf("%w %q (no provider serves it; check aliases and config)", ErrUnknownModel, model)
 	}
 	return r.lookup(names), nil
 }

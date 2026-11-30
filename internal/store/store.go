@@ -78,6 +78,24 @@ func (s *Store) Record(a router.Attempt, tokens int) {
 	s.saveLocked()
 }
 
+// AddTokens adds tokens to a provider's usage counter without touching
+// the request/error counts (used when a response reports usage after the
+// attempt was already recorded).
+func (s *Store) AddTokens(provider string, tokens int) {
+	if tokens <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.st.Usage[provider]
+	if u == nil {
+		u = &ProviderUsage{}
+		s.st.Usage[provider] = u
+	}
+	u.Tokens += tokens
+	s.saveLocked()
+}
+
 // Usage returns a copy of the per-provider usage counters.
 func (s *Store) Usage() map[string]ProviderUsage {
 	s.mu.Lock()

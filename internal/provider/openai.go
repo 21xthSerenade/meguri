@@ -128,6 +128,7 @@ func (p *openAICompatible) Chat(ctx context.Context, req ChatRequest) (ChatRespo
 			CompletionTokens: out.Usage.CompletionTokens,
 			TotalTokens:      out.Usage.TotalTokens,
 		},
+		Provider: p.name,
 	}, nil
 }
 

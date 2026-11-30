@@ -134,6 +134,7 @@ func (p *anthropicProvider) Chat(ctx context.Context, req ChatRequest) (ChatResp
 			CompletionTokens: out.Usage.OutputTokens,
 			TotalTokens:      out.Usage.InputTokens + out.Usage.OutputTokens,
 		},
+		Provider: p.name,
 	}, nil
 }
 

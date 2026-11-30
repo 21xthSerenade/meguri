@@ -37,9 +37,10 @@ type Usage struct {
 
 // ChatResponse is Meguri's internal, provider-neutral chat response.
 type ChatResponse struct {
-	Model   string
-	Content string
-	Usage   Usage
+	Model    string
+	Content  string
+	Usage    Usage
+	Provider string // name of the upstream that served this response
 }
 
 // StreamChunk is one piece of a streaming response.
