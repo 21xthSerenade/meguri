@@ -177,7 +177,7 @@ function render() {
   if (page === "keys") {
     $("key-grid").innerHTML = providers.map((p) =>
       '<button type="button" class="key-card" data-provider="' + esc(p.name) + '">' +
-      tile(p.name) + "<b>" + esc(p.name) + "</b><span>" + p.keys + " key" +
+      tile(p.name) + "<b>" + esc(p.name) + "</b><span class=\"key-sub\">" + p.keys + " key" +
       (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</span></button>"
     ).join("") || '<p class="muted">no providers configured</p>';
     if (modalProvider) fillModalKeys();
