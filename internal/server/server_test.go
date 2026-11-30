@@ -1,0 +1,227 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/21xthSerenade/meguri/internal/config"
+	"github.com/21xthSerenade/meguri/internal/provider"
+	"github.com/21xthSerenade/meguri/internal/router"
+	"github.com/21xthSerenade/meguri/internal/store"
+	"github.com/21xthSerenade/meguri/internal/ui"
+)
+
+func mockUpstream(t *testing.T) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"mock-model","choices":[{"message":{"content":"hello from mock"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`))
+	}))
+}
+
+func testServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	upstream := mockUpstream(t)
+	t.Cleanup(upstream.Close)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "meguri.yaml")
+	cfgYAML := fmt.Sprintf(`version: 1
+listen: ":18080"
+providers:
+  - name: mock
+    type: openai
+    base_url: %s
+    keys: [sk-test-key-1234]
+    models: [mock-model]
+router:
+  order: [mock]
+  aliases:
+    auto: [mock]
+`, upstream.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := provider.NewOpenAI("mock", cfg.Providers[0].BaseURL, cfg.Providers[0].Keys, cfg.Providers[0].Models)
+	rt := router.New([]provider.Provider{p}, cfg.Router.Order, cfg.Router.Aliases)
+	rt.OnAttempt = func(a router.Attempt) { st.Record(a, 0) }
+	srv := New(rt, st, cfg, cfgPath, func(*config.Config) error { return nil }, ui.FS)
+	return httptest.NewServer(srv.Handler()), cfgPath
+}
+
+func postJSON(t *testing.T, url, body string) (int, []byte) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func TestModelsEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Data []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) != 1 || out.Data[0].ID != "mock-model" || out.Data[0].OwnedBy != "mock" {
+		t.Fatalf("models = %+v", out)
+	}
+}
+
+func TestChatEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	status, raw := postJSON(t, srv.URL+"/v1/chat/completions",
+		`{"model":"mock-model","messages":[{"role":"user","content":"hi"}]}`)
+	if status != 200 {
+		t.Fatalf("status = %d, body = %s", status, raw)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Choices[0].Message.Content != "hello from mock" {
+		t.Fatalf("content = %+v", out)
+	}
+}
+
+func TestChatStreamEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	status, raw := postJSON(t, srv.URL+"/v1/chat/completions",
+		`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != 200 {
+		t.Fatalf("status = %d, body = %s", status, raw)
+	}
+	if !strings.Contains(string(raw), "hel") || !strings.Contains(string(raw), "data: [DONE]") {
+		t.Fatalf("stream body = %s", raw)
+	}
+}
+
+func TestChatUnknownModel404(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	status, _ := postJSON(t, srv.URL+"/v1/chat/completions",
+		`{"model":"nope","messages":[{"role":"user","content":"hi"}]}`)
+	if status != 404 {
+		t.Fatalf("status = %d, want 404", status)
+	}
+}
+
+func TestChatBadJSON400(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	status, _ := postJSON(t, srv.URL+"/v1/chat/completions", `{oops`)
+	if status != 400 {
+		t.Fatalf("status = %d, want 400", status)
+	}
+}
+
+func TestDashboardServesAndHidesKeys(t *testing.T) {
+	srv, _ := testServer(t)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "Meguri") {
+		t.Fatalf("dashboard status = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), "sk-test-key-1234") {
+		t.Fatalf("dashboard leaks full key")
+	}
+	resp, err = http.Get(srv.URL + "/api/providers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(body), "sk-test-key-1234") {
+		t.Fatalf("providers API leaks full key: %s", body)
+	}
+	if !strings.Contains(string(body), "mock-model") {
+		t.Fatalf("providers API missing model: %s", body)
+	}
+}
+
+func TestKeysAddRemove(t *testing.T) {
+	srv, cfgPath := testServer(t)
+	defer srv.Close()
+
+	status, _ := postJSON(t, srv.URL+"/api/keys", `{"provider":"mock","key":"sk-second-key"}`)
+	if status != 200 {
+		t.Fatalf("add key status = %d", status)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Providers[0].Keys) != 2 {
+		t.Fatalf("keys = %v", cfg.Providers[0].Keys)
+	}
+
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/keys",
+		bytes.NewReader([]byte(`{"provider":"mock","index":1}`)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("remove key status = %d", resp.StatusCode)
+	}
+	cfg, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Providers[0].Keys) != 1 || cfg.Providers[0].Keys[0] != "sk-test-key-1234" {
+		t.Fatalf("keys after remove = %v", cfg.Providers[0].Keys)
+	}
+}
