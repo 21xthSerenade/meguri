@@ -153,3 +153,18 @@ func TestTokenPoolsRejects(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadExampleConfig guards the shipped example: it must always load
+// and its token pools must parse.
+func TestLoadExampleConfig(t *testing.T) {
+	cfg, err := Load("../../configs/meguri.example.yaml")
+	if err != nil {
+		t.Fatalf("Load example config: %v", err)
+	}
+	if len(cfg.TokenPools) != 2 {
+		t.Fatalf("example token_pools = %d, want 2", len(cfg.TokenPools))
+	}
+	if p := cfg.PoolForModel("gemini-3.8-flash"); p == nil || p.Name != "gemini-flash-lite" {
+		t.Fatalf("PoolForModel(gemini-3.8-flash) = %+v", p)
+	}
+}

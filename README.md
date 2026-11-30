@@ -30,6 +30,11 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   routing and requests, plus a playground to try a prompt without code.
   Provider status, usage counts, recent requests, and add/remove keys
   without editing files.
+- **Per-model token usage** — every request is counted per concrete model,
+  and the dashboard shows tokens used and remaining per model and per
+  provider. Limits come from `token_pools` in your config (providers do
+  not report remaining quota through their APIs), reset daily, and models
+  that share one quota share one bar.
 - **Boring on purpose** — small packages, one job each, no framework
   magic. See [Architecture](#architecture).
 
@@ -120,6 +125,18 @@ router:
   listed provider in order (each with its first configured model);
   requesting a concrete model id (e.g.
   `openai/gpt-oss-120b`) tries the providers that serve it.
+- `token_pools` — daily token limits, because providers do not expose
+  remaining quota through their chat APIs. Each pool has a `name`, a
+  `limit` (tokens per day) and the `models` that share it; a model
+  belongs to at most one pool. Meguri counts tokens locally per model
+  and the dashboard shows used vs remaining as a segmented bar (green =
+  remaining, transparent = spent). Models in one pool share one bar and
+  one remaining number; models in no pool show usage only. Counters
+  reset every calendar day (server local time); the request log is kept.
+  The limits must match your own plan — e.g. on Gemini, hydrogen,
+  3.8-flash and 3.5-flash-lite usually have separate quotas, so give
+  each its own pool (or one shared pool if your plan shares them). The
+  example config shows the shape with example numbers only.
 
 ## Architecture
 

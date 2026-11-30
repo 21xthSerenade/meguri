@@ -49,3 +49,19 @@ router:
     auto: [groq, gemini, openai, anthropic]
     fast: [groq, gemini]
     smart: [anthropic, openai]
+
+# Token pools: daily token limits per model (or shared across models).
+# Providers never tell Meguri how much quota is left through their APIs,
+# so these numbers come from YOUR plan, not from the provider — fill in
+# your own real limits. The numbers below are EXAMPLES ONLY.
+# A model in no pool is still tracked for usage, it just has no limit
+# (and no remaining bar). Usage resets every calendar day (server time).
+token_pools:
+  # Gemini: on most plans each of these models has its own quota.
+  - name: gemini-hydrogen
+    limit: 1000000  # EXAMPLE — replace with your plan's real daily limit
+    models: [gemini-4-hydrogen]
+  # Models that share one quota get one shared bar in the dashboard.
+  - name: gemini-flash-lite
+    limit: 500000  # EXAMPLE — replace with your plan's real daily limit
+    models: [gemini-3.8-flash, gemini-3.5-flash-lite]
