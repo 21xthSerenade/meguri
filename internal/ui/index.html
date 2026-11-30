@@ -131,6 +131,29 @@
   .segbar i.off { background: transparent; border: 1px solid var(--border); }
   .segbar.mini i { width: 6px; height: 10px; }
   .bar-nums { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  /* ---------- models page: wide cards ---------- */
+  .provider-group { font-size: 15px; margin: 22px 0 10px; }
+  .provider-group:first-child { margin-top: 0; }
+  .provider-group span { color: var(--muted); font-weight: 400; font-size: 13px; }
+  .model-card {
+    display: flex; gap: 18px; align-items: stretch;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px 20px; margin-bottom: 12px;
+  }
+  .model-left { width: 200px; flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+  .icon-box {
+    width: 56px; height: 56px; border-radius: 12px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 26px; font-weight: 700; color: #fff;
+    background: var(--tile, #555);
+  }
+  .model-title { font-family: ui-monospace, monospace; font-size: 13px; font-weight: 600; word-break: break-all; }
+  .model-right { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+  .model-card .segbar { display: flex; width: 100%; }
+  .model-card .segbar i { flex: 1; width: auto; height: 16px; }
+  .model-nums { font-size: 13px; }
+  .model-pool { color: var(--muted); font-size: 12px; }
   .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; font-size: 13px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; }
@@ -238,7 +261,7 @@
 
     <!-- Models -->
     <section class="page" id="page-models">
-      <p class="lead">Every model the router exposes through <span class="mono">GET /v1/models</span>, grouped by provider.</p>
+      <p class="lead">Every model the router exposes through <span class="mono">GET /v1/models</span>, one wide card each. The bar shows today's token pool: green is left, transparent is spent. Models in one pool share one bar.</p>
       <div id="models-list"></div>
     </section>
 

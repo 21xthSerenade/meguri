@@ -63,6 +63,20 @@ function segBar(used, limit, n, mini) {
   return html + "</span>";
 }
 
+// tileColor picks a stable background for a provider's monogram tile
+// from its name — our own simple letter tiles, never a trademark logo.
+const TILE_COLORS = ["#7c5cff", "#2f9e6e", "#c2703d", "#3d7ec2", "#b04a6e", "#5b8c5a"];
+function tileColor(name) {
+  let h = 0;
+  for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return TILE_COLORS[h % TILE_COLORS.length];
+}
+
+function tile(name) {
+  return '<span class="icon-box" style="--tile:' + tileColor(name) + '">' +
+    esc(String(name).charAt(0).toUpperCase()) + "</span>";
+}
+
 function logRow(l) {
   return "<tr><td class=\"mono\">" + esc(new Date(l.Time).toLocaleTimeString()) + "</td>" +
     "<td>" + esc(l.Provider) + "</td><td class=\"mono\">" + esc(l.Model) + "</td>" +
@@ -123,11 +137,41 @@ function render() {
   }
 
   if (page === "models") {
-    $("models-list").innerHTML = providers.map((p) =>
-      '<div class="panel"><h2>' + esc(p.name) + '</h2><p class="desc">' + esc(p.type) +
-      ' · ' + p.keys + ' key(s)</p><p>' +
-      p.models.map((m) => '<span class="tag">' + esc(m) + "</span>").join("") + "</p></div>"
-    ).join("") || '<div class="panel"><p class="muted">no models configured</p></div>';
+    const rows = modelUsage.models || [];
+    if (rows.length === 0) {
+      $("models-list").innerHTML = '<div class="panel"><p class="muted">no models configured</p></div>';
+    } else {
+      // Group by provider, keeping the router's order.
+      const groups = [];
+      for (const m of rows) {
+        let g = groups.find((x) => x.name === m.provider);
+        if (!g) { g = { name: m.provider, models: [] }; groups.push(g); }
+        g.models.push(m);
+      }
+      $("models-list").innerHTML = groups.map((g) =>
+        '<h3 class="provider-group">' + esc(g.name) + ' <span>· ' + g.models.length + ' model' +
+        (g.models.length === 1 ? "" : "s") + "</span></h3>" +
+        g.models.map((m) => {
+          let nums, poolLine;
+          if (m.limit == null) {
+            nums = fmt(m.tokens) + " tokens used · no limit set";
+            poolLine = "Add this model to a <span class=\"mono\">token_pool</span> in meguri.yaml to track what is left.";
+          } else {
+            const over = (m.tokens || 0) - m.limit;
+            nums = fmt(m.tokens) + " / " + fmt(m.limit) + " used · " + fmt(m.remaining) + " remaining" +
+              (over > 0 ? ' · <span class="err">over by ' + fmt(over) + "</span>" : "");
+            poolLine = "Pool " + esc(m.pool) +
+              (m.shared_with && m.shared_with.length
+                ? " · shared with " + m.shared_with.map((s) => '<span class="mono">' + esc(s) + "</span>").join(", ")
+                : " · this model alone");
+          }
+          return '<div class="model-card"><div class="model-left">' + tile(m.provider) +
+            '<div class="model-title">' + esc(m.model) + "</div></div>" +
+            '<div class="model-right">' + segBar(m.tokens, m.limit, 20, false) +
+            '<div class="model-nums">' + nums + '</div><div class="model-pool">' + poolLine + "</div></div></div>";
+        }).join("")
+      ).join("");
+    }
   }
 
   if (page === "keys") {
