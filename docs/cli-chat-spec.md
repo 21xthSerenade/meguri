@@ -1,9 +1,18 @@
 # Spek: Meguri Chat CLI (Terminal Chat)
 
-> Status: REVISI 1 — ditulis 2026-12-01, direvisi 2026-12-01 07:50 dari feedback Arief. Menunggu persetujuan sebelum dibangun.
+> Status: ✅ BUILT — v0.2.0, dibangun 2026-12-01 (spek Revisi 1 disetujui Arief 2026-12-01 08:02 WIB). Commit pertama 8f785de, commit terakhir di bawah.
 > Versi target: v0.2.0 (naik dari v0.1.0 karena ini fitur baru).
 > Referensi: 9router v0.5.123 (menu pilihannya), OpenCode (gaya ngobrol di terminal).
 > Aturan: kode sendiri dari nol, bukan copy-paste 9router/OpenCode. Struktur rapi, no spaghetti code.
+>
+> Catatan build (penyimpangan dari spek, disengaja):
+> - Footer = redraw sederhana setelah tiap pertukaran pesan, bukan DECSTBM sticky footer (§6a sendiri menyebut "redraw tiap selesai kirim/terima") — lebih tahan di Termux/pipe.
+> - Header statis (model yang dipilih); model konkret yang melayani tidak ditulis ulang ke header, terlihat di dashboard halaman Requests.
+> - `meguri chat` langsung (tanpa menu) keluar ke shell saat /exit; hanya alur menu yang kembali ke menu server-running.
+> - One-shot stateless (tanpa history read/write).
+> - Stop WebUI / Exit hanya mematikan server yang dimulai menu ini; server eksternal yang sudah jalan dibiarkan.
+> - Cost di footer hanya muncul kalau session cost > 0 (minimal satu balasan ber-harga).
+> - §15 masih terbuka: one-shot auto-start ON; Exit = sama seperti Stop WebUI (default spek).
 
 ## §1. Tujuan
 
