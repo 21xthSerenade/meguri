@@ -1,6 +1,11 @@
 # Spek: Meguri Chat CLI (Terminal Chat)
 
 > Status: ✅ BUILT — v0.2.0, dibangun 2026-12-01 (spek Revisi 1 disetujui Arief 2026-12-01 08:02 WIB). Commit pertama 8f785de, commit terakhir di bawah.
+> **v0.2.1 merevisi spek ini** (lihat `docs/spec-v021-clean-oauth.md` §3c, disetujui
+> Arief 2026-12-01 10:22 WIB): footer pindah dari bawah ke ATAS jadi status bar
+> yang nempel (DECSTBM scroll region), splash banner di first-open, label
+> `You`/`Meguri` + divider + hanging indent, dan popup yang menutup bersih.
+> Catatan di bawah ini tetap apa adanya (sejarah v0.2.0), jangan ditulis ulang.
 > Versi target: v0.2.0 (naik dari v0.1.0 karena ini fitur baru).
 > Referensi: 9router v0.5.123 (menu pilihannya), OpenCode (gaya ngobrol di terminal).
 > Aturan: kode sendiri dari nol, bukan copy-paste 9router/OpenCode. Struktur rapi, no spaghetti code.

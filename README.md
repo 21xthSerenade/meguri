@@ -2,12 +2,12 @@
 
 **Meguri** (巡り — "going around") is a lightweight, self-hosted AI router.
 One small binary speaks the OpenAI chat-completions API and routes each
-request to the upstream provider you choose — OpenAI, Gemini, Groq or
-Anthropic — with automatic failover and API-key rotation. Your keys never
-leave your machine.
+request to the upstream provider you choose — OpenAI, Gemini, Groq,
+Anthropic, or Claude Code (via your claude.ai login) — with automatic
+failover and API-key rotation. Your keys never leave your machine.
 
 ```
-you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthropic
+you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthropic / Claude Code
               ▲ dashboard at http://localhost:8080/
 ```
 
@@ -34,6 +34,17 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
   per request; the quota page shows your daily token pools with a reset
   countdown; the connect page has copy-paste guides for Claude Code,
   OpenCode and curl. Keys are added and removed without editing files.
+  Every provider shows an honest status — Ready, No key yet, Key
+  rejected, Not connected — instead of a silently empty model list, and
+  a brand-new install starts with no keys at all: add your first key
+  from the dashboard and the provider wakes up.
+- **OAuth Connections** — log in with an account instead of pasting a
+  key: Claude Code (your claude.ai subscription, `cc/…` models) and
+  Gemini (your Google account, Developer API). Tokens live only on your
+  own machine (`data/meguri-oauth.json`, mode 0600), refresh
+  automatically, and are deleted on disconnect. See
+  [OAuth Connections](#oauth-connections) — including the Risk Notice
+  for Claude Code, which you must read before connecting.
 - **Per-model token usage** — every request is counted per concrete model,
   split into input and output tokens, and the dashboard shows tokens
   used and remaining per model and per provider, with an estimated cost
@@ -105,9 +116,16 @@ your browser when it can. When you leave the chat, the server keeps
 running in the background — stop it from the menu (Stop WebUI / Exit)
 or with Ctrl+C there.
 
-In the chat, answers stream in as they arrive. A footer line at the
-bottom of the screen shows the session totals (`Meguri Chat · N tokens
-· est. $X`); there is no per-reply token line in the stream. Commands:
+In the chat, answers stream in as they arrive. The top of the screen is
+a pinned status bar — a bold amber **Meguri Chat** wordmark with the
+live current model, and the session totals (`N tokens · est. $X`) on
+the right; it updates the moment you change models with `/model`. The
+first time you open an empty chat you get a big centered "Meguri Chat"
+banner that disappears on your first message (resuming a chat skips
+it). Messages look like a chat app: `You` and `Meguri` labels, a
+divider after each reply, one blank line between exchanges, and long
+messages wrap with a hanging indent (continuation lines align with the
+text, never under the label). Commands:
 
 | Command        | What it does                                     |
 | -------------- | ------------------------------------------------ |
@@ -135,33 +153,57 @@ version: 1
 listen: ":8080"
 
 providers:
+  # A provider with no keys is valid — it is dormant (not built into
+  # the router) until a key is added from the dashboard or an OAuth
+  # connection is made. Removing the last key is fine, too. The
+  # example config ships with empty keys on purpose: a new user starts
+  # clean and adds their own.
   - name: groq
     type: groq
     base_url: https://api.groq.com/openai/v1
-    keys:
-      - gsk-YOUR-GROQ-KEY
+    keys: []
     discover: true
 
   - name: gemini
     type: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
-    keys:
-      - AIza-YOUR-GEMINI-KEY
+    keys: []
     discover: true
+    # oauth_client_id enables the Google login for Gemini (see
+    # "OAuth Connections" below). Without it, Gemini works with API
+    # keys only.
+    oauth_client_id: ""
+
+  # Claude Code: the same Anthropic subscription models, reached
+  # through a claude.ai login instead of an API key. No keys here —
+  # connect from the dashboard (Anthropic provider page → Connections).
+  - name: claude-code
+    type: claude-code
+    base_url: https://api.anthropic.com
+    kind: oauth
+    models:
+      - cc/claude-opus-5-5
+      - cc/claude-opus-5
+      - cc/claude-fable-5-2
 
 router:
-  order: [groq, gemini, openai, anthropic]
+  order: [groq, gemini, openai, anthropic, claude-code]
   aliases:
     auto: [groq, gemini, openai, anthropic]
     fast: [groq, gemini]
     smart: [anthropic, openai]
 ```
 
-- `providers[].type` — one of `openai`, `gemini`, `groq`, `anthropic`.
+- `providers[].type` — one of `openai`, `gemini`, `groq`,
+  `anthropic`, `claude-code`.
 - `providers[].kind` — optional grouping for the dashboard: `api-key`
-  (default), `oauth` or `free-tier`. v4 only builds the "API Key
-  Providers" group; the other kinds are accepted so the shape is ready,
-  but nothing acts on them yet.
+  (default), `oauth` or `free-tier`. API-key and OAuth providers are
+  both built: `claude-code` is always `oauth`, and Gemini becomes an
+  OAuth provider when a connection exists (keys and a connection can
+  coexist — requests cycle through both).
+- `providers[].oauth_client_id` — the Google OAuth client id for
+  Gemini's login (see "OAuth Connections"). Empty means no Google
+  login for that provider.
 - `prices` — optional per-model price table (top level, keyed by model
   id) in USD per 1 million tokens, `{input, output}`. The dashboard
   multiplies each request's input/output tokens by these numbers and
@@ -197,6 +239,58 @@ router:
   each its own pool (or one shared pool if your plan shares them). The
   example config shows the shape with example numbers only.
 
+## OAuth Connections
+
+Two providers can log in with an account instead of (or next to) an
+API key. Both flows are Auth Code + PKCE, with a localhost callback
+(`http://localhost:8080/callback`) and a manual callback-URL paste
+fallback for when the browser does not return by itself. Tokens are
+stored only in `data/meguri-oauth.json` (mode 0600, gitignored), are
+never logged or sent to the browser in full, refresh automatically
+before they expire, and are deleted when you disconnect. The dashboard
+(Providers → a provider's detail page → Connections) is where you
+connect, disconnect, turn round-robin between accounts on or off, and
+switch individual models on or off.
+
+**Claude Code** — sign in at claude.ai and use your subscription
+models (`cc/claude-opus-5-5`, `cc/claude-opus-5`,
+`cc/claude-fable-5-2`). There is no Meguri-owned registration: the
+flow uses Claude Code's own public client id (no secret — PKCE
+protects the exchange), the same one the Claude Code CLI uses.
+Requests carry the Claude Code headers (Bearer token,
+`anthropic-beta: oauth-2025-04-20`, `claude-cli` User-Agent and the
+`X-Stainless-*` headers) and the system prompt starts with Claude
+Code's identity line, as the OAuth surface expects. The model list is
+static — the OAuth surface has no `/models` endpoint. Claude Code is
+not in any alias by default; add it to an alias yourself if you want
+`auto` to try your connection.
+
+> **⚠ Risk Notice — read before connecting.** Claude Code OAuth uses
+> your personal Claude subscription session. Anthropic does not
+> officially license using that session through a proxy or router, and
+> your account may be restricted or banned. Connect only if you accept
+> that risk. The same notice is shown on the Anthropic provider page
+> in the dashboard before you connect.
+
+**Gemini** — sign in with Google and use the Developer API with your
+account (the same endpoint and model discovery as API keys). This
+needs a Google OAuth client of Meguri's own, which only you can
+register:
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+   and create an **OAuth 2.0 Client ID** of type **Desktop app**.
+2. Add `http://localhost:8080/callback` as an authorized redirect URI
+   (use your own port if `listen` is different).
+3. Paste the client id into `meguri.yaml` as the gemini provider's
+   `oauth_client_id` and restart Meguri (or reload from the dashboard).
+4. Connect from the Gemini provider page. If no client id is set, the
+   dashboard says so instead of starting a broken login.
+
+Gemini can use keys and a connection at the same time: requests cycle
+through the static keys and then the fresh OAuth token. A provider
+with a rejected key (401) shows "Key rejected" on the dashboard
+instead of a silently empty model list.
+
 ## Architecture
 
 ```
@@ -205,6 +299,7 @@ meguri/
   internal/
     cli/           terminal chat: HTTP client, REPL, chooser menu, history
     config/        read + validate the versioned YAML config
+    oauth/         OAuth login flows (PKCE) + the token store
     provider/      the Provider interface + one file per provider
     router/        alias resolution, provider selection, failover
     server/        HTTP handlers: OpenAI-compatible API + dashboard API
@@ -222,9 +317,10 @@ and dashboard never change.
 Not built yet — noted here so nobody mistakes the dashboard labels for
 features: **Round Robin** combos (rotate across models instead of
 falling back), **Smart Router** (pick a provider by cost or latency),
-**Fusion** (combine several models' answers), and **OAuth / free-tier
-providers** (Claude Code, Gemini CLI, OpenRouter, Ollama and friends).
-v4 ships Fallback combos only.
+**Fusion** (combine several models' answers), and **free-tier
+providers** (Gemini CLI / Code Assist surface, OpenRouter, Ollama and
+friends). v4 ships Fallback combos only; v0.2.1 adds OAuth Connections
+(Claude Code + Gemini) on top.
 
 ## Development
 

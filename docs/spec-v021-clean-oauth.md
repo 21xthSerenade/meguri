@@ -1,18 +1,32 @@
 # Spek: Meguri v0.2.1 — Terminal Bersih, Keys Bersih, OAuth Connections
 
-> Status: 📝 DRAFT — Revisi 1 (diskusi 2026-12-01 10:14 WIB, update disetujui Arief 2026-12-01 10:18 WIB).
-> Perubahan Revisi 1: dua mode auth (§2.7, §5–§7), pilihan auto di tangan user
-> (§2.8), splash banner + header gaya OpenCode + tampilan chat-app (§2.9–§2.12),
-> Gemini OAuth permukaan Developer API dulu (§2.13).
-> Versi target: v0.2.1 (naik dari v0.2.0).
-> Referensi: spek CLI Chat Revisi 1 (`docs/cli-chat-spec.md`), spek Dashboard v4
-> (`docs/redesign-v4-spec.md`), 9router v0.5.123 (halaman provider Claude Code +
-> alur OAuth-nya, dari screenshot Arief 2026-12-01 09:24–09:27 WIB).
-> Aturan: kode sendiri dari nol, bukan copy-paste 9router. Struktur rapi, no spaghetti code.
->
+> Status: ✅ BUILT — v0.2.1 (selesai 2026-12-01, commit `474982f`–`037ac13` + README & spek ini, semua tes hijau).
 > Yang berubah dari v0.2.0: spek ini MEREVISI §6a spek CLI (footer pindah dari bawah
 > ke atas, lihat §3c) — bukan tambahan, tapi perubahan perilaku yang Arief minta
 > setelah ngetes langsung di Termux.
+>
+> Catatan build (penyimpangan dari spek, dicatat bukan disembunyikan):
+> - §5e/§6: header OAuth `anthropic-beta: oauth-2025-04-20` (BUKAN draft spek
+>   `claude-code-20250514` — diverifikasi dari sumber build-time; `oauth-2025-04-20`
+>   yang wajib untuk token OAuth). User-Agent `claude-cli/2.1.322`, X-Stainless-*
+>   sesuai tangkapan header 9router.
+> - §10: Gemini OAuth menambah satu field config baru, `oauth_client_id`
+>   (spek bilang "tidak ada field config baru") — client id harus jadi nilai
+>   config karena tidak ada cara lain menyimpannya; tanpa client id asli,
+>   Gemini OAuth berstatus "code ready, needs client registration".
+> - §4 (validasi): provider TANPA key juga tidak wajib punya models/discover
+>   (sebelumnya wajib salah satu) — kalau tidak, menghapus key terakhir dari
+>   provider non-discover akan membuat server gagal start.
+> - §13.5 (live test Claude Code OAuth dengan akun Arief) TIDAK dilakukan —
+>   diganti verifikasi melawan mock authorize/token server lokal; live test
+>   tetap open item untuk Arief. Registrasi Google OAuth client juga open
+>   item (butuh login Google Arief di Cloud Console).
+> - §3 (reset): `/reset` TIDAK menampilkan splash lagi — splash hanya di
+>   first-open chat kosong (resume juga skip splash, sesuai spek).
+> - Claude Code: system prompt diawali baris identitas Claude Code
+>   ("You are Claude Code, Anthropic's official CLI for Claude.") —
+>   permukaan OAuth mengharapkan baris itu; user system message tetap
+>   diteruskan sesudahnya.
 
 ## §1. Tujuan
 
