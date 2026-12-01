@@ -9,6 +9,8 @@ package cli
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -50,9 +52,16 @@ type Session struct {
 	Count int
 }
 
-// NewSessionID makes a session id from the current time.
+// NewSessionID makes a unique session id from the current time. The
+// random suffix matters: a /reset within the same second as the session
+// start must not reuse the id, or the old messages would come back on
+// resume (LastSession groups by id).
 func NewSessionID(now time.Time) string {
-	return now.Format("20060102-150405")
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return now.Format("20060102-150405") + fmt.Sprintf("-%d", now.Nanosecond())
+	}
+	return now.Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
 }
 
 // History is a JSONL history file.

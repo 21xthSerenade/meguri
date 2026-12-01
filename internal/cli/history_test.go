@@ -18,6 +18,18 @@ func TestHistoryEmpty(t *testing.T) {
 	}
 }
 
+func TestNewSessionIDUnique(t *testing.T) {
+	now := time.Date(2026, 12, 1, 8, 10, 0, 0, time.UTC)
+	seen := map[string]bool{}
+	for i := 0; i < 100; i++ {
+		id := NewSessionID(now)
+		if seen[id] {
+			t.Fatalf("duplicate session id %q from the same timestamp", id)
+		}
+		seen[id] = true
+	}
+}
+
 func TestHistoryAppendAndResume(t *testing.T) {
 	h := NewHistory(filepath.Join(t.TempDir(), "chats.jsonl"))
 	now := time.Date(2026, 12, 1, 8, 10, 0, 0, time.UTC)
