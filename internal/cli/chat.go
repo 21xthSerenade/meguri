@@ -67,6 +67,13 @@ func (t *terminal) width() int {
 	return 0
 }
 
+func (t *terminal) height() int {
+	if _, h, err := TerminalSize(os.Stdout); err == nil && h > 0 {
+		return h
+	}
+	return 0
+}
+
 // signalCleanup is installed once per process: on SIGINT/SIGTERM it
 // restores the terminal and stops a server this process started, then
 // exits. (In raw mode Ctrl+C arrives as a byte instead, so this mostly
@@ -165,8 +172,10 @@ func validateModel(ctx context.Context, cfg *config.Config, client *Client, name
 
 // runInteractiveChat runs the REPL against an already-reachable server.
 // It shows the resume prompt when a previous session exists. It returns
-// when the user leaves the chat.
+// when the user leaves the chat. The screen is cleared on entering the
+// chat (v0.2.1: a clean terminal, no leftover menu).
 func runInteractiveChat(ctx context.Context, term *terminal, cfg *config.Config, client *Client, model string) {
+	clearScreen(term.out)
 	history := NewHistory(HistoryPath)
 	repl := &REPL{
 		Client:  client,
@@ -176,8 +185,10 @@ func runInteractiveChat(ctx context.Context, term *terminal, cfg *config.Config,
 		Out:     term.out,
 		Model:   model,
 		Session: NewSessionID(time.Now()),
+		TTY:     IsTerminal(os.Stdout),
 	}
 	repl.SetWidth(term.width())
+	repl.SetHeight(term.height())
 
 	if last, err := history.LastSession(); err == nil && last != nil && len(last.Messages) > 0 {
 		when := last.Started.Format("2006-01-02 15:04")
@@ -304,11 +315,12 @@ func usageSummary(ctx context.Context, cfg *config.Config, client *Client) strin
 }
 
 // RunMenuLoop implements bare `meguri`: the stateful chooser loop. It
-// returns a process exit code.
+// returns a process exit code. The screen is cleared on start (v0.2.1).
 func RunMenuLoop(ctx context.Context, configPath, listen, version, selfExe string) int {
 	term := setupTerminal()
 	defer term.restore()
 
+	clearScreen(term.out)
 	cfg, err := loadChatConfig(configPath, listen)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

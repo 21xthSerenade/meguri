@@ -182,7 +182,7 @@ func TestREPLBasicFlow(t *testing.T) {
 	if !strings.Contains(out, "15 tokens · est. $0.00002") {
 		t.Errorf("footer missing from output:\n%s", stripANSI(out))
 	}
-	if !strings.Contains(out, "meguri › ") {
+	if !strings.Contains(out, "Meguri › ") {
 		t.Errorf("assistant prefix missing:\n%s", stripANSI(out))
 	}
 }

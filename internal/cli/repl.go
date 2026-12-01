@@ -93,11 +93,33 @@ type REPL struct {
 	Cost     float64
 	hasPrice bool
 
-	width int // terminal width for the footer (0 = unknown)
+	width  int // terminal width for the footer (0 = unknown)
+	height int // terminal height (0 = unknown)
+	// TTY is true when Out is a terminal: the chat uses the pinned
+	// status bar, the splash and the screen layout. Piped output stays
+	// plain (header + footer lines, no escape codes).
+	TTY         bool
+	screen      *screen
+	splashShown bool
 }
 
 // SetWidth tells the REPL the terminal width for footer alignment.
 func (r *REPL) SetWidth(width int) { r.width = width }
+
+// SetHeight tells the REPL the terminal height for the scroll region.
+func (r *REPL) SetHeight(height int) { r.height = height }
+
+// statusBarText renders the current status bar (or footer line).
+func (r *REPL) statusBarText() string {
+	return FormatStatusBar(r.Model, r.Tokens, r.Cost, r.hasPrice, r.width, r.TTY)
+}
+
+// refreshBar redraws the pinned status bar (TTY only).
+func (r *REPL) refreshBar() {
+	if r.TTY && r.screen != nil {
+		r.screen.drawBar(r.statusBarText())
+	}
+}
 
 // costFor estimates one reply's cost from the config price table. It
 // returns 0 when the model has no price entry.
@@ -110,26 +132,48 @@ func (r *REPL) costFor(model string, u Usage) float64 {
 }
 
 func (r *REPL) printFooter() {
+	if r.TTY {
+		// The "footer" is the pinned status bar at the top.
+		r.refreshBar()
+		return
+	}
 	fmt.Fprintln(r.Out, FormatFooter(r.Tokens, r.Cost, r.hasPrice, r.width))
 }
 
 // Run starts the chat loop. It returns nil on a clean exit (/exit,
 // Ctrl+C, Ctrl+D, EOF).
 func (r *REPL) Run(ctx context.Context) error {
-	fmt.Fprintf(r.Out, "Meguri Chat — model: %s\r\n", r.Model)
-	fmt.Fprintln(r.Out, "Type / for commands. Ctrl+C or /exit to quit.")
-	if len(r.Messages) > 0 {
-		fmt.Fprintf(r.Out, "Resumed last chat (%d messages, %d tokens).\r\n", len(r.Messages), r.Tokens)
+	r.screen = newScreen(r.Out, r.TTY, r.width, r.height)
+	if r.TTY {
+		r.screen.start(r.statusBarText())
+	} else {
+		fmt.Fprintln(r.Out, r.statusBarText())
 	}
-	r.printFooter()
-	ed := newLineEditor(r.In, r.Out)
+	if len(r.Messages) > 0 {
+		// Resumed chat: no splash, just the resume line.
+		fmt.Fprintf(r.Out, "Resumed last chat (%d messages, %d tokens).\r\n", len(r.Messages), r.Tokens)
+		fmt.Fprintln(r.Out, "Type / for commands. Ctrl+C or /exit to quit.")
+		if r.TTY {
+			// Room for the / popup above the prompt: it draws up to
+			// 5 rows over the prompt line, and must never reach the
+			// pinned status bar.
+			fmt.Fprint(r.Out, "\r\n\r\n\r\n\r\n")
+		}
+	} else {
+		// First open of an empty chat: the splash banner.
+		r.screen.showSplash()
+		r.splashShown = true
+	}
+	ed := newLineEditor(r.In, r.Out, r.TTY, r.width)
 	for {
 		res := ed.readLine()
 		if res.exit {
+			r.screen.stop()
 			return nil
 		}
 		if res.cmd != "" {
 			if done := r.execCommand(ctx, res.cmd, res.arg); done {
+				r.screen.stop()
 				return nil
 			}
 			continue
@@ -142,18 +186,41 @@ func (r *REPL) Run(ctx context.Context) error {
 }
 
 // sendMessage sends one user turn to the server and streams the reply.
+//
+// The exchange is a message block: "You ›" (hanging-indent wrapped),
+// a blank line, "Meguri ›" (streamed, wrapped the same way), a divider
+// and a blank line before the next exchange. In a TTY the typed prompt
+// line was erased on Enter, so the "You ›" block is printed here; in
+// plain mode the prompt echo is already in the transcript, so it is
+// not printed twice.
 func (r *REPL) sendMessage(ctx context.Context, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if r.splashShown {
+		r.screen.clearSplash(r.statusBarText())
+		r.splashShown = false
+	}
 	r.Messages = append(r.Messages, provider.Message{Role: "user", Content: text})
 	_ = r.History.Append(Record{
 		Session: r.Session, Time: time.Now(),
 		Role: "user", Model: r.Model, Content: text,
 	})
-	fmt.Fprint(r.Out, "meguri › ")
+	if r.TTY {
+		for _, line := range wrapHanging(text, "You › ", r.width) {
+			fmt.Fprintln(r.Out, line)
+		}
+	}
+	fmt.Fprintln(r.Out, "")
+	fmt.Fprint(r.Out, "Meguri › ")
+	wrapper := newStreamWrapper(r.Out, "Meguri › ", r.width)
 	var reply strings.Builder
 	usage, concreteModel, finished, err := r.Client.ChatStream(ctx, r.Model, r.Messages, func(s string) {
 		reply.WriteString(s)
-		fmt.Fprint(r.Out, s)
+		wrapper.Write(s)
 	})
+	wrapper.Flush()
 	if err != nil && !errors.Is(err, ErrStreamInterrupted) {
 		// Nothing was streamed: report it and keep the session going.
 		// The user message stays in context, so sending the next one
@@ -167,6 +234,8 @@ func (r *REPL) sendMessage(ctx context.Context, text string) {
 		fmt.Fprint(r.Out, "\r\n(stream interrupted)")
 	}
 	fmt.Fprint(r.Out, "\r\n")
+	fmt.Fprintln(r.Out, dividerLine(r.width, r.TTY))
+	fmt.Fprintln(r.Out, "")
 	cost := r.costFor(concreteModel, usage)
 	r.Tokens += usage.TotalTokens
 	if cost > 0 {
@@ -249,6 +318,7 @@ func (r *REPL) setModel(name string) {
 		if strings.ToLower(alias) == lower {
 			r.Model = alias
 			fmt.Fprintf(r.Out, "Model: %s\r\n", alias)
+			r.refreshBar()
 			return
 		}
 	}
@@ -258,6 +328,7 @@ func (r *REPL) setModel(name string) {
 			if m.ID == name || strings.ToLower(m.ID) == lower {
 				r.Model = m.ID
 				fmt.Fprintf(r.Out, "Model: %s\r\n", m.ID)
+				r.refreshBar()
 				return
 			}
 		}
@@ -339,12 +410,18 @@ func (r *REPL) pickModel(ctx context.Context) {
 	}
 	fmt.Fprintln(r.Out, "Models — aliases first, then per provider (↑↓ to choose, Esc to cancel):")
 	chosen := RunInlineList(r.In, r.Out, items)
+	if r.TTY {
+		// Erase the header line above the (now erased) list, so the
+		// chat transcript keeps only the result.
+		fmt.Fprint(r.Out, moveUp(1)+"\r\x1b[K\r\n")
+	}
 	if chosen < 0 {
 		fmt.Fprintln(r.Out, "Model unchanged.")
 		return
 	}
 	r.Model = values[chosen]
 	fmt.Fprintf(r.Out, "Model: %s\r\n", r.Model)
+	r.refreshBar()
 }
 
 // --- line editor with the / popup ---
@@ -362,6 +439,11 @@ type lineEditor struct {
 	in  *KeyReader
 	out io.Writer
 	buf []rune
+	// tty is true on a real terminal: Enter erases the prompt line
+	// (the message is re-printed as a formatted block). Piped input
+	// keeps the prompt echo in the transcript.
+	tty   bool
+	width int // terminal width, for wrapped-prompt erasure
 
 	popupOpen  bool
 	popupItems []int // indexes into replCommands
@@ -369,8 +451,8 @@ type lineEditor struct {
 	popupRows  int // rows currently drawn (len of popupItems when open)
 }
 
-func newLineEditor(in *KeyReader, out io.Writer) *lineEditor {
-	return &lineEditor{in: in, out: out}
+func newLineEditor(in *KeyReader, out io.Writer, tty bool, width int) *lineEditor {
+	return &lineEditor{in: in, out: out, tty: tty, width: width}
 }
 
 // popupFilter returns the command indexes matching the text after "/".
@@ -385,23 +467,36 @@ func popupFilter(text string) []int {
 }
 
 // refreshPopup recomputes the popup from the buffer: open while the
-// buffer starts with "/" and at least one command matches.
+// buffer starts with "/" and at least one command matches. Closing
+// the popup erases its rows (see closePopup).
 func (e *lineEditor) refreshPopup() {
 	text := string(e.buf)
 	if !strings.HasPrefix(text, "/") {
-		e.popupOpen = false
-		e.popupItems = nil
-		e.popupRows = 0
+		e.closePopup()
 		return
 	}
-	e.popupItems = popupFilter(strings.TrimPrefix(text, "/"))
-	e.popupOpen = len(e.popupItems) > 0
-	e.popupSel = 0
-	if e.popupOpen {
-		e.popupRows = len(e.popupItems)
-	} else {
-		e.popupRows = 0
+	items := popupFilter(strings.TrimPrefix(text, "/"))
+	if len(items) == 0 {
+		e.closePopup()
+		return
 	}
+	e.popupItems = items
+	e.popupOpen = true
+	e.popupRows = len(items)
+	e.popupSel = 0
+}
+
+// closePopup closes the popup, erasing its drawn rows first when it
+// was open. (v0.2.0 bug: the Esc and no-match paths dropped the popup
+// without erasing, leaving stale lines on screen.)
+func (e *lineEditor) closePopup() {
+	if e.popupRows > 0 {
+		e.erasePopup()
+		return
+	}
+	e.popupOpen = false
+	e.popupItems = nil
+	e.popupRows = 0
 }
 
 // redraw rewrites the popup (if open) and the prompt line, starting from
@@ -421,7 +516,7 @@ func (e *lineEditor) redraw() {
 		}
 	}
 	b.WriteString("\r\x1b[K")
-	b.WriteString("you › ")
+	b.WriteString("You › ")
 	b.WriteString(string(e.buf))
 	_, _ = io.WriteString(e.out, b.String())
 }
@@ -442,9 +537,38 @@ func (e *lineEditor) erasePopup() {
 	e.popupRows = 0
 }
 
-// finish ends the line: erase the popup and move to a fresh line.
+// promptRows is how many terminal rows the prompt line occupies
+// (it wraps on long input). 1 when the width is unknown.
+func (e *lineEditor) promptRows() int {
+	if !e.tty || e.width <= 0 {
+		return 1
+	}
+	total := runeLen("You › ") + len(e.buf)
+	rows := (total + e.width - 1) / e.width
+	if rows < 1 {
+		rows = 1
+	}
+	return rows
+}
+
+// finish ends the line: erase the popup and move to a fresh line. In
+// a TTY the prompt line itself is erased too (it may have wrapped
+// over several rows) — the message is re-printed as a formatted
+// "You ›" block by sendMessage.
 func (e *lineEditor) finish() {
 	e.erasePopup()
+	if e.tty {
+		rows := e.promptRows()
+		if rows > 1 {
+			fmt.Fprint(e.out, moveUp(rows-1))
+		}
+		for i := 0; i < rows; i++ {
+			fmt.Fprint(e.out, "\r\x1b[K")
+			if i < rows-1 {
+				fmt.Fprint(e.out, "\r\n")
+			}
+		}
+	}
 	fmt.Fprint(e.out, "\r\n")
 }
 
@@ -501,9 +625,7 @@ func (e *lineEditor) readLine() lineResult {
 			}
 		case KeyEsc:
 			if e.popupOpen {
-				e.popupOpen = false
-				e.popupItems = nil
-				e.popupRows = 0
+				e.erasePopup()
 				e.redraw()
 			}
 		case KeyTab:
