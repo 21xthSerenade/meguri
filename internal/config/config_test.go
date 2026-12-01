@@ -59,7 +59,6 @@ func TestLoadRejects(t *testing.T) {
 		"no providers": "version: 1\nproviders: []\n",
 		"unknown type": "version: 1\nproviders:\n  - name: a\n    type: wat\n    keys: [k]\n    models: [m]\n",
 		"dup name":     "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\n",
-		"no keys":      "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: []\n    models: [m]\n",
 		"bad order":    "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  order: [nope]\n",
 		"bad alias":    "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [k]\n    models: [m]\nrouter:\n  aliases:\n    auto: [nope]\n",
 	}
@@ -110,6 +109,37 @@ func TestLoadDiscover(t *testing.T) {
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
 		t.Fatalf("expected Load to fail on missing file")
+	}
+}
+
+// TestLoadKeylessProvider covers v0.2.1: a provider with no keys is
+// valid (dormant until a key is added or an OAuth connection is made),
+// a blank key string is still rejected, and an OAuth provider needs
+// neither keys nor a static model list.
+func TestLoadKeylessProvider(t *testing.T) {
+	keyless := "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: []\n    models: [m]\nrouter:\n  order: [a]\n"
+	if _, err := Load(writeTemp(t, keyless)); err != nil {
+		t.Fatalf("Load keyless provider: %v", err)
+	}
+	blank := "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [\"  \"]\n    models: [m]\nrouter:\n  order: [a]\n"
+	if _, err := Load(writeTemp(t, blank)); err == nil {
+		t.Fatal("expected Load to fail on a blank key")
+	}
+	oauth := "version: 1\nproviders:\n  - name: cc\n    type: claude-code\n    kind: oauth\n    keys: []\nrouter:\n  order: [cc]\n"
+	cfg, err := Load(writeTemp(t, oauth))
+	if err != nil {
+		t.Fatalf("Load oauth provider: %v", err)
+	}
+	if cfg.Providers[0].Kind != KindOAuth {
+		t.Fatalf("kind = %q, want oauth", cfg.Providers[0].Kind)
+	}
+	oauthID := "version: 1\nproviders:\n  - name: g\n    type: gemini\n    keys: []\n    discover: true\n    oauth_client_id: 1234567890-abc.apps.googleusercontent.com\nrouter:\n  order: [g]\n"
+	cfg, err = Load(writeTemp(t, oauthID))
+	if err != nil {
+		t.Fatalf("Load oauth_client_id: %v", err)
+	}
+	if cfg.Providers[0].OAuthClientID != "1234567890-abc.apps.googleusercontent.com" {
+		t.Fatalf("oauth_client_id = %q", cfg.Providers[0].OAuthClientID)
 	}
 }
 

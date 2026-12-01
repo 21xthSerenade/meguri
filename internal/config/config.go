@@ -23,10 +23,11 @@ const DefaultDiscoverRefresh = 6 * time.Hour
 
 // Provider types understood by Meguri.
 const (
-	TypeOpenAI    = "openai"
-	TypeGemini    = "gemini"
-	TypeGroq      = "groq"
-	TypeAnthropic = "anthropic"
+	TypeOpenAI     = "openai"
+	TypeGemini     = "gemini"
+	TypeGroq       = "groq"
+	TypeAnthropic  = "anthropic"
+	TypeClaudeCode = "claude-code"
 )
 
 // Config is the whole meguri.yaml file.
@@ -54,9 +55,10 @@ type PriceConfig struct {
 	Output float64 `yaml:"output"`
 }
 
-// Provider kinds understood by Meguri. v4 only builds "api-key"
-// providers; "oauth" and "free-tier" are accepted in the config so the
-// shape is ready, but nothing in the code acts on them yet.
+// Provider kinds understood by Meguri. "oauth" providers are built in
+// v0.2.1 (Claude Code and Gemini via OAuth); "free-tier" is accepted in
+// the config so the shape is ready, but nothing in the code acts on it
+// yet.
 const (
 	KindAPIKey   = "api-key"
 	KindOAuth    = "oauth"
@@ -96,6 +98,11 @@ type ProviderConfig struct {
 	// "6h". Empty means the 6h default; "0" means fetch once at startup
 	// and never again.
 	DiscoverRefresh string `yaml:"discover_refresh"`
+	// OAuthClientID is the OAuth client id for this provider's login
+	// flow (Gemini: the Google Cloud OAuth client id the user registers;
+	// empty means OAuth is unavailable for this provider). Claude Code
+	// needs none — it reuses Claude Code's public client id.
+	OAuthClientID string `yaml:"oauth_client_id"`
 }
 
 // RefreshInterval parses DiscoverRefresh: the default (6h) when empty,
@@ -172,7 +179,7 @@ func (c *Config) Validate() error {
 		}
 		seen[p.Name] = true
 		switch p.Type {
-		case TypeOpenAI, TypeGemini, TypeGroq, TypeAnthropic:
+		case TypeOpenAI, TypeGemini, TypeGroq, TypeAnthropic, TypeClaudeCode:
 		default:
 			return fmt.Errorf("providers[%d] (%s): unknown type %q", i, p.Name, p.Type)
 		}
@@ -184,15 +191,18 @@ func (c *Config) Validate() error {
 		default:
 			return fmt.Errorf("providers[%d] (%s): unknown kind %q", i, p.Name, p.Kind)
 		}
-		if len(p.Keys) == 0 {
-			return fmt.Errorf("providers[%d] (%s): at least one key is required", i, p.Name)
-		}
+		// A provider with no keys is valid: it is dormant (not built
+		// into the router) until a key is added or an OAuth connection
+		// is made. A blank string inside the key list is still an error.
 		for _, k := range p.Keys {
 			if strings.TrimSpace(k) == "" {
 				return fmt.Errorf("providers[%d] (%s): empty key", i, p.Name)
 			}
 		}
-		if len(p.Models) == 0 && !p.Discover {
+		// OAuth providers supply their own model list (Claude Code's
+		// static cc/ list, Gemini's discovery), so they need neither
+		// static models nor discover: true.
+		if len(p.Models) == 0 && !p.Discover && c.Providers[i].Kind != KindOAuth {
 			return fmt.Errorf("providers[%d] (%s): at least one model is required (or set discover: true)", i, p.Name)
 		}
 		if _, err := p.RefreshInterval(); err != nil {
