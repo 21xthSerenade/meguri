@@ -55,6 +55,10 @@ router:
     fast: [groq, gemini]
     smart: [anthropic, openai]
 
+# Terminal chat (`meguri chat`) reads the same config for the model
+# list and the price table below, but it never reads your keys — it
+# talks to the server over HTTP, and the server is the only thing that
+# ever calls providers.
 # Estimated cost: USD per 1 million tokens, split into input and output.
 # Meguri shows the estimated cost of each request in the dashboard —
 # labelled "estimated, not a bill", because it is just tokens × these

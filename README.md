@@ -52,15 +52,18 @@ git clone https://github.com/21xthSerenade/meguri
 cd meguri
 cp configs/meguri.example.yaml meguri.yaml
 # edit meguri.yaml and paste your API keys
-go run ./cmd/meguri
+go run ./cmd/meguri serve
 ```
 
 Or build a binary:
 
 ```sh
 go build -o meguri ./cmd/meguri
-./meguri -config meguri.yaml
+./meguri serve -config meguri.yaml
 ```
+
+Run `./meguri` with no arguments for the chooser menu instead: Web UI,
+Terminal Chat, Run in Background, or Exit.
 
 Then try it:
 
@@ -83,6 +86,44 @@ curl -N localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -
 ```
 
 Open http://localhost:8080/ for the dashboard.
+
+## Terminal Chat (CLI)
+
+One binary, no extra setup — the CLI is a thin client over the server,
+so it never calls providers directly and never reads your API keys.
+
+```sh
+./meguri                     # chooser menu: Web UI / Terminal Chat / …
+./meguri chat                # interactive chat in the terminal
+./meguri chat -m fast        # start on a specific model or alias
+./meguri chat "Say hello"    # one-shot: one prompt, one answer, exit
+```
+
+If the server is down, the CLI starts it in the background and waits
+for it (up to 10 s). Picking Terminal Chat also opens the dashboard in
+your browser when it can. When you leave the chat, the server keeps
+running in the background — stop it from the menu (Stop WebUI / Exit)
+or with Ctrl+C there.
+
+In the chat, answers stream in as they arrive. A footer line at the
+bottom of the screen shows the session totals (`Meguri Chat · N tokens
+· est. $X`); there is no per-reply token line in the stream. Commands:
+
+| Command        | What it does                                     |
+| -------------- | ------------------------------------------------ |
+| `/model`       | pick a model — aliases on top, then per-provider |
+| `/model <name>`| switch to a model or alias directly              |
+| `/reset`       | start a new chat (clears messages and totals)    |
+| `/usage`       | today's usage from the server                    |
+| `/help`        | list the commands                                |
+| `/exit`        | leave the chat (the server keeps running)        |
+
+Typing `/` opens a command popup you can navigate with the arrow keys
+(Tab completes, Esc closes). Menus use arrow keys too, with number
+keys as a fallback. History is saved as you go to
+`data/meguri-chats.jsonl` (local only, gitignored); when you come back
+to the chat it asks whether to continue the last chat or start a new
+one.
 
 ## Configuration
 
@@ -160,8 +201,9 @@ router:
 
 ```
 meguri/
-  cmd/meguri/      main only: flags, startup, graceful shutdown
+  cmd/meguri/      thin dispatcher: serve / chat / menu (no-args)
   internal/
+    cli/           terminal chat: HTTP client, REPL, chooser menu, history
     config/        read + validate the versioned YAML config
     provider/      the Provider interface + one file per provider
     router/        alias resolution, provider selection, failover
