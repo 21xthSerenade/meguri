@@ -113,7 +113,10 @@ func TestValidateModel(t *testing.T) {
 func TestUsageSummary(t *testing.T) {
 	srv := fakeServer(t)
 	defer srv.Close()
-	cfg := testConfig()
+	cfg, err := loadChatConfig(writeTestConfig(t), "")
+	if err != nil {
+		t.Fatalf("loadChatConfig: %v", err)
+	}
 	got := usageSummary(context.Background(), cfg, NewClient(srv.URL))
 	// fakeServer reports groq: 1 request, 15 tokens.
 	want := " Providers: 2 · Requests today: 1 · Tokens today: 15"
