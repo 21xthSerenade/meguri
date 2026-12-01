@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/config"
+	"github.com/21xthSerenade/meguri/internal/oauth"
 	"github.com/21xthSerenade/meguri/internal/provider"
 	"github.com/21xthSerenade/meguri/internal/router"
 	"github.com/21xthSerenade/meguri/internal/store"
@@ -34,6 +35,18 @@ type Server struct {
 	// reload rebuilds providers + router from a new config and swaps them in.
 	reload func(*config.Config) error
 	uiFS   fs.FS
+	// oauth is the Connections token store (nil until SetOAuth).
+	oauthMu     sync.Mutex
+	oauthStore  *oauth.Store
+	oauthReload func() error
+	// pending holds logins waiting for their callback, keyed by state.
+	pending map[string]pendingLogin
+	// tokenURLs overrides the OAuth token endpoint per provider, and
+	// userinfoURL overrides the Google userinfo endpoint — tests point
+	// them at local mock servers so no test ever touches the real
+	// provider. Empty in production.
+	tokenURLs   map[string]string
+	userinfoURL string
 }
 
 // New builds a Server. reload is called after the dashboard changes keys;
@@ -66,6 +79,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("POST /api/keys", s.handleAddKey)
 	mux.HandleFunc("DELETE /api/keys", s.handleRemoveKey)
+	mux.HandleFunc("POST /api/oauth/start", s.handleOAuthStart)
+	mux.HandleFunc("GET /callback", s.handleCallback)
+	mux.HandleFunc("POST /api/oauth/exchange", s.handleOAuthExchange)
+	mux.HandleFunc("POST /api/oauth/disconnect", s.handleOAuthDisconnect)
+	mux.HandleFunc("GET /api/oauth", s.handleOAuthList)
+	mux.HandleFunc("POST /api/oauth/round-robin", s.handleOAuthRoundRobin)
+	mux.HandleFunc("POST /api/oauth/models", s.handleOAuthModels)
 	mux.Handle("/", http.FileServer(http.FS(s.uiFS)))
 	return mux
 }
@@ -270,13 +290,28 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(s.cfg.Providers))
 	for _, p := range s.cfg.Providers {
 		previews := make([]keyPreview, 0, len(p.Keys))
+		placeholder := false
 		for i, k := range p.Keys {
 			previews = append(previews, keyPreview{Index: i, Preview: previewKey(k)})
+			if isPlaceholderKey(k) {
+				placeholder = true
+			}
 		}
-		out = append(out, map[string]any{
+		status, discErr := s.providerStatus(p)
+		entry := map[string]any{
 			"name": p.Name, "type": p.Type, "kind": p.Kind, "models": p.Models,
 			"keys": len(p.Keys), "key_previews": previews,
-		})
+			"status": status, "placeholder_keys": placeholder,
+		}
+		if discErr != "" {
+			entry["discovery_error"] = discErr
+		}
+		if store, _ := s.oauth(); store != nil {
+			entry["connections"] = store.PublicConnections(p.Name)
+			entry["round_robin"] = store.RoundRobin(p.Name)
+			entry["disabled_models"] = store.Disabled(p.Name)
+		}
+		out = append(out, entry)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -129,6 +129,13 @@ func (r *Router) resolve(model string) ([]target, error) {
 	return out, nil
 }
 
+// Provider returns the provider with this name, if one is built.
+// Dormant providers (no keys, no connection) are absent.
+func (r *Router) Provider(name string) (provider.Provider, bool) {
+	p, ok := r.providers[name]
+	return p, ok
+}
+
 // DiscoveryErrors returns the last discovery failure per provider, for
 // providers that remember one. A provider with no failure (or none that
 // reports) is absent from the map.
