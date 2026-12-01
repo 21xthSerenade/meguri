@@ -288,6 +288,35 @@
   }
   .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
 
+  /* ---------- status lines, empty states, risk notice (v0.2.1) ---------- */
+  .status-line { font-size: 12px; margin-top: 1px; }
+  .status-line.warn { color: var(--accent); }
+  .status-line.err { color: var(--red); }
+  .status-line.ok { color: var(--green); }
+  .empty-state {
+    background: var(--surface); border: 1px dashed var(--border);
+    border-radius: var(--radius); padding: 22px; text-align: center; color: var(--muted);
+  }
+  .empty-state b { color: var(--text); display: block; margin-bottom: 4px; font-size: 15px; }
+  .risk-notice {
+    background: rgba(248, 81, 73, .08); border: 1px solid rgba(248, 81, 73, .45);
+    border-radius: var(--radius); padding: 16px 18px; margin-bottom: 20px;
+  }
+  .risk-notice h3 { margin: 0 0 6px; font-size: 14px; color: var(--red); }
+  .risk-notice p { margin: 0; font-size: 13px; }
+  .conn-row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 0;
+    border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .conn-row .who { flex: 1; min-width: 160px; }
+  .conn-row .who b { display: block; font-size: 14px; }
+  .conn-row .who span { color: var(--muted); font-size: 12px; }
+  .model-toggle { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+  .model-toggle input { accent-color: var(--accent); flex: none; }
+  .model-toggle .mono { word-break: break-all; }
+  .rr-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
+  .rr-toggle input { accent-color: var(--accent); }
+
   @media (max-width: 720px) {
     #nav-toggle {
       display: flex; align-items: center; justify-content: center;
@@ -428,6 +457,15 @@
           <button type="submit">Add key</button>
         </form>
       </div>
+      <div class="risk-notice" id="detail-risk" hidden>
+        <h3>⚠ Risk Notice — read before connecting</h3>
+        <p>Claude Code OAuth uses your personal Claude subscription session. Anthropic does not officially license using that session through a proxy or router, and your account may be restricted or banned. Connect only if you accept that risk. Meguri stores the tokens only on your own machine (<span class="mono">data/meguri-oauth.json</span>, mode 0600) and never sends them anywhere else.</p>
+      </div>
+      <div class="panel" id="detail-connections-panel" hidden>
+        <h2>Connections</h2>
+        <p class="desc" id="detail-connections-desc">Log in with your account instead of (or next to) API keys.</p>
+        <div id="detail-connections"></div>
+      </div>
       <div class="panel">
         <h2>Available models</h2>
         <p class="desc">Models this provider serves. Copy a model id to use it directly in <span class="mono">POST /v1/chat/completions</span>.</p>
@@ -444,6 +482,7 @@
     <!-- Keys -->
     <section class="page" id="page-keys">
       <p class="lead">Keys live only in your local <span class="mono">meguri.yaml</span> — they are never sent to the browser in full, only as masked previews. Click a provider to manage its keys.</p>
+      <div class="empty-state" id="key-empty" hidden><b>No keys yet</b>Add your first API key to start chatting — click a provider below, or open its detail page.</div>
       <div class="key-grid" id="key-grid"></div>
     </section>
 
@@ -462,6 +501,19 @@
           <button type="submit">Add key</button>
         </form>
         <p class="hint">New keys join the provider's list and are used in round-robin rotation.</p>
+      </div>
+    </div>
+
+    <!-- OAuth connect modal -->
+    <div class="modal" id="oauth-modal" hidden>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <span id="oauth-modal-tile"></span>
+          <h2 id="oauth-modal-title">Connect</h2>
+          <button type="button" class="ghost" id="oauth-modal-close" title="Close">✕</button>
+        </div>
+        <p class="desc" id="oauth-modal-sub"></p>
+        <div id="oauth-modal-body"></div>
       </div>
     </div>
 
@@ -518,6 +570,13 @@
     <!-- Connect -->
     <section class="page" id="page-connect">
       <p class="lead">Point other tools at Meguri as if it were OpenAI. Everything below is generated from your running config — the endpoint and model names are live, not hardcoded.</p>
+      <div class="panel">
+        <h2>OAuth Connections</h2>
+        <p class="desc">Log in with an account instead of pasting an API key. Tokens stay on this machine only (<span class="mono">data/meguri-oauth.json</span>).</p>
+        <p><b>Claude Code</b> — sign in at claude.ai and use your subscription models (<span class="mono">cc/…</span>). Open the <a href="#/providers/anthropic">Anthropic provider page</a> → Connections → Connect. <span class="err">The Risk Notice on that page applies.</span></p>
+        <p><b>Gemini</b> — sign in with Google and use the Developer API with your account. Open the <a href="#/providers/gemini">Gemini provider page</a> → Connections → Connect. Needs a Google OAuth client id in <span class="mono">meguri.yaml</span> (<span class="mono">oauth_client_id</span>) — register one in Google Cloud Console (OAuth 2.0 Client ID, type "Desktop app").</p>
+        <p class="hint">Connections are optional — API keys keep working exactly as before, and Gemini can use keys and a connection at the same time (requests cycle through both).</p>
+      </div>
       <div class="panel">
         <h2>Claude Code</h2>
         <p class="desc">Run Claude Code against Meguri. Any token works — Meguri does not check it.</p>

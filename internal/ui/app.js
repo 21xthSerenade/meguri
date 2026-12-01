@@ -35,6 +35,8 @@ const ROUTES = {
 };
 
 let providers = [];
+let oauthState = []; // /api/oauth: connections, round-robin, disabled models
+let modelList = []; // /v1/models: live models with their provider
 let usage = {}; // selected range
 let usageToday = {}; // today, for provider cards / detail / models
 let modelUsage = { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
@@ -244,8 +246,9 @@ function render() {
         return '<div class="provider-card" data-provider="' + esc(p.name) + '" tabindex="0" role="link">' +
           '<div class="pc-head">' + brandTile(p.type, p.name, true) +
           '<div><div class="pc-name">' + esc(p.name) + '</div><div class="pc-status">' + p.keys + " key" +
-          (p.keys === 1 ? "" : "s") + " · " + esc(p.type) +
-          (p.keys ? ' · <span class="ok">Ready</span>' : "") + "</div></div></div>" +
+          (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</div>" + statusLine(p) +
+          (p.placeholder_keys ? '<div class="status-line warn">Sample key — replace it with your real key</div>' : "") +
+          "</div></div>" +
           '<div class="pc-usage">' + u.requests + " req · " + u.errors + " err · " + fmt(u.tokens) + " tok today</div>" +
           bar + "</div>";
       }).join("") + "</div>"
@@ -260,10 +263,12 @@ function render() {
       $("detail-usage").innerHTML = "";
       $("detail-keys").innerHTML = "";
       $("detail-models").innerHTML = "";
+      $("detail-connections-panel").hidden = true;
+      $("detail-risk").hidden = true;
     } else {
       $("detail-head").innerHTML = brandTile(p.type, p.name) +
         "<div><h2>" + esc(p.name) + "</h2><p>" + esc(p.kind || "api-key") + " · " + esc(p.type) + " · " +
-        p.keys + " key" + (p.keys === 1 ? "" : "s") + "</p></div>";
+        p.keys + " key" + (p.keys === 1 ? "" : "s") + "</p>" + statusLine(p) + "</div>";
       const u = usageToday[p.name] || { requests: 0, errors: 0, tokens: 0, prompt_tokens: 0, completion_tokens: 0 };
       const pr = (modelUsageToday.providers || []).find((x) => x.name === p.name);
       let usageHtml = "<p>" + u.requests + " requests · " + u.errors + " errors · " + fmt(u.tokens) +
@@ -276,17 +281,66 @@ function render() {
         usageHtml += '<p class="hint">No token pool for this provider — add a token_pool in meguri.yaml to track what is left.</p>';
       }
       $("detail-usage").innerHTML = usageHtml;
-      $("detail-keys").innerHTML = (p.key_previews || []).map((k) =>
-        '<div class="modal-key-row"><span class="mono">' + esc(k.preview) + "</span>" +
-        '<button type="button" class="danger" data-index="' + k.index + '">Remove</button></div>'
-      ).join("") || '<p class="muted">no keys</p>';
+      // Keys: claude-code has none — it logs in instead. Everyone else
+      // gets the list (or an empty state when there are no keys yet).
+      if (p.name === "claude-code") {
+        $("detail-keys").innerHTML = '<p class="muted">Claude Code has no API keys — it logs in with your claude.ai account. See Connections below.</p>';
+        $("detail-add-key").style.display = "none";
+      } else {
+        $("detail-add-key").style.display = "";
+        $("detail-keys").innerHTML = (p.key_previews || []).map((k) =>
+          '<div class="modal-key-row"><span class="mono">' + esc(k.preview) + "</span>" +
+          '<button type="button" class="danger" data-index="' + k.index + '">Remove</button></div>'
+        ).join("") || '<div class="empty-state"><b>No keys yet</b>Add your first API key to start chatting.</div>';
+      }
+      // Connections (v0.2.1): the Anthropic page shows the Claude Code
+      // connections (one family); gemini and claude-code show their own.
+      const oaName = oauthProviderFor(p.name);
+      const showConnections = p.name === "anthropic" || p.name === "claude-code" || p.name === "gemini";
+      $("detail-risk").hidden = !(p.name === "anthropic" || p.name === "claude-code");
+      $("detail-connections-panel").hidden = !showConnections;
+      if (showConnections) {
+        const oa = oauthFor(oaName);
+        if (p.name === "anthropic") {
+          $("detail-connections-desc").textContent = "Claude Code is the OAuth side of the Anthropic family — keys live above, connections live here. Signing in uses your Claude subscription.";
+        } else if (p.name === "gemini") {
+          $("detail-connections-desc").textContent = "Sign in with Google to use the Developer API with your account — with or without API keys (requests cycle through both). Needs oauth_client_id in meguri.yaml.";
+        } else {
+          $("detail-connections-desc").textContent = "Sign in at claude.ai to use your subscription models (cc/…). Read the Risk Notice above first.";
+        }
+        const conns = oa.connections || [];
+        let connHtml = conns.map((c) =>
+          '<div class="conn-row"><div class="who"><b>' + esc(c.account) + "</b><span>" +
+          (c.refresh_error ? '<span class="err">Disconnected — sign in again</span>' : '<span class="ok">Connected</span>') +
+          "</span></div>" +
+          '<button type="button" class="danger" data-oauth-disconnect data-provider="' + esc(oaName) + '" data-account="' + esc(c.account) + '">Disconnect</button></div>'
+        ).join("");
+        if (conns.length > 1) {
+          connHtml += '<label class="rr-toggle"><input type="checkbox" data-oauth-rr data-provider="' + esc(oaName) + '"' +
+            (oa.round_robin ? " checked" : "") + "> Round robin between accounts</label>";
+        }
+        connHtml += '<div style="margin-top:12px"><button type="button" data-oauth-connect data-provider="' + esc(oaName) + '">Connect ' +
+          (oaName === "claude-code" ? "with claude.ai" : "with Google") + "</button></div>";
+        // Model toggles: which of this provider's models are enabled.
+        const live = modelList.filter((m) => m.owned_by === oaName).map((m) => m.id);
+        const allModels = live.length ? live : (p.models || []);
+        if (allModels.length) {
+          const disabled = new Set(oa.disabled_models || []);
+          connHtml += '<h3 style="margin:18px 0 6px;font-size:14px">Models</h3>' +
+            allModels.map((m) =>
+              '<label class="model-toggle"><input type="checkbox" data-oauth-model data-provider="' + esc(oaName) + '" data-model="' + esc(m) + '"' +
+              (disabled.has(m) ? "" : " checked") + '> <span class="mono">' + esc(m) + "</span></label>"
+            ).join("");
+        }
+        $("detail-connections").innerHTML = connHtml;
+      }
       const rows = (modelUsageToday.models || []).filter((m) => m.provider === p.name);
       $("detail-models").innerHTML = rows.map((m) =>
         '<div class="model-chip"><span class="mono">' + esc(m.model) + "</span>" +
         '<span class="muted">' + fmt(m.tokens) + " tokens today" +
         (m.pool ? " · pool " + esc(m.pool) : "") + "</span>" +
         '<button type="button" class="ghost" data-copy-text="' + esc(m.model) + '">Copy model id</button></div>'
-      ).join("") || '<p class="muted">no models</p>';
+      ).join("") || '<p class="muted">' + noModelsText(p) + "</p>";
     }
   }
 
@@ -334,8 +388,10 @@ function render() {
     $("key-grid").innerHTML = providers.map((p) =>
       '<button type="button" class="key-card" data-provider="' + esc(p.name) + '">' +
       tileForProvider(p.name) + "<b>" + esc(p.name) + "</b><span class=\"key-sub\">" + p.keys + " key" +
-      (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</span></button>"
+      (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</span>" + statusLine(p) + "</button>"
     ).join("") || '<p class="muted">no providers configured</p>';
+    const totalKeys = providers.reduce((n, p) => n + (p.keys || 0), 0);
+    $("key-empty").hidden = totalKeys > 0 || providers.length === 0;
     if (modalProvider) fillModalKeys();
   }
 
@@ -429,7 +485,7 @@ function render() {
 
 async function refresh() {
   try {
-    const [prov, use, useToday, mu, muToday, lg, c] = await Promise.all([
+    const [prov, use, useToday, mu, muToday, lg, c, oa, ml] = await Promise.all([
       api("/api/providers"),
       api("/api/usage?range=" + range),
       api("/api/usage"),
@@ -437,6 +493,8 @@ async function refresh() {
       api("/api/model-usage"),
       api("/api/logs"),
       api("/api/config"),
+      api("/api/oauth").catch(() => []),
+      api("/v1/models").catch(() => ({ data: [] })),
     ]);
     providers = prov || [];
     usage = use || {};
@@ -445,10 +503,52 @@ async function refresh() {
     modelUsageToday = muToday || { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
     logs = lg || [];
     cfg = c || { listen: "", order: [], aliases: {} };
+    oauthState = oa || [];
+    modelList = (ml && ml.data) || [];
     render();
   } catch (err) {
     $("status").textContent = "error: " + err.message;
   }
+}
+
+// statusLine renders one provider's honest status (v0.2.1): a provider
+// with a rejected key says so instead of showing an empty model list,
+// and a provider with no keys says it needs one.
+function statusLine(p) {
+  const err = p.discovery_error ? esc(String(p.discovery_error).slice(0, 80)) : "";
+  switch (p.status) {
+    case "ready": return '<div class="status-line ok">Ready</div>';
+    case "no-key": return '<div class="status-line warn">No key yet — add a key to load models</div>';
+    case "key-rejected": return '<div class="status-line err">Key rejected — check your key</div>';
+    case "no-connection": return '<div class="status-line warn">Not connected — sign in to load models</div>';
+    case "discovery-failed": return '<div class="status-line err">Discovery failed' + (err ? " — " + err : "") + "</div>";
+    case "no-models": return '<div class="status-line warn">No models yet</div>';
+    default: return "";
+  }
+}
+
+// noModelsText explains an empty model list in plain words, from the
+// provider's status, instead of a bare "no models".
+function noModelsText(p) {
+  switch (p.status) {
+    case "no-key": return "No models — add a key first, then Meguri will discover them.";
+    case "key-rejected": return "The key was rejected (401). Check the key and try again — the model list stays empty until discovery succeeds.";
+    case "no-connection": return "Not connected — sign in with your account below to load models.";
+    case "discovery-failed": return "Model discovery failed. The provider keeps its previous list, if any.";
+    default: return "no models";
+  }
+}
+
+// oauthFor returns the /api/oauth entry for a provider name.
+function oauthFor(name) {
+  return oauthState.find((x) => x.provider === name) || { provider: name, connections: [], round_robin: false, disabled_models: [] };
+}
+
+// oauthProviderFor maps a detail page to the OAuth provider whose
+// connections it shows: the Anthropic page shows the Claude Code
+// connections (one family), the others show their own.
+function oauthProviderFor(name) {
+  return name === "anthropic" ? "claude-code" : name;
 }
 
 // --- Copy buttons, range filter, provider cards, drawer ---
@@ -539,6 +639,7 @@ $("key-modal").addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && modalProvider) closeKeyModal();
+  if (e.key === "Escape" && oauthModalProvider) closeOAuthModal();
   if (e.key === "Escape") document.body.classList.remove("nav-open");
 });
 
@@ -602,6 +703,153 @@ $("detail-add-key").addEventListener("submit", async (e) => {
   }
 });
 
+// --- OAuth Connections modal (v0.2.1) ---
+let oauthModalProvider = null;
+let oauthModalAuthURL = "";
+let oauthModalPoll = null;
+let oauthModalConnCount = 0;
+
+function openOAuthModal(name) {
+  oauthModalProvider = name;
+  oauthModalConnCount = (oauthFor(name).connections || []).length;
+  const p = providers.find((x) => x.name === name);
+  $("oauth-modal-tile").innerHTML = tileForProvider(name);
+  $("oauth-modal-title").textContent = "Connect " + (name === "claude-code" ? "Claude Code" : "Gemini");
+  $("oauth-modal-sub").textContent = name === "claude-code"
+    ? "Sign in at claude.ai — your subscription models (cc/…) appear after you approve. Read the Risk Notice on the provider page first."
+    : "Sign in with Google — the Developer API is used with your account. Needs oauth_client_id in meguri.yaml.";
+  $("oauth-modal-body").innerHTML = '<p class="muted">Starting the login…</p>';
+  $("oauth-modal").hidden = false;
+  api("/api/oauth/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: name }),
+  }).then((out) => {
+    oauthModalAuthURL = out.auth_url;
+    $("oauth-modal-body").innerHTML =
+      '<p><b>1.</b> Open this link in your browser and log in:</p>' +
+      '<div class="code-block"><pre id="oauth-auth-url">' + esc(out.auth_url) + '</pre>' +
+      '<button type="button" class="ghost copy-btn" data-oauth-copy>Copy</button></div>' +
+      '<p><b>2.</b> Approve the login — you will come back to Meguri automatically.</p>' +
+      '<p class="hint" id="oauth-waiting">Waiting for authorization…</p>' +
+      '<h3 style="margin:18px 0 6px;font-size:14px">Or paste the callback URL</h3>' +
+      '<p class="hint" style="margin:0 0 8px">If the browser does not return to Meguri by itself, copy the URL from its address bar after logging in and paste it here.</p>' +
+      '<form id="oauth-paste-form"><input id="oauth-paste-value" type="text" placeholder="http://localhost:8080/callback?code=…&state=…" autocomplete="off" required>' +
+      '<button type="submit">Connect</button></form>' +
+      '<p class="hint err" id="oauth-error" hidden></p>';
+    $("oauth-paste-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("oauth-error");
+      try {
+        await api("/api/oauth/exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callback_url: $("oauth-paste-value").value }),
+        });
+        closeOAuthModal();
+        await refresh();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+    });
+    // Poll: when a new connection appears, the login finished.
+    clearInterval(oauthModalPoll);
+    oauthModalPoll = setInterval(async () => {
+      try {
+        const list = await api("/api/oauth");
+        const entry = (list || []).find((x) => x.provider === name);
+        const count = (entry && entry.connections || []).length;
+        if (count > oauthModalConnCount) {
+          closeOAuthModal();
+          await refresh();
+        }
+      } catch (_) { /* keep waiting */ }
+    }, 2000);
+  }).catch((err) => {
+    $("oauth-modal-body").innerHTML = '<p class="err">Could not start the login: ' + esc(err.message) + "</p>";
+  });
+}
+
+function closeOAuthModal() {
+  oauthModalProvider = null;
+  oauthModalAuthURL = "";
+  clearInterval(oauthModalPoll);
+  oauthModalPoll = null;
+  $("oauth-modal").hidden = true;
+}
+
+$("oauth-modal-close").addEventListener("click", closeOAuthModal);
+$("oauth-modal").addEventListener("click", (e) => {
+  if (e.target === $("oauth-modal")) closeOAuthModal();
+});
+
+async function disconnectOAuth(provider, account) {
+  if (!confirm("Disconnect " + account + " from " + provider + "? Its tokens are deleted.")) return;
+  try {
+    await api("/api/oauth/disconnect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, account }),
+    });
+    await refresh();
+  } catch (err) {
+    alert("disconnect failed: " + err.message);
+  }
+}
+
+document.addEventListener("click", async (e) => {
+  const connectBtn = e.target.closest("[data-oauth-connect]");
+  if (connectBtn) {
+    openOAuthModal(connectBtn.dataset.provider);
+    return;
+  }
+  const disconnectBtn = e.target.closest("[data-oauth-disconnect]");
+  if (disconnectBtn) {
+    await disconnectOAuth(disconnectBtn.dataset.provider, disconnectBtn.dataset.account);
+    return;
+  }
+  const copyBtn = e.target.closest("[data-oauth-copy]");
+  if (copyBtn) {
+    await copyText(oauthModalAuthURL, copyBtn);
+    return;
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const rr = e.target.closest("[data-oauth-rr]");
+  if (rr) {
+    try {
+      await api("/api/oauth/round-robin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: rr.dataset.provider, enabled: rr.checked }),
+      });
+      await refresh();
+    } catch (err) {
+      alert("round-robin failed: " + err.message);
+    }
+    return;
+  }
+  const mt = e.target.closest("[data-oauth-model]");
+  if (mt) {
+    // Recompute the disabled list from the checkboxes on this page.
+    const boxes = document.querySelectorAll('[data-oauth-model][data-provider="' + mt.dataset.provider + '"]');
+    const disabled = [];
+    boxes.forEach((b) => { if (!b.checked) disabled.push(b.dataset.model); });
+    try {
+      await api("/api/oauth/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: mt.dataset.provider, disabled }),
+      });
+      await refresh();
+    } catch (err) {
+      alert("model toggle failed: " + err.message);
+    }
+  }
+});
+
 $("playground").addEventListener("submit", async (e) => {
   e.preventDefault();
   const out = $("playground-out");
@@ -649,6 +897,7 @@ try {
 window.addEventListener("hashchange", () => {
   document.body.classList.remove("nav-open");
   closeKeyModal();
+  closeOAuthModal();
   render();
 });
 loadIcons();
