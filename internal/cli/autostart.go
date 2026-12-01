@@ -139,7 +139,11 @@ func OpenBrowser(url string) error {
 		cmd.Stdout = nil
 		cmd.Stderr = nil
 		cmd.Stdin = nil
-		if err := cmd.Start(); err == nil {
+		// Run, not Start: an opener can launch fine and still fail
+		// (xdg-open exits 3 with "no method available" when no browser
+		// is installed). Only a zero exit counts as opened, so the
+		// caller can fall back to printing the URL.
+		if err := cmd.Run(); err == nil {
 			return nil
 		}
 	}
