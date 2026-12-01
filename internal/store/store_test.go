@@ -115,7 +115,10 @@ func TestPerModelUsage(t *testing.T) {
 
 func TestDailyReset(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	day1 := time.Date(2026, 11, 30, 23, 0, 0, 0, time.Local)
+	// Relative to today, so the test works on any date: day1 is today
+	// at 23:00, day2 is tomorrow at 01:00 (across midnight).
+	now := time.Now()
+	day1 := time.Date(now.Year(), now.Month(), now.Day(), 23, 0, 0, 0, time.Local)
 	s, err := New(path)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -128,7 +131,7 @@ func TestDailyReset(t *testing.T) {
 	}
 
 	// Next calendar day: counters reset, the request log is kept.
-	day2 := time.Date(2026, 12, 1, 1, 0, 0, 0, time.Local)
+	day2 := day1.Add(2 * time.Hour)
 	s.now = func() time.Time { return day2 }
 	s.Record(router.Attempt{Time: day2, Provider: "groq", Model: "m1", Status: "ok"})
 	if u := s.Usage()["groq"]; u.Requests != 1 || u.Tokens != 0 {
@@ -140,8 +143,8 @@ func TestDailyReset(t *testing.T) {
 	if len(s.Log()) != 2 {
 		t.Fatalf("log len = %d, want 2 (log is kept across the reset)", len(s.Log()))
 	}
-	if s.UsageDay() != "2026-12-01" {
-		t.Fatalf("usage day = %q", s.UsageDay())
+	if s.UsageDay() != day2.Format("2006-01-02") {
+		t.Fatalf("usage day = %q, want %q", s.UsageDay(), day2.Format("2006-01-02"))
 	}
 
 	// A store reopened on the new day keeps the fresh counters.
