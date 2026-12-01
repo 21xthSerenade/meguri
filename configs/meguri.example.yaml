@@ -1,5 +1,11 @@
-# Meguri example config. Copy to meguri.yaml and fill in your own keys.
+# Meguri example config. Copy to meguri.yaml and add your own keys.
 # meguri.yaml itself is gitignored — never commit real API keys.
+#
+# Every provider below starts with NO keys: a new user adds keys from
+# the dashboard (API Keys page or a provider's detail page) and Meguri
+# saves them to meguri.yaml. A provider with no keys is dormant — it
+# simply does not appear in the model list until a key (or an OAuth
+# connection) is added. Removing the last key is fine, too.
 #
 # With discover: true (the default here), Meguri asks each provider for
 # its current model list at startup and re-fetches it every 6 hours, so
@@ -17,39 +23,57 @@ providers:
   - name: groq
     type: groq
     base_url: https://api.groq.com/openai/v1
-    keys:
-      - gsk-REPLACE-WITH-YOUR-GROQ-KEY
+    keys: []
     discover: true
     # kind groups the provider on the dashboard: "api-key" (default),
-    # "oauth" or "free-tier". Only "api-key" is built out in v4 — the
-    # other two are accepted so the shape is ready, nothing acts on
-    # them yet.
+    # "oauth" or "free-tier". Both api-key and oauth providers are
+    # built out in v0.2.1 — see claude-code below.
     kind: api-key
 
   - name: gemini
     type: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
-    keys:
-      - AIza-REPLACE-WITH-YOUR-GEMINI-KEY
+    keys: []
     discover: true
+    # OAuth (Google login) for Gemini needs a Google OAuth client id:
+    # register one in Google Cloud Console (OAuth 2.0 Client ID, type
+    # "Desktop app"), then paste the client id here. Without it, Gemini
+    # works with API keys only. See README "OAuth Connections".
+    oauth_client_id: ""
 
   - name: openai
     type: openai
     base_url: https://api.openai.com/v1
-    keys:
-      - sk-REPLACE-WITH-YOUR-OPENAI-KEY
+    keys: []
     discover: true
 
   - name: anthropic
     type: anthropic
     base_url: https://api.anthropic.com
-    keys:
-      - sk-ant-REPLACE-WITH-YOUR-ANTHROPIC-KEY
+    keys: []
     discover: true
+
+  # Claude Code: the same Anthropic subscription models, reached through
+  # a claude.ai login instead of an API key. No keys here — connect from
+  # the dashboard (Anthropic provider page → Connections). The models
+  # are a static list because the OAuth surface has no /models endpoint.
+  # NOTE: this is not officially licensed for proxy/router use — see the
+  # Risk Notice on the provider page and in the README before connecting.
+  - name: claude-code
+    type: claude-code
+    base_url: https://api.anthropic.com
+    kind: oauth
+    models:
+      - cc/claude-opus-5-5
+      - cc/claude-opus-5
+      - cc/claude-fable-5-2
 
 router:
   # Provider try-order for the "auto" alias and the default fallback chain.
-  order: [groq, gemini, openai, anthropic]
+  # Dormant providers (no keys, no connection) are skipped automatically.
+  # claude-code is NOT in any alias by default — add it yourself if you
+  # want "auto" to try your Claude Code connection.
+  order: [groq, gemini, openai, anthropic, claude-code]
   aliases:
     auto: [groq, gemini, openai, anthropic]
     fast: [groq, gemini]
