@@ -13,6 +13,11 @@
 > - Stop WebUI / Exit hanya mematikan server yang dimulai menu ini; server eksternal yang sudah jalan dibiarkan.
 > - Cost di footer hanya muncul kalau session cost > 0 (minimal satu balasan ber-harga).
 > - §15 masih terbuka: one-shot auto-start ON; Exit = sama seperti Stop WebUI (default spek).
+>
+> Bug yang ketemu saat live test (sudah diperbaiki, commit terpisah):
+> - Session id tadinya per detik — /reset dalam detik yang sama bisa gabung lagi sama chat lama saat resume. Sekarang ada suffix acak.
+> - Server yang di-auto-start mati kena SIGHUP saat terminal/menu yang memulainya ditutup. Sekarang server di-detach ke session sendiri (Setsid di Unix).
+> - OpenBrowser tadinya pakai cmd.Start() — xdg-open gagal (exit 3, tidak ada browser) tapi tetap dianggap sukses, jadi URL tidak pernah di-print. Sekarang pakai cmd.Run().
 
 ## §1. Tujuan
 
