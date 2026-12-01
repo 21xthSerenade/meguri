@@ -21,6 +21,15 @@
 >   diganti verifikasi melawan mock authorize/token server lokal; live test
 >   tetap open item untuk Arief. Registrasi Google OAuth client juga open
 >   item (butuh login Google Arief di Cloud Console).
+> - §3 (popup): popup `/` TIDAK BOLEH menimpa riwayat chat — saat verifikasi
+>   live ketemu bug: popup menggambar 5 baris di atas prompt menimpa balasan
+>   terakhir, dan Esc menghapus baris itu tanpa mengembalikan riwayat.
+>   Perbaikan (commit `fix(cli)` setelah `2b53985`): saat popup dibuka,
+>   editor mencetak baris kosong dulu sehingga prompt turun dan popup
+>   mendarat di baris kosong (ruang yang sudah dipesan dipakai ulang saat
+>   popup dibuka-tutup lagi di baris yang sama); buffer 4 baris kosong di
+>   jalur resume dihapus karena sudah digantikan mekanisme dinamis ini.
+>   Tes regresi: `TestPopupMakesRoom`.
 > - §3 (reset): `/reset` TIDAK menampilkan splash lagi — splash hanya di
 >   first-open chat kosong (resume juga skip splash, sesuai spek).
 > - Claude Code: system prompt diawali baris identitas Claude Code
