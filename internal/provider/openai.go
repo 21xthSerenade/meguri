@@ -24,6 +24,8 @@ type openAICompatible struct {
 	// (used by OAuth providers, whose token refreshes). It may return an
 	// error when no usable credential exists.
 	keyFn func(context.Context) (string, error)
+	// disabled is the set of model ids the user turned off.
+	disabled map[string]bool
 	// lastDiscErr is the last model-discovery failure (nil after a
 	// success), so the dashboard can say why this provider has no
 	// models instead of showing an empty list.
@@ -54,11 +56,32 @@ func NewOpenAI(name, baseURL string, keys, models []string) *openAICompatible {
 func (p *openAICompatible) Name() string { return p.name }
 
 // Models lists the model IDs this provider currently serves. The list is
-// replaced whenever discovery runs, so it is read under a lock.
+// replaced whenever discovery runs, so it is read under a lock. Models
+// the user disabled (via OAuth connections) are left out.
 func (p *openAICompatible) Models() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return append([]string(nil), p.models...)
+	if len(p.disabled) == 0 {
+		return append([]string(nil), p.models...)
+	}
+	out := make([]string, 0, len(p.models))
+	for _, m := range p.models {
+		if !p.disabled[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// SetDisabled records which models the user turned off; Models leaves
+// them out until the list is replaced.
+func (p *openAICompatible) SetDisabled(models []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disabled = make(map[string]bool, len(models))
+	for _, m := range models {
+		p.disabled[m] = true
+	}
 }
 
 // SetModels replaces the model list, e.g. with freshly discovered models.

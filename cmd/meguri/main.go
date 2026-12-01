@@ -339,7 +339,9 @@ func buildProviders(cfg *config.Config, oauthStore *oauth.Store) ([]provider.Pro
 			case len(pc.Keys) == 0 && !hasConn:
 				continue // dormant: no keys, no connection
 			case hasConn:
-				p = provider.NewGeminiOAuth(pc.Name, pc.BaseURL, provider.GeminiOAuthKeyFunc(oauthStore, pc.Keys))
+				gp := provider.NewGeminiOAuth(pc.Name, pc.BaseURL, provider.GeminiOAuthKeyFunc(oauthStore, pc.Keys))
+				gp.SetDisabled(oauthStore.Disabled(pc.Name))
+				p = gp
 			default:
 				p = provider.NewGemini(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
 			}

@@ -23,6 +23,19 @@ func (f *fakeTokenSource) AccessToken(ctx context.Context, provider string) (str
 	return f.token, nil
 }
 
+func TestGeminiOAuthDisabledModels(t *testing.T) {
+	p := NewOpenAICompatible("gemini", "http://127.0.0.1:1", nil, []string{"a", "b", "c"})
+	p.SetDisabled([]string{"b"})
+	if ms := p.Models(); len(ms) != 2 || ms[0] != "a" || ms[1] != "c" {
+		t.Fatalf("Models with one disabled = %v", ms)
+	}
+	// A fresh discovery still hides the disabled model.
+	p.SetModels([]string{"a", "b", "d"})
+	if ms := p.Models(); len(ms) != 2 || ms[0] != "a" || ms[1] != "d" {
+		t.Fatalf("Models after rediscovery = %v", ms)
+	}
+}
+
 func TestGeminiOAuthKeyFuncCyclesKeysAndToken(t *testing.T) {
 	src := &fakeTokenSource{token: "oauth-tok"}
 	fn := GeminiOAuthKeyFunc(src, []string{"key-1", "key-2"})
