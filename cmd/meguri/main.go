@@ -35,7 +35,7 @@ import (
 )
 
 // version is the Meguri release this binary belongs to.
-const version = "0.2.0"
+const version = "0.2.1"
 
 func main() {
 	log.SetFlags(0)
