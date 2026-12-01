@@ -153,12 +153,6 @@ func (r *REPL) Run(ctx context.Context) error {
 		// Resumed chat: no splash, just the resume line.
 		fmt.Fprintf(r.Out, "Resumed last chat (%d messages, %d tokens).\r\n", len(r.Messages), r.Tokens)
 		fmt.Fprintln(r.Out, "Type / for commands. Ctrl+C or /exit to quit.")
-		if r.TTY {
-			// Room for the / popup above the prompt: it draws up to
-			// 5 rows over the prompt line, and must never reach the
-			// pinned status bar.
-			fmt.Fprint(r.Out, "\r\n\r\n\r\n\r\n")
-		}
 	} else {
 		// First open of an empty chat: the splash banner.
 		r.screen.showSplash()
@@ -449,6 +443,7 @@ type lineEditor struct {
 	popupItems []int // indexes into replCommands
 	popupSel   int
 	popupRows  int // rows currently drawn (len of popupItems when open)
+	popupRoom  int // blank rows reserved above the prompt for the popup
 }
 
 func newLineEditor(in *KeyReader, out io.Writer, tty bool, width int) *lineEditor {
@@ -480,10 +475,25 @@ func (e *lineEditor) refreshPopup() {
 		e.closePopup()
 		return
 	}
+	wasOpen := e.popupOpen
 	e.popupItems = items
 	e.popupOpen = true
 	e.popupRows = len(items)
 	e.popupSel = 0
+	if !wasOpen && e.tty {
+		// The popup draws over the prompt line, so first make room:
+		// blank lines push the prompt down, and the popup lands on
+		// those blank rows instead of overwriting the chat history
+		// above it (opening the popup used to wipe the last reply
+		// off the screen, and closing it left blank rows behind).
+		// Room already reserved for this line is reused, so
+		// closing and reopening the popup does not push the
+		// prompt down again.
+		if need := len(items) - e.popupRoom; need > 0 {
+			fmt.Fprint(e.out, strings.Repeat("\r\n", need))
+			e.popupRoom = len(items)
+		}
+	}
 }
 
 // closePopup closes the popup, erasing its drawn rows first when it
@@ -557,6 +567,7 @@ func (e *lineEditor) promptRows() int {
 // "You ›" block by sendMessage.
 func (e *lineEditor) finish() {
 	e.erasePopup()
+	e.popupRoom = 0 // the prompt moves to a fresh line; room is remade
 	if e.tty {
 		rows := e.promptRows()
 		if rows > 1 {

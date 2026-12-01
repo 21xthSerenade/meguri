@@ -209,6 +209,45 @@ func TestPopupClosesCleanly(t *testing.T) {
 	}
 }
 
+func TestPopupMakesRoom(t *testing.T) {
+	// Regression: the popup used to draw over the chat history above
+	// the prompt, wiping the last reply off the screen (closing it
+	// left blank rows). Opening it must first push the prompt down
+	// with blank lines, so the popup lands on fresh rows.
+	// (Driven at the editor level: a scripted byte stream cannot
+	// produce a lone Esc — the key reader turns ESC+byte into Alt+key
+	// when the next byte is already buffered.)
+	var out bytes.Buffer
+	ed := newLineEditor(NewKeyReader(bytes.NewBufferString("")), &out, true, 80)
+	ed.buf = []rune("/")
+	ed.refreshPopup()
+	ed.redraw()
+	// "/" opens the popup with all 5 commands: 5 blank lines, then
+	// the popup draw (move up 5) — the room is made before the draw.
+	room := "\r\n\r\n\r\n\r\n\r\n\x1b[5A"
+	if !strings.Contains(out.String(), room) {
+		t.Errorf("popup did not make room before drawing:\n%q", out.String())
+	}
+	// Close it (the Esc path) and reopen: the reserved rows are
+	// reused, so no second batch of blank lines is printed.
+	ed.erasePopup()
+	ed.buf = []rune("/")
+	ed.refreshPopup()
+	ed.redraw()
+	if n := strings.Count(out.String(), room); n != 1 {
+		t.Errorf("popup room-making sequence found %d times, want 1:\n%q", n, out.String())
+	}
+	// Non-TTY: no room is made (there is no screen to protect).
+	var out2 bytes.Buffer
+	ed2 := newLineEditor(NewKeyReader(bytes.NewBufferString("")), &out2, false, 80)
+	ed2.buf = []rune("/")
+	ed2.refreshPopup()
+	ed2.redraw()
+	if strings.Contains(out2.String(), room) {
+		t.Errorf("non-TTY editor made popup room:\n%q", out2.String())
+	}
+}
+
 func TestREPLSplashAndDivider(t *testing.T) {
 	srv := fakeServer(t)
 	defer srv.Close()
