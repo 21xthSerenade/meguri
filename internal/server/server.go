@@ -405,9 +405,8 @@ func (s *Server) handleRemoveKey(w http.ResponseWriter, r *http.Request) {
 		if *body.Index < 0 || *body.Index >= len(p.Keys) {
 			return fmt.Errorf("key index %d out of range for provider %q", *body.Index, body.Provider)
 		}
-		if len(p.Keys) == 1 {
-			return fmt.Errorf("cannot remove the last key of provider %q", body.Provider)
-		}
+		// Removing the last key is allowed: the provider becomes
+		// dormant (no keys) until a key is added again (v0.2.1).
 		p.Keys = append(p.Keys[:*body.Index], p.Keys[*body.Index+1:]...)
 		return nil
 	})

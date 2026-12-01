@@ -197,6 +197,45 @@ func TestDashboardServesAndHidesKeys(t *testing.T) {
 	}
 }
 
+// TestKeysRemoveLast covers v0.2.1: removing the last key of a
+// provider is allowed — the provider becomes dormant (no keys) and the
+// config still loads.
+func TestKeysRemoveLast(t *testing.T) {
+	srv, cfgPath := testServer(t)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/keys",
+		bytes.NewReader([]byte(`{"provider":"mock","index":0}`)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("remove last key status = %d", resp.StatusCode)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config no longer loads after removing the last key: %v", err)
+	}
+	if len(cfg.Providers[0].Keys) != 0 {
+		t.Fatalf("keys after remove = %v, want none", cfg.Providers[0].Keys)
+	}
+	// The dashboard still answers, and the provider reports no keys.
+	resp, err = http.Get(srv.URL + "/api/providers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("providers status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), `"keys":0`) {
+		t.Fatalf("providers API does not report 0 keys: %s", body)
+	}
+}
+
 func TestKeysAddRemove(t *testing.T) {
 	srv, cfgPath := testServer(t)
 	defer srv.Close()
