@@ -27,6 +27,7 @@ import (
 
 	"github.com/21xthSerenade/meguri/internal/cli"
 	"github.com/21xthSerenade/meguri/internal/config"
+	"github.com/21xthSerenade/meguri/internal/oauth"
 	"github.com/21xthSerenade/meguri/internal/provider"
 	"github.com/21xthSerenade/meguri/internal/router"
 	"github.com/21xthSerenade/meguri/internal/server"
@@ -139,7 +140,24 @@ func runServe(configPath, listen string) {
 		log.Fatalf("store: %v", err)
 	}
 
-	rt, providers, err := buildRouter(cfg)
+	// OAuth connections (v0.2.1): tokens live in data/meguri-oauth.json
+	// (mode 0600), never in the config. A corrupt file is renamed
+	// aside — never deleted — and startup continues with an empty one.
+	oauthStore, err := oauth.New("data/meguri-oauth.json")
+	if err != nil {
+		log.Printf("oauth store: %v — starting with an empty one", err)
+		corrupt := fmt.Sprintf("data/meguri-oauth.json.corrupt-%d", time.Now().Unix())
+		if rerr := os.Rename("data/meguri-oauth.json", corrupt); rerr == nil {
+			log.Printf("oauth store: moved the corrupt file to %s", corrupt)
+		}
+		oauthStore, err = oauth.New("data/meguri-oauth.json")
+		if err != nil {
+			log.Fatalf("oauth store: %v", err)
+		}
+	}
+	setOAuthClients(oauthStore, cfg)
+
+	rt, providers, err := buildRouter(cfg, oauthStore)
 	if err != nil {
 		log.Fatalf("router: %v", err)
 	}
@@ -151,28 +169,43 @@ func runServe(configPath, listen string) {
 	defer discCancel()
 	startDiscovery(discCtx, cfg, providers)
 
-	// srv is declared first so the reload closure can refer to it.
+	// srv is declared first so the reload closures can refer to it.
+	// curCfg is the config the last rebuild used; the OAuth hook
+	// rebuilds from it (a connect/disconnect changes providers, not
+	// the config).
 	var srv *server.Server
-	srv = server.New(rt, st, cfg, configPath, func(newCfg *config.Config) error {
-		newRT, newProviders, err := buildRouter(newCfg)
+	curCfg := cfg
+	rebuild := func(newCfg *config.Config) error {
+		setOAuthClients(oauthStore, newCfg)
+		newRT, newProviders, err := buildRouter(newCfg, oauthStore)
 		if err != nil {
 			return err
 		}
 		newRT.OnAttempt = func(a router.Attempt) { st.Record(a) }
 		srv.SetRouter(newRT)
 		srv.SetConfig(newCfg)
+		curCfg = newCfg
 		// The old refresh loops keep pointing at the old providers, so
 		// stop them and start fresh ones for the new config.
 		discCancel()
 		discCtx, discCancel = context.WithCancel(context.Background())
 		startDiscovery(discCtx, newCfg, newProviders)
 		return nil
-	}, ui.FS)
+	}
+	srv = server.New(rt, st, cfg, configPath, rebuild, ui.FS)
+	srv.SetOAuth(oauthStore, func() error { return rebuild(curCfg) })
 
+	built := make(map[string]bool, len(providers))
+	for _, p := range providers {
+		built[p.Name()] = true
+	}
 	for _, p := range cfg.Providers {
 		extra := ""
 		if p.Discover {
 			extra = " — auto-discovering models"
+		}
+		if !built[p.Name] {
+			extra += " — dormant (no key or connection yet)"
 		}
 		log.Printf("provider %-10s %-10s %d key(s), %d model(s)%s", p.Name, p.Type, len(p.Keys), len(p.Models), extra)
 	}
@@ -201,12 +234,28 @@ func runServe(configPath, listen string) {
 }
 
 // buildRouter turns config into providers and a router.
-func buildRouter(cfg *config.Config) (*router.Router, []provider.Provider, error) {
-	providers, err := buildProviders(cfg)
+func buildRouter(cfg *config.Config, oauthStore *oauth.Store) (*router.Router, []provider.Provider, error) {
+	providers, err := buildProviders(cfg, oauthStore)
 	if err != nil {
 		return nil, nil, err
 	}
 	return router.New(providers, cfg.Router.Order, cfg.Router.Aliases), providers, nil
+}
+
+// setOAuthClients tells the oauth store how to refresh each provider's
+// tokens. The Gemini client id comes from the config and can change on
+// reload, so this runs on every rebuild.
+func setOAuthClients(oauthStore *oauth.Store, cfg *config.Config) {
+	oauthStore.SetClient("claude-code", &oauth.TokenClient{
+		TokenURL: oauth.ClaudeCodeTokenURL,
+		ClientID: oauth.ClaudeCodeClientID,
+	})
+	if pc := cfg.ProviderByName("gemini"); pc != nil && strings.TrimSpace(pc.OAuthClientID) != "" {
+		oauthStore.SetClient("gemini", &oauth.TokenClient{
+			TokenURL: oauth.GoogleTokenURL,
+			ClientID: pc.OAuthClientID,
+		})
+	}
 }
 
 // startDiscovery fetches model lists for every provider with discover: true
@@ -269,19 +318,49 @@ func refreshLoop(ctx context.Context, p provider.ModelDiscoverer, interval time.
 }
 
 // buildProviders constructs one Provider per configured upstream.
-func buildProviders(cfg *config.Config) ([]provider.Provider, error) {
+// Dormant providers are skipped, never constructed: a keyless API-key
+// provider (the round-robin divides by len(keys)) and a claude-code
+// provider with no connection yet. Gemini is built in OAuth mode when
+// a connection exists (keys + the fresh OAuth token, cycled); with
+// keys only it stays a plain key provider.
+func buildProviders(cfg *config.Config, oauthStore *oauth.Store) ([]provider.Provider, error) {
 	providers := make([]provider.Provider, 0, len(cfg.Providers))
 	for _, pc := range cfg.Providers {
 		var p provider.Provider
 		switch pc.Type {
 		case config.TypeOpenAI:
+			if len(pc.Keys) == 0 {
+				continue // dormant: no keys yet
+			}
 			p = provider.NewOpenAI(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
 		case config.TypeGemini:
-			p = provider.NewGemini(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
+			hasConn := oauthStore != nil && oauthStore.HasConnection(pc.Name)
+			switch {
+			case len(pc.Keys) == 0 && !hasConn:
+				continue // dormant: no keys, no connection
+			case hasConn:
+				p = provider.NewGeminiOAuth(pc.Name, pc.BaseURL, provider.GeminiOAuthKeyFunc(oauthStore, pc.Keys))
+			default:
+				p = provider.NewGemini(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
+			}
 		case config.TypeGroq:
+			if len(pc.Keys) == 0 {
+				continue // dormant: no keys yet
+			}
 			p = provider.NewGroq(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
 		case config.TypeAnthropic:
+			if len(pc.Keys) == 0 {
+				continue // dormant: no keys yet
+			}
 			p = provider.NewAnthropic(pc.Name, pc.BaseURL, pc.Keys, pc.Models)
+		case config.TypeClaudeCode:
+			if oauthStore == nil || !oauthStore.HasConnection(pc.Name) {
+				continue // no connection yet: nothing to serve
+			}
+			store := oauthStore
+			p = provider.NewClaudeCode(pc.Name, pc.BaseURL, func(ctx context.Context) (string, error) {
+				return store.AccessToken(ctx, pc.Name)
+			}, oauthStore.Disabled(pc.Name))
 		default:
 			return nil, fmt.Errorf("provider %q: unknown type %q", pc.Name, pc.Type)
 		}
