@@ -33,6 +33,8 @@ type anthropicProvider struct {
 	// extraHeaders are sent on every request alongside the auth headers
 	// (Claude Code client mimicry; empty for plain API-key mode).
 	extraHeaders map[string]string
+	// disabled is the set of model ids the user turned off.
+	disabled map[string]bool
 	// lastDiscErr is the last model-discovery failure (nil after a
 	// success), so the dashboard can say why this provider has no
 	// models instead of showing an empty list.
@@ -74,11 +76,32 @@ func newAnthropicWithBearer(name, baseURL string, models []string, bearer func(c
 func (p *anthropicProvider) Name() string { return p.name }
 
 // Models lists the model IDs this provider currently serves. The list is
-// replaced whenever discovery runs, so it is read under a lock.
+// replaced whenever discovery runs, so it is read under a lock. Models
+// the user disabled are left out.
 func (p *anthropicProvider) Models() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return append([]string(nil), p.models...)
+	if len(p.disabled) == 0 {
+		return append([]string(nil), p.models...)
+	}
+	out := make([]string, 0, len(p.models))
+	for _, m := range p.models {
+		if !p.disabled[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// SetDisabled records which models the user turned off; Models leaves
+// them out until the list is replaced.
+func (p *anthropicProvider) SetDisabled(models []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disabled = make(map[string]bool, len(models))
+	for _, m := range models {
+		p.disabled[m] = true
+	}
 }
 
 // SetModels replaces the model list, e.g. with freshly discovered models.
@@ -158,6 +181,15 @@ func (p *anthropicProvider) body(req ChatRequest) anthropicRequest {
 		maxTokens = *req.MaxTokens
 	}
 	system, rest := splitSystem(req.Messages)
+	if p.bearer != nil {
+		// OAuth requests are gated to the Claude Code product, which
+		// expects the system prompt to start with its identity line.
+		if system == "" {
+			system = claudeCodeSystemPrefix
+		} else if !strings.HasPrefix(system, claudeCodeSystemPrefix) {
+			system = claudeCodeSystemPrefix + "\n" + system
+		}
+	}
 	return anthropicRequest{
 		Model:       req.Model,
 		MaxTokens:   maxTokens,
