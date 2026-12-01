@@ -80,6 +80,16 @@ type ModelDiscoverer interface {
 	SetModels(models []string)
 }
 
+// DiscoveryReporter is implemented by providers that remember their
+// last discovery failure, so the dashboard can say why a provider has
+// no models (e.g. its key was rejected) instead of showing an empty
+// list. It is optional: the router type-asserts for it.
+type DiscoveryReporter interface {
+	// LastDiscoveryError returns the last model-discovery failure, or
+	// nil when the last fetch succeeded (or none ran yet).
+	LastDiscoveryError() error
+}
+
 // StatusError is an upstream failure that carries an HTTP status code so the
 // router can decide whether another provider is worth trying. A StatusCode
 // of 0 means the request never reached the upstream (network error).

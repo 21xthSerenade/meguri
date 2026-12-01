@@ -16,6 +16,11 @@ const anthropicVersion = "2023-06-01"
 // from Meguri's provider-neutral format. Unlike OpenAI, Groq and Gemini,
 // Anthropic does not offer an OpenAI-compatible endpoint, so this file owns
 // the whole translation.
+//
+// The same struct also serves Claude Code OAuth (see claudecode.go): when
+// bearer is set, requests authenticate with a fresh OAuth access token
+// (Authorization: Bearer) plus the Claude Code client headers instead of
+// an API key (x-api-key).
 type anthropicProvider struct {
 	name    string
 	baseURL string
@@ -23,6 +28,15 @@ type anthropicProvider struct {
 	models  []string
 	keys    keyRing
 	client  *http.Client
+	// bearer, when set, supplies the OAuth access token instead of a key.
+	bearer func(context.Context) (string, error)
+	// extraHeaders are sent on every request alongside the auth headers
+	// (Claude Code client mimicry; empty for plain API-key mode).
+	extraHeaders map[string]string
+	// lastDiscErr is the last model-discovery failure (nil after a
+	// success), so the dashboard can say why this provider has no
+	// models instead of showing an empty list.
+	lastDiscErr error
 }
 
 // NewAnthropic builds the Anthropic provider. An empty baseURL falls back
@@ -37,6 +51,23 @@ func NewAnthropic(name, baseURL string, keys, models []string) *anthropicProvide
 		models:  append([]string(nil), models...),
 		keys:    newKeyRing(keys),
 		client:  DefaultClient(),
+	}
+}
+
+// newAnthropicWithBearer builds an Anthropic-protocol provider that
+// authenticates with a bearer token function instead of API keys, with
+// extra headers on every request. Used by the Claude Code OAuth provider.
+func newAnthropicWithBearer(name, baseURL string, models []string, bearer func(context.Context) (string, error), extraHeaders map[string]string) *anthropicProvider {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = "https://api.anthropic.com"
+	}
+	return &anthropicProvider{
+		name:         name,
+		baseURL:      strings.TrimSuffix(baseURL, "/"),
+		models:       append([]string(nil), models...),
+		client:       DefaultClient(),
+		bearer:       bearer,
+		extraHeaders: extraHeaders,
 	}
 }
 
@@ -60,8 +91,35 @@ func (p *anthropicProvider) SetModels(models []string) {
 // DiscoverModels asks Anthropic for its current model list
 // (GET {baseURL}/v1/models) and returns the chat models it serves. It does
 // not change the provider's list — the caller decides what to do with it.
+// The outcome is remembered for LastDiscoveryError. Bearer-mode providers
+// (Claude Code) have a static model list and never discover.
 func (p *anthropicProvider) DiscoverModels(ctx context.Context) ([]string, error) {
-	return fetchModelList(ctx, p.client, p.baseURL+"/v1/models", p.headers(p.keys.next()))
+	if p.bearer != nil {
+		return nil, fmt.Errorf("provider %s: model list is static, discovery is not supported", p.name)
+	}
+	headers, err := p.authHeaders(ctx)
+	if err != nil {
+		p.setDiscoveryError(err)
+		return nil, err
+	}
+	models, err := fetchModelList(ctx, p.client, p.baseURL+"/v1/models", headers)
+	p.setDiscoveryError(err)
+	return models, err
+}
+
+// setDiscoveryError remembers the last discovery outcome.
+func (p *anthropicProvider) setDiscoveryError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastDiscErr = err
+}
+
+// LastDiscoveryError returns the last model-discovery failure, or nil
+// when the last fetch succeeded (or none ran yet).
+func (p *anthropicProvider) LastDiscoveryError() error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.lastDiscErr
 }
 
 // anthropicMessage is one turn in Anthropic's wire format.
@@ -117,6 +175,27 @@ func (p *anthropicProvider) headers(key string) map[string]string {
 	}
 }
 
+// authHeaders builds the auth headers for one request: an API key in
+// round-robin order, or a fresh bearer token plus the extra headers in
+// bearer mode.
+func (p *anthropicProvider) authHeaders(ctx context.Context) (map[string]string, error) {
+	if p.bearer != nil {
+		token, err := p.bearer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		h := map[string]string{
+			"Authorization":     "Bearer " + token,
+			"anthropic-version": anthropicVersion,
+		}
+		for k, v := range p.extraHeaders {
+			h[k] = v
+		}
+		return h, nil
+	}
+	return p.headers(p.keys.next()), nil
+}
+
 // anthropicResponse is the wire format of a non-streaming message.
 type anthropicResponse struct {
 	Model   string `json:"model"`
@@ -134,7 +213,11 @@ type anthropicResponse struct {
 func (p *anthropicProvider) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	body := p.body(req)
 	body.Stream = false
-	resp, err := postJSON(ctx, p.client, p.baseURL+"/v1/messages", p.headers(p.keys.next()), body)
+	headers, err := p.authHeaders(ctx)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/v1/messages", headers, body)
 	if err != nil {
 		return ChatResponse{}, err
 	}
@@ -178,7 +261,11 @@ type anthropicStreamEvent struct {
 func (p *anthropicProvider) ChatStream(ctx context.Context, req ChatRequest, fn func(StreamChunk) error) error {
 	body := p.body(req)
 	body.Stream = true
-	resp, err := postJSON(ctx, p.client, p.baseURL+"/v1/messages", p.headers(p.keys.next()), body)
+	headers, err := p.authHeaders(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/v1/messages", headers, body)
 	if err != nil {
 		return err
 	}

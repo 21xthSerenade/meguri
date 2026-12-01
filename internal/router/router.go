@@ -129,6 +129,21 @@ func (r *Router) resolve(model string) ([]target, error) {
 	return out, nil
 }
 
+// DiscoveryErrors returns the last discovery failure per provider, for
+// providers that remember one. A provider with no failure (or none that
+// reports) is absent from the map.
+func (r *Router) DiscoveryErrors() map[string]error {
+	out := make(map[string]error)
+	for name, p := range r.providers {
+		if rep, ok := p.(provider.DiscoveryReporter); ok {
+			if err := rep.LastDiscoveryError(); err != nil {
+				out[name] = err
+			}
+		}
+	}
+	return out
+}
+
 func (r *Router) lookup(names []string) []provider.Provider {
 	var out []provider.Provider
 	for _, name := range names {

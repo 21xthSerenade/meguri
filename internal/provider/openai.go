@@ -20,6 +20,14 @@ type openAICompatible struct {
 	models  []string
 	keys    keyRing
 	client  *http.Client
+	// keyFn, when set, supplies the credential instead of the key ring
+	// (used by OAuth providers, whose token refreshes). It may return an
+	// error when no usable credential exists.
+	keyFn func(context.Context) (string, error)
+	// lastDiscErr is the last model-discovery failure (nil after a
+	// success), so the dashboard can say why this provider has no
+	// models instead of showing an empty list.
+	lastDiscErr error
 }
 
 // NewOpenAICompatible builds a provider for an OpenAI-compatible upstream.
@@ -63,13 +71,40 @@ func (p *openAICompatible) SetModels(models []string) {
 // DiscoverModels asks the upstream for its current model list
 // (GET {baseURL}/models) and returns the chat models it serves. It does
 // not change the provider's list — the caller decides what to do with it.
+// The outcome is remembered for LastDiscoveryError.
 func (p *openAICompatible) DiscoverModels(ctx context.Context) ([]string, error) {
-	return fetchModelList(ctx, p.client, p.baseURL+"/models", p.headers(p.nextKey()))
+	key, err := p.nextKey(ctx)
+	if err != nil {
+		p.setDiscoveryError(err)
+		return nil, err
+	}
+	models, err := fetchModelList(ctx, p.client, p.baseURL+"/models", p.headers(key))
+	p.setDiscoveryError(err)
+	return models, err
 }
 
-// nextKey returns the next API key in round-robin order.
-func (p *openAICompatible) nextKey() string {
-	return p.keys.next()
+// setDiscoveryError remembers the last discovery outcome.
+func (p *openAICompatible) setDiscoveryError(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastDiscErr = err
+}
+
+// LastDiscoveryError returns the last model-discovery failure, or nil
+// when the last fetch succeeded (or none ran yet).
+func (p *openAICompatible) LastDiscoveryError() error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.lastDiscErr
+}
+
+// nextKey returns the next API key in round-robin order, or the OAuth
+// credential when keyFn is set.
+func (p *openAICompatible) nextKey(ctx context.Context) (string, error) {
+	if p.keyFn != nil {
+		return p.keyFn(ctx)
+	}
+	return p.keys.next(), nil
 }
 
 // openAIChatBody is the wire format for POST /chat/completions.
@@ -130,7 +165,11 @@ func (p *openAICompatible) headers(key string) map[string]string {
 func (p *openAICompatible) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	body := p.body(req)
 	body.Stream = false
-	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(p.nextKey()), body)
+	key, err := p.nextKey(ctx)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(key), body)
 	if err != nil {
 		return ChatResponse{}, err
 	}
@@ -159,7 +198,11 @@ func (p *openAICompatible) Chat(ctx context.Context, req ChatRequest) (ChatRespo
 func (p *openAICompatible) ChatStream(ctx context.Context, req ChatRequest, fn func(StreamChunk) error) error {
 	body := p.body(req)
 	body.Stream = true
-	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(p.nextKey()), body)
+	key, err := p.nextKey(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := postJSON(ctx, p.client, p.baseURL+"/chat/completions", p.headers(key), body)
 	if err != nil {
 		return err
 	}

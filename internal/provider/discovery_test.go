@@ -133,3 +133,37 @@ func TestDiscoverModelsAnthropic(t *testing.T) {
 		t.Fatalf("Models after SetModels = %v", ms)
 	}
 }
+
+// TestLastDiscoveryError covers v0.2.1: a failed discovery (e.g. a
+// rejected key, 401) is remembered so the dashboard can say so, and a
+// later success clears it.
+func TestLastDiscoveryError(t *testing.T) {
+	fail := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"bad key"}`))
+			return
+		}
+		_, _ = w.Write([]byte(listModelsJSON))
+	}))
+	defer srv.Close()
+
+	p := NewOpenAI("mock", srv.URL, []string{"sk-bad"}, nil)
+	if err := p.LastDiscoveryError(); err != nil {
+		t.Fatalf("before any fetch: err = %v", err)
+	}
+	if _, err := p.DiscoverModels(context.Background()); StatusCodeOf(err) != 401 {
+		t.Fatalf("discovery failure: err = %v", err)
+	}
+	if err := p.LastDiscoveryError(); err == nil || StatusCodeOf(err) != 401 {
+		t.Fatalf("LastDiscoveryError = %v, want a 401", err)
+	}
+	fail = false
+	if _, err := p.DiscoverModels(context.Background()); err != nil {
+		t.Fatalf("discovery success: %v", err)
+	}
+	if err := p.LastDiscoveryError(); err != nil {
+		t.Fatalf("after success: err = %v, want nil", err)
+	}
+}
