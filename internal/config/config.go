@@ -201,8 +201,11 @@ func (c *Config) Validate() error {
 		}
 		// OAuth providers supply their own model list (Claude Code's
 		// static cc/ list, Gemini's discovery), so they need neither
-		// static models nor discover: true.
-		if len(p.Models) == 0 && !p.Discover && c.Providers[i].Kind != KindOAuth {
+		// static models nor discover: true. A keyless provider needs
+		// neither either: it is dormant until a key is added, so
+		// there is nothing to serve yet. Only a provider WITH keys
+		// must say which models it serves.
+		if len(p.Models) == 0 && !p.Discover && c.Providers[i].Kind != KindOAuth && len(p.Keys) > 0 {
 			return fmt.Errorf("providers[%d] (%s): at least one model is required (or set discover: true)", i, p.Name)
 		}
 		if _, err := p.RefreshInterval(); err != nil {

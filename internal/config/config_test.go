@@ -121,6 +121,18 @@ func TestLoadKeylessProvider(t *testing.T) {
 	if _, err := Load(writeTemp(t, keyless)); err != nil {
 		t.Fatalf("Load keyless provider: %v", err)
 	}
+	// A keyless provider needs no models and no discover either: it is
+	// dormant, so there is nothing to serve yet.
+	keylessBare := "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: []\nrouter:\n  order: [a]\n"
+	if _, err := Load(writeTemp(t, keylessBare)); err != nil {
+		t.Fatalf("Load keyless provider with no models: %v", err)
+	}
+	// But a provider WITH keys and no models (and no discover) is still
+	// a config mistake.
+	keyedNoModels := "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [gsk-x]\nrouter:\n  order: [a]\n"
+	if _, err := Load(writeTemp(t, keyedNoModels)); err == nil {
+		t.Fatal("expected Load to fail on a keyed provider with no models")
+	}
 	blank := "version: 1\nproviders:\n  - name: a\n    type: groq\n    keys: [\"  \"]\n    models: [m]\nrouter:\n  order: [a]\n"
 	if _, err := Load(writeTemp(t, blank)); err == nil {
 		t.Fatal("expected Load to fail on a blank key")
