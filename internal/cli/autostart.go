@@ -79,6 +79,7 @@ func ensureServer(ctx context.Context, selfExe, configPath, baseURL string, time
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
+	detachProcess(cmd) // survive the terminal/menu that started it
 	if err := cmd.Start(); err != nil {
 		return false, nil, fmt.Errorf("cannot start server: %w", err)
 	}
