@@ -4,7 +4,10 @@
 //
 // Usage:
 //
-//	meguri -config meguri.yaml
+//	meguri                       chooser menu (Web UI / Terminal Chat / …)
+//	meguri serve                 run the server (default config meguri.yaml)
+//	meguri chat                  terminal chat (interactive)
+//	meguri chat -m auto "hi"     one-shot: one prompt, one answer
 //
 // Then point any OpenAI-compatible client at http://localhost:8080/v1 and
 // open http://localhost:8080/ for the dashboard.
@@ -22,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/21xthSerenade/meguri/internal/cli"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/provider"
 	"github.com/21xthSerenade/meguri/internal/router"
@@ -31,28 +35,103 @@ import (
 )
 
 // version is the Meguri release this binary belongs to.
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
-	configPath := flag.String("config", "meguri.yaml", "path to the YAML config file")
-	listen := flag.String("listen", "", "listen address, overrides the config file")
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
+	log.SetFlags(0)
+	selfExe, err := os.Executable()
+	if err != nil {
+		selfExe = os.Args[0]
+	}
+	ctx := context.Background()
+	args := os.Args[1:]
 
-	if *showVersion {
+	// No arguments: the chooser menu.
+	if len(args) == 0 {
+		os.Exit(cli.RunMenuLoop(ctx, "meguri.yaml", "", version, selfExe))
+	}
+
+	switch args[0] {
+	case "serve":
+		fs := flag.NewFlagSet("serve", flag.ExitOnError)
+		configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")
+		listen := fs.String("listen", "", "listen address, overrides the config file")
+		showVersion := fs.Bool("version", false, "print the version and exit")
+		_ = fs.Parse(args[1:])
+		if *showVersion {
+			fmt.Printf("meguri %s\n", version)
+			os.Exit(0)
+		}
+		runServe(*configPath, *listen)
+	case "chat":
+		fs := flag.NewFlagSet("chat", flag.ExitOnError)
+		configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")
+		listen := fs.String("listen", "", "listen address, overrides the config file")
+		model := fs.String("m", "", "model or alias (default auto)")
+		showVersion := fs.Bool("version", false, "print the version and exit")
+		_ = fs.Parse(args[1:])
+		if *showVersion {
+			fmt.Printf("meguri %s\n", version)
+			os.Exit(0)
+		}
+		rest := fs.Args()
+		os.Exit(cli.RunChat(ctx, cli.Options{
+			ConfigPath: *configPath,
+			Listen:     *listen,
+			Model:      *model,
+			OneShot:    strings.Join(rest, " "),
+			OneShotSet: len(rest) > 0,
+			Version:    version,
+			SelfExe:    selfExe,
+		}))
+	case "-version", "--version":
 		fmt.Printf("meguri %s\n", version)
 		os.Exit(0)
+	case "-h", "--help", "-help", "help":
+		printUsage()
+		os.Exit(0)
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			// Legacy: `meguri -config …` still starts the server.
+			fs := flag.NewFlagSet("meguri", flag.ExitOnError)
+			configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")
+			listen := fs.String("listen", "", "listen address, overrides the config file")
+			showVersion := fs.Bool("version", false, "print the version and exit")
+			_ = fs.Parse(args)
+			if *showVersion {
+				fmt.Printf("meguri %s\n", version)
+				os.Exit(0)
+			}
+			runServe(*configPath, *listen)
+		}
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
+		printUsage()
+		os.Exit(2)
 	}
+}
 
-	log.SetFlags(0)
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `Usage: meguri [serve|chat] [flags]
+
+  meguri                     chooser menu (Web UI / Terminal Chat / …)
+  meguri serve               run the server (default config meguri.yaml)
+  meguri chat                terminal chat (interactive)
+  meguri chat -m auto "hi"   one-shot: one prompt, one answer
+  meguri -version            print the version and exit
+`)
+}
+
+// runServe starts the router server. (Unchanged from 0.1.0: the server
+// logic moved here verbatim when main became a dispatcher.)
+func runServe(configPath, listen string) {
 	log.Printf("meguri %s — lightweight, self-hosted AI router", version)
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
-		log.Fatalf("config: %v\n  copy configs/meguri.example.yaml to %s and fill in your keys", err, *configPath)
+		log.Fatalf("config: %v\n  copy configs/meguri.example.yaml to %s and fill in your keys", err, configPath)
 	}
-	if strings.TrimSpace(*listen) != "" {
-		cfg.Listen = *listen
+	if strings.TrimSpace(listen) != "" {
+		cfg.Listen = listen
 	}
 
 	st, err := store.New("data/meguri-state.json")
@@ -74,7 +153,7 @@ func main() {
 
 	// srv is declared first so the reload closure can refer to it.
 	var srv *server.Server
-	srv = server.New(rt, st, cfg, *configPath, func(newCfg *config.Config) error {
+	srv = server.New(rt, st, cfg, configPath, func(newCfg *config.Config) error {
 		newRT, newProviders, err := buildRouter(newCfg)
 		if err != nil {
 			return err
