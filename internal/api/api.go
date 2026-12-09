@@ -342,6 +342,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
 	}
+	// Front-AI auto-write: candidate facts from the user's message
+	// become unreviewed proposals (never applied silently).
+	s.extractMemoryProposals(ctx, userContent)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newRequestID(),
 		"object":  "chat.completion",
@@ -432,6 +435,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 	} else {
 		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, "", res.Response.Model)
 	}
+	// Front-AI auto-write (same as the non-stream path).
+	s.extractMemoryProposals(r.Context(), lastUserContent(chatReq.Messages))
 	// The UI slice needs the same serving-account metadata on streams
 	// as on plain completions (which account/model answered, quota
 	// percent for the 80-90% warning label). It is sent as one final

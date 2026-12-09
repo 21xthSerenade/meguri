@@ -72,6 +72,9 @@ func main() {
 			os.Exit(0)
 		}
 		runServe3(configPath, listen, dataDir, allowLAN)
+	case "mcp":
+		dataDir, allowWrite := mcpFlags(args[1:])
+		runMCP(dataDir, allowWrite)
 	case "chat":
 		fs := flag.NewFlagSet("chat", flag.ExitOnError)
 		configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")
@@ -125,6 +128,7 @@ func printUsage() {
   meguri                     chooser menu (Web UI / Terminal Chat / …)
   meguri serve               run the server (default config meguri.yaml)
   meguri serve3              run the v0.3.0 server (SQLite accounts, router, /v1)
+  meguri mcp                 run the MCP server on stdio (agent tools; --allow-write enables writes/commands)
   meguri chat                terminal chat (interactive)
   meguri chat -m auto "hi"   one-shot: one prompt, one answer
   meguri -version            print the version and exit

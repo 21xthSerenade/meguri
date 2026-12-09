@@ -204,35 +204,51 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	return s.db.DeleteAuthSession(ctx, sess.ID)
 }
 
+// PasswordChangeResult is what a password change returns besides an
+// error: a warning the UI must show. Backup files are encrypted
+// with a password-derived key and the server stores no backup key
+// material at all (by design — the password is the only thing that
+// opens a backup file), so there is nothing to re-encrypt when the
+// login password changes: old backups keep needing the old
+// password, always. The warning is returned, never silently
+// dropped, so an old backup is never orphaned without the user
+// knowing.
+type PasswordChangeResult struct {
+	Warning string `json:"warning,omitempty"`
+}
+
+// OldBackupsWarning is the warning every password change carries.
+const OldBackupsWarning = "Old backups are still encrypted with the old password — keep the old password somewhere safe, or export a new backup with the new password."
+
 // ChangePassword verifies the current password, sets a new one, and
 // signs out every other session. Backups exported with the old
 // password cannot be opened with the new one (the backup key is
 // derived from the password); the seed phrase is unaffected, it is
 // encrypted with the device key, not the password.
-func (s *Service) ChangePassword(ctx context.Context, token, currentPassword, newPassword string) error {
+func (s *Service) ChangePassword(ctx context.Context, token, currentPassword, newPassword string) (PasswordChangeResult, error) {
 	user, err := s.userForSession(ctx, token)
 	if err != nil {
-		return err
+		return PasswordChangeResult{}, err
 	}
 	if !VerifyPassword(currentPassword, user.PasswordHash) {
-		return ErrInvalidCredentials
+		return PasswordChangeResult{}, ErrInvalidCredentials
 	}
 	if err := validPassword(newPassword); err != nil {
-		return err
+		return PasswordChangeResult{}, err
 	}
 	hash, err := HashPassword(newPassword)
 	if err != nil {
-		return err
+		return PasswordChangeResult{}, err
 	}
 	if err := s.db.UpdateLocalUserPassword(ctx, user.ID, hash, user.SeedPhraseEncrypted); err != nil {
-		return fmt.Errorf("auth: change password: %w", err)
+		return PasswordChangeResult{}, fmt.Errorf("auth: change password: %w", err)
 	}
 	sum := sha256.Sum256([]byte(token))
 	if sess, err := s.db.GetAuthSessionByTokenHash(ctx, hex.EncodeToString(sum[:])); err == nil {
 		// Keep this session, drop the rest.
 		_ = s.db.DeleteAuthSessionsExcept(ctx, user.ID, sess.ID)
 	}
-	return nil
+	return PasswordChangeResult{Warning: OldBackupsWarning}, nil
 }
 
 // SeedPhrase returns the stored 12-word phrase after re-authenticating
@@ -275,35 +291,36 @@ func (s *Service) RegenerateSeed(ctx context.Context, token, password string) (s
 // RecoverWithSeed resets the password using the 12-word phrase, for
 // the "forgot password" flow. The old password is not needed; all
 // sessions are deleted so every device signs in again with the new
-// password.
-func (s *Service) RecoverWithSeed(ctx context.Context, email, seed, newPassword string) error {
+// password. Like ChangePassword it carries the old-backups warning:
+// backups exported under the old password still need it.
+func (s *Service) RecoverWithSeed(ctx context.Context, email, seed, newPassword string) (PasswordChangeResult, error) {
 	email = normalizeEmail(email)
 	user, err := s.db.GetLocalUserByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrSeedMismatch
+			return PasswordChangeResult{}, ErrSeedMismatch
 		}
-		return err
+		return PasswordChangeResult{}, err
 	}
 	stored, err := s.decryptSeed(user)
 	if err != nil {
-		return ErrSeedMismatch
+		return PasswordChangeResult{}, ErrSeedMismatch
 	}
 	if !seedMatches(seed, stored) {
-		return ErrSeedMismatch
+		return PasswordChangeResult{}, ErrSeedMismatch
 	}
 	if err := validPassword(newPassword); err != nil {
-		return err
+		return PasswordChangeResult{}, err
 	}
 	hash, err := HashPassword(newPassword)
 	if err != nil {
-		return err
+		return PasswordChangeResult{}, err
 	}
 	if err := s.db.UpdateLocalUserPassword(ctx, user.ID, hash, user.SeedPhraseEncrypted); err != nil {
-		return fmt.Errorf("auth: recover password: %w", err)
+		return PasswordChangeResult{}, fmt.Errorf("auth: recover password: %w", err)
 	}
 	_ = s.db.DeleteAuthSessionsForUser(ctx, user.ID)
-	return nil
+	return PasswordChangeResult{Warning: OldBackupsWarning}, nil
 }
 
 func (s *Service) decryptSeed(user db.LocalUser) (string, error) {

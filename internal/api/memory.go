@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/21xthSerenade/meguri/internal/memory"
+	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
 )
 
@@ -62,7 +63,7 @@ func keeperRunToJSON(run memory.KeeperRun) map[string]any {
 	return map[string]any{
 		"id": run.ID, "mode": run.Mode, "model": run.Model, "status": run.Status,
 		"merged": run.Merged, "superseded": run.Superseded, "proposals": run.Proposals,
-		"archived": run.Archived, "error": run.Error,
+		"archived": run.Archived, "attempts": run.Attempts, "error": run.Error,
 		"started_at":  run.StartedAt.Format("2006-01-02T15:04:05Z"),
 		"finished_at": run.FinishedAt.Format("2006-01-02T15:04:05Z"),
 	}
@@ -485,6 +486,19 @@ func (s *Server) handleMemorySettingsPost(w http.ResponseWriter, r *http.Request
 		"enabled": st.Enabled, "context_budget_tokens": st.ContextBudgetTokens,
 		"keeper_llm_enabled": st.KeeperLLMEnabled, "keeper_model": st.KeeperModel,
 	})
+}
+
+// extractMemoryProposals runs the front-AI auto-write extractor
+// over the user's message after a chat response. Best-effort and
+// never fails the chat: proposals are unreviewed by design, and a
+// failure here only means nothing was proposed this turn.
+func (s *Server) extractMemoryProposals(ctx context.Context, userContent string) {
+	if s.Memory == nil || strings.TrimSpace(userContent) == "" {
+		return
+	}
+	if _, err := s.Memory.ExtractProposals(ctx, userContent); err != nil && s.Logger != nil {
+		s.Logger.Warn("memory auto-write failed", observability.F("err", err))
+	}
 }
 
 // memoryContextFor augments chat messages with retrieved shared

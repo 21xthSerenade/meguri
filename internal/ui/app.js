@@ -996,8 +996,15 @@
       return '<div class="msg msg-ai"><div class="agent-card"><div class="agent-head">Agent Mode</div><p class="agent-done-txt">' + esc(t("agentRunning")) + "</p></div></div>";
     }
     var intro = run.auto_activated ? t("agentAutoOn") : t("agentManualOn");
+    // Plan/step titles come from the server in Indonesian with a
+    // title_key into the i18n dictionary: render the translated
+    // title when the key exists, fall back to the stored title for
+    // old runs. {host} interpolates the Git host's display name.
+    var hostNames = { github: "GitHub", gitlab: "GitLab", bitbucket: "Bitbucket", gitea: "Gitea", codeberg: "Codeberg" };
+    var hostName = hostNames[run.git_host] || run.git_host || "Git";
+    var planTitle = (run.plan && run.plan.title_key) ? t(run.plan.title_key, { host: hostName }) : run.title;
     var html = '<div class="msg msg-ai"><div class="msg-text">' + esc(intro) + "</div>";
-    html += '<div class="agent-card"><div class="agent-head">Agent Mode · ' + esc(run.title) +
+    html += '<div class="agent-card"><div class="agent-head">Agent Mode · ' + esc(planTitle) +
       '<span class="pill ' + (run.auto_activated ? "sub" : "ok") + '">' + esc(run.auto_activated ? t("agentModeAuto") : t("agentModeOn")) + "</span></div>";
     if (run.suspicious) {
       html += '<p class="notice" style="margin-top:10px">⚠ ' + esc(t("agentSuspicious")) + "</p>";
@@ -1005,7 +1012,8 @@
     html += '<ol class="agent-steps">' + run.steps.map(function (st) {
       var cls = st.status === "done" ? "done" : st.status === "running" ? "running" : (st.status === "failed" || st.status === "blocked") ? "failed" : st.status === "skipped" ? "skipped" : "pending";
       var mark = st.status === "done" ? "✓" : st.status === "failed" ? "✕" : "";
-      return '<li class="' + cls + '"><span class="st-ic">' + esc(mark) + '</span><span class="st-txt"><b>' + esc(st.title) + "</b><span>" + esc(st.detail || st.note || "") + "</span></span></li>";
+      var stTitle = st.title_key ? t(st.title_key, { host: hostName }) : st.title;
+      return '<li class="' + cls + '"><span class="st-ic">' + esc(mark) + '</span><span class="st-txt"><b>' + esc(stTitle) + "</b><span>" + esc(st.detail || st.note || "") + "</span></span></li>";
     }).join("") + "</ol>";
     if (run.status === "awaiting_permission") {
       html += '<div class="agent-perm"><b>' + esc(t("agentPermTitle")) + "</b><p>" +
@@ -1014,7 +1022,6 @@
         '<button type="button" class="btn small" data-agent-perm="deny" data-agent-scope="execute" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentDeny")) + "</button></div></div>";
     }
     if (run.status === "awaiting_push") {
-      var hostName = run.git_host || "Git";
       html += '<div class="agent-perm"><b>' + esc(t("agentPushTitle", { h: hostName })) + "</b><p>" + esc(t("agentPushText")) + "</p>" +
         '<div class="agent-perm-btns"><button type="button" class="btn primary small" data-agent-perm="allow" data-agent-scope="push" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentAllowPush")) + '</button>' +
         '<button type="button" class="btn small" data-agent-perm="deny" data-agent-scope="push" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentDenyPush")) + "</button></div></div>";
@@ -1276,8 +1283,8 @@
         setGateMsg(t("loading"));
         apiPost("/api/v3/auth/recover", {
           email: $("gEmail").value.trim(), seed_phrase: $("gSeed").value, new_password: pass
-        }).then(function () {
-          setGateMsg(t("authResetDone"), "ok");
+        }).then(function (r) {
+          setGateMsg(t("authResetDone") + ((r && r.warning) ? " " + t("accountPwOldBackup") : ""), "ok");
           setTimeout(function () { S.gateView = "login"; renderAuthGate(); }, 1600);
         }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
       });
@@ -2864,8 +2871,11 @@
       var m = $("accPwMsg");
       if (!nw || nw.length < 8) { m.textContent = t("authPasswordMin"); return; }
       m.textContent = t("loading");
-      apiPost("/api/v3/auth/password", { current_password: cur, new_password: nw }).then(function () {
-        m.textContent = t("accountPwChanged");
+      apiPost("/api/v3/auth/password", { current_password: cur, new_password: nw }).then(function (r) {
+        // The API warns that old backups still need the old password
+        // (there is no stored backup key to re-encrypt): show it
+        // next to the success message, never silently.
+        m.textContent = t("accountPwChanged") + ((r && r.warning) ? " " + t("accountPwOldBackup") : "");
         $("accCurPw").value = ""; $("accNewPw").value = "";
       }).catch(function (e) { m.textContent = gateErr(e); });
     });

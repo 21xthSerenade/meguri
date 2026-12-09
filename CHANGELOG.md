@@ -181,12 +181,16 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   format `meguri-backup-v1`): encrypted backup file (password
   derived key, `meguri-backup-file-v1`) and pair snapshot (key
   `SHA256("meguri-pair-v1:"+code)`) cover providers, provider
-  accounts, OAuth tokens, settings, budgets, memories and quota
-  snapshots; chats travel only with file backups (they live in
-  browser localStorage). Import on a fresh device creates the
-  account and a session; on an existing device it needs a session
-  and the same account id. Last backup/restore times are stored in
-  settings.
+  accounts, OAuth tokens, settings, budgets, memories, quota
+  snapshots, `usage_events` (last 90 days) and chats + messages
+  (per-chat 1 MB size guard: an over-guard chat is skipped and
+  listed in `skipped_chats`, never fails the backup). Pair
+  snapshots carry chats too, so chats move between devices with
+  pairing, not only with file backups. Attachment files themselves
+  never travel in a snapshot, only the rows. Import on a fresh
+  device creates the account and a session; on an existing device
+  it needs a session and the same account id. Last backup/restore
+  times are stored in settings.
 - OAuth auto-refresh (`internal/accounts/`, `internal/oauth/`):
   expired tokens refresh automatically where the provider supports
   it (claude-code and gemini wired in `serve3`; rotated refresh
@@ -208,13 +212,16 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   implemented and testable on one device (two browsers) and via
   curl. The OAuth login flow (start/callback/device) is wired since
   Gap 2 (see the OAuth login flows slice above); only auto-refresh
-  of already-connected accounts was in before that. Chats do not
-  move in a pair snapshot, only in file backups. A backup password
-  is separate from the login password, and changing the login
-  password does not re-encrypt old backups (old-password backups
-  can no longer be opened). The `usage_events` history is not
-  backed up. After a server restart the displayed pairing code is
-  forgotten and the status auto-regenerates a fresh token.
+  of already-connected accounts was in before that. Changing the
+  login password cannot re-encrypt old backups (no backup key
+  material is stored server-side — the password is the only thing
+  that opens a backup file), so the password-change and
+  seed-recovery responses carry an explicit warning that old
+  backups still need the old password, shown in the UI too. The
+  pairing code survives a server restart inside its 5-minute
+  window now: an encrypted copy lives in the settings table and
+  PairStatus reloads it, keeping the same code + countdown
+  (expiry/single-use/wrong-code-burns unchanged).
 
 ### Added (Agent Mode slice, v0.3.0-dev)
 
@@ -235,18 +242,25 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   preview of written files (traversal-blocked), and Git
   integrations for GitHub/GitLab/Bitbucket/Gitea/Codeberg (token
   encrypted with the device key, never returned; repo creation via
-  API for GitHub/GitLab only, clone/commit/push via git CLI with a
-  temporary 0600 credential file for push).
+  API for all five hosts: Bitbucket `POST /2.0/repositories/
+  {workspace}`, Gitea/Codeberg `POST /api/v1/user/repos`),
+  clone/commit/push via git CLI with a temporary 0600 credential
+  file for push. A prompt that links a web page gets a `fetch_page`
+  step first (HTTP GET, text extraction, 1 MB cap, private IPs
+  blocked); the fetched text feeds the write step as model context.
+  `meguri mcp` serves a minimal stdio JSON-RPC MCP server exposing
+  `tools/list` + `tools/call` for read_file, write_file,
+  run_command and fetch_page behind the same permission gate
+  (writes/commands need `--allow-write`).
 - Dashboard UI: Agent toggle in the composer + banner when Agent
   Mode is active in the chat, plan card with step states,
   permission boxes, result + preview link, and a real Settings >
-  Integrasi page (connect/test/disconnect per host). All new
-  strings in EN/ID/JA.
-- Honest gaps in this slice: repo creation via API is not
-  implemented for Bitbucket/Gitea/Codeberg (create the repo in the
-  browser, then ask Agent Mode to clone it); Agent Mode has no
-  browser tool (it cannot open a browser) and no MCP server; the
-  plan titles are stored in Indonesian like the mockup.
+  Integrasi page (connect/test/disconnect per host). Plan and step
+  titles go through the i18n dictionary (EN/ID/JA) via `title_key`,
+  with the stored Indonesian title as fallback. All new strings in
+  EN/ID/JA.
+- Honest gaps in this slice: Agent Mode has no real browser (it
+  cannot open a browser window); fetch_page only GETs public pages.
 
 ### Added (Memory slice, v0.3.0-dev)
 
@@ -268,12 +282,22 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   importance/newer, loser superseded, every action logged with
   reviewed=1) and archives stale low-importance memories (older than
   90 days, importance < 0.3, not accessed recently). LLM mode makes
-  exactly one call per run over at most 20 active memories and stores
+  one call per run over at most 20 active memories and stores
   JSON proposals only (`propose_merge`/`propose_correct`,
   reviewed=0, never applied); without a connected account/model it
   fails honestly with "llm keeper needs a connected account/model".
   Keeper LLM is wired in `serve3` only when `memory.keeper_llm_enabled`
-  is set, and it runs async/periodic, never per message.
+  is set, and it runs async/periodic, never per message. On a
+  quota/auth/rate-limit failure the run rotates to the next model
+  (explicit Candidates list, else the router aliases auto/fast/
+  smart), max 3 attempts; `keeper_runs` records which model served
+  the run and how many attempts it took (migration `0009`, schema
+  version 9). The front AI also auto-writes memories from chat:
+  a rules-based extractor runs after a chat response (only when
+  memory is enabled) and stores explicit "remember this" /
+  preference / name / home / work statements as `propose_create`
+  proposals (reviewed=0, approved in Settings > Memori through the
+  same review flow); nothing is ever applied silently.
 - Dashboard API (`/api/v3/memory/*`): list/search, create (201),
   patch (logs before/after), soft-delete, export JSON/Markdown,
   events list, event review (approve applies a pending LLM proposal,

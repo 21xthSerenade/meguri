@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
 )
 
@@ -91,8 +94,10 @@ func (s *Service) newPairToken(ctx context.Context, userID string) (PairTokenInf
 	}
 	// Remember the plaintext code in memory only, so PairStatus can
 	// keep showing it until it expires or is used. The DB holds the
-	// hash alone.
+	// hash alone. An encrypted copy also goes to the settings table
+	// so a restart inside the 5-minute window keeps the same code.
 	pairCodes.set(id, code)
+	s.storePairCode(ctx, id, code, expires)
 	return PairTokenInfo{
 		Active:    true,
 		Code:      code,
@@ -106,6 +111,14 @@ func (s *Service) newPairToken(ctx context.Context, userID string) (PairTokenInf
 // automatically, so the Settings page never shows a dead code: after
 // 5 minutes the code changes by itself. A token is never generated
 // just because the page was opened — only an expired one is replaced.
+//
+// Restart: the code survives a server restart inside its 5-minute
+// window. The plaintext code is kept in memory for display, and a
+// device-key-encrypted copy lives in the settings table (see
+// storePairCode); after a restart PairStatus reloads it from there,
+// so the user keeps seeing the same code + countdown. Only when
+// neither memory nor the stored copy knows the code (corrupt or
+// missing setting) is a fresh one generated.
 func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, error) {
 	user, err := s.userForSession(ctx, token)
 	if err != nil {
@@ -117,6 +130,7 @@ func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, 
 		return PairTokenInfo{}, err
 	}
 	if len(active) == 0 {
+		_ = s.clearPairCode(ctx)
 		return PairTokenInfo{Active: false}, nil
 	}
 	// The code itself is not stored, only its hash — but the UI needs
@@ -127,8 +141,16 @@ func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, 
 	// code from the database alone.
 	code := s.pairCodeFor(active[0].ID)
 	if code == "" {
-		// Unknown to this process (restart, or created before it):
-		// burn it and generate a fresh one the user can actually see.
+		// Unknown to this process: reload the encrypted copy from
+		// the settings table (restart inside the 5-minute window).
+		if stored, ok := s.loadPairCode(ctx, active[0].ID); ok {
+			pairCodes.set(active[0].ID, stored)
+			code = stored
+		}
+	}
+	if code == "" {
+		// No copy anywhere (corrupt or missing setting): burn it
+		// and generate a fresh one the user can actually see.
 		info, err := s.newPairToken(ctx, user.ID)
 		if err != nil {
 			return PairTokenInfo{}, err
@@ -142,6 +164,85 @@ func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, 
 		ExpiresAt: active[0].ExpiresAt,
 		ExpiresIn: int(time.Until(active[0].ExpiresAt).Seconds()),
 	}, nil
+}
+
+// pairCodeSetting is the settings key holding the active pairing
+// code, encrypted with the device key. One active token max, so one
+// key is enough; it is cleared when the token is spent or expires.
+// The value is JSON: {"id": token id, "code": base64(device-key
+// encrypted 6-digit code), "expires_at": RFC3339}. The settings
+// table is included in backup snapshots, but the value is encrypted
+// with this device's device key, so another device cannot open it —
+// its PairStatus regenerates instead. The code expires in 5 minutes
+// at most, which bounds the stored copy's life the same way it
+// bounds the token's.
+const pairCodeSetting = "auth:pair_code"
+
+type storedPairCode struct {
+	ID        string `json:"id"`
+	Code      string `json:"code"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// storePairCode saves an encrypted copy of the active code. Best
+// effort: if the write fails, the in-memory copy still serves this
+// process and only a restart loses the code (PairStatus regenerates
+// then, as before).
+func (s *Service) storePairCode(ctx context.Context, tokenID, code string, expires time.Time) {
+	enc, err := crypto.Encrypt(s.deviceKey, []byte(code))
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(storedPairCode{
+		ID:        tokenID,
+		Code:      base64.StdEncoding.EncodeToString(enc),
+		ExpiresAt: expires.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return
+	}
+	_ = s.db.SetSetting(ctx, pairCodeSetting, string(raw))
+}
+
+// loadPairCode returns the stored code for tokenID, or ("", false)
+// when there is no usable stored copy (missing, expired, wrong id,
+// or undecryptable). A bad copy is deleted so it cannot shadow a
+// fresh token.
+func (s *Service) loadPairCode(ctx context.Context, tokenID string) (string, bool) {
+	raw, found, err := s.db.GetSetting(ctx, pairCodeSetting)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return "", false
+	}
+	var stored storedPairCode
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		_ = s.clearPairCode(ctx)
+		return "", false
+	}
+	expires, _ := time.Parse(time.RFC3339, stored.ExpiresAt)
+	if stored.ID != tokenID || !expires.After(time.Now()) {
+		_ = s.clearPairCode(ctx)
+		return "", false
+	}
+	enc, err := base64.StdEncoding.DecodeString(stored.Code)
+	if err != nil {
+		_ = s.clearPairCode(ctx)
+		return "", false
+	}
+	plain, err := crypto.Decrypt(s.deviceKey, enc)
+	if err != nil {
+		_ = s.clearPairCode(ctx)
+		return "", false
+	}
+	if len(plain) != 6 {
+		_ = s.clearPairCode(ctx)
+		return "", false
+	}
+	return string(plain), true
+}
+
+// clearPairCode removes the stored copy (token spent or expired).
+func (s *Service) clearPairCode(ctx context.Context) error {
+	return s.db.DeleteSetting(ctx, pairCodeSetting)
 }
 
 // pairCodes keeps the plaintext of live pairing codes in memory only
@@ -255,6 +356,7 @@ func (s *Service) RedeemPair(ctx context.Context, code, email string) (RedeemRes
 	// Single use: delete the token before building the snapshot, so
 	// even a crash mid-redeem cannot leave a reusable code behind.
 	pairCodes.del(match.ID)
+	_ = s.clearPairCode(ctx)
 	if err := s.db.DeleteAuthPairToken(ctx, match.ID); err != nil {
 		return RedeemResult{}, err
 	}

@@ -24,6 +24,12 @@ const StaleImportanceBelow = 0.3
 // in a single call.
 const MaxLLMBatch = 20
 
+// MaxKeeperAttempts caps one LLM keeper run at 3 model attempts:
+// the requested model, then the next healthy models from the
+// router's rotation (see Candidates). A run that fails on every
+// attempt is recorded as failed with the attempt count.
+const MaxKeeperAttempts = 3
+
 // ChatFunc is the keeper's one LLM call per run: model and a prompt
 // in, the model's raw reply out. It is nil when no account/model is
 // connected, and RunLLM then fails honestly instead of faking a pass.
@@ -39,6 +45,11 @@ type Keeper struct {
 	// ChatFunc, when set, serves LLM mode. Nil means LLM mode is
 	// unavailable.
 	ChatFunc ChatFunc
+	// Candidates, when set, returns the ordered models to try after
+	// the requested one fails (the router's rotation: healthy
+	// accounts/models first). Nil means the router aliases
+	// auto/fast/smart, which resolve through the same rotation.
+	Candidates func(ctx context.Context) ([]string, error)
 }
 
 // NewKeeper builds a Keeper over store.
@@ -164,15 +175,23 @@ type llmProposal struct {
 // only. Every proposal is stored as a memory_events row with
 // reviewed=0 and is NOT applied. Without a ChatFunc it returns the
 // honest error "llm keeper needs a connected account/model".
+//
+// Rotation: when the ChatFunc call fails with a quota/auth/rate-limit
+// or upstream-unavailable error, the run retries with the next model
+// from the rotation (Candidates, or the router aliases auto/fast/
+// smart), up to MaxKeeperAttempts attempts in total. run.Model is
+// the model that actually served the run; run.Attempts counts the
+// tries. A failure that is not retryable (e.g. a bad request) fails
+// the run at once instead of burning attempts on other models.
 func (k *Keeper) RunLLM(ctx context.Context, model string) (KeeperRun, error) {
 	started := time.Now().UTC()
-	run := KeeperRun{ID: newID("kr_"), Mode: "llm", Model: model, Status: "ok", StartedAt: started}
-	if k.ChatFunc == nil {
-		return k.finishRun(ctx, run, errors.New("llm keeper needs a connected account/model"))
-	}
 	if model == "" {
 		model = "auto"
-		run.Model = model
+	}
+	run := KeeperRun{ID: newID("kr_"), Mode: "llm", Model: model, Status: "ok", StartedAt: started}
+	if k.ChatFunc == nil {
+		run.Attempts = 1
+		return k.finishRun(ctx, run, errors.New("llm keeper needs a connected account/model"))
 	}
 	active, err := k.Store.List(ctx, ListFilter{Status: "active", Limit: MaxLLMBatch})
 	if err != nil {
@@ -182,9 +201,22 @@ func (k *Keeper) RunLLM(ctx context.Context, model string) (KeeperRun, error) {
 		return k.finishRun(ctx, run, nil)
 	}
 	prompt := llmKeeperPrompt(active)
-	raw, err := k.ChatFunc(ctx, model, prompt)
-	if err != nil {
-		return k.finishRun(ctx, run, fmt.Errorf("memory: llm keeper chat: %w", err))
+	attemptModels := k.attemptModels(ctx, model)
+	var raw string
+	var lastErr error
+	for i, attempt := range attemptModels {
+		raw, lastErr = k.ChatFunc(ctx, attempt, prompt)
+		run.Attempts = i + 1
+		if lastErr == nil {
+			run.Model = attempt
+			break
+		}
+		if !isRetryableKeeperErr(lastErr) {
+			break
+		}
+	}
+	if lastErr != nil {
+		return k.finishRun(ctx, run, fmt.Errorf("memory: llm keeper chat failed after %d attempt(s): %w", run.Attempts, lastErr))
 	}
 	proposals, err := parseLLMProposals(raw)
 	if err != nil {
@@ -241,6 +273,57 @@ func (k *Keeper) RunLLM(ctx context.Context, model string) (KeeperRun, error) {
 	return k.finishRun(ctx, run, nil)
 }
 
+// attemptModels is the ordered model list one LLM keeper run tries:
+// the requested model first, then the rotation (Candidates, or the
+// router aliases), deduplicated, capped at MaxKeeperAttempts.
+func (k *Keeper) attemptModels(ctx context.Context, model string) []string {
+	out := []string{model}
+	seen := map[string]bool{model: true}
+	var next []string
+	if k.Candidates != nil {
+		if cand, err := k.Candidates(ctx); err == nil {
+			next = cand
+		}
+	} else {
+		next = []string{"auto", "fast", "smart"}
+	}
+	for _, m := range next {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+		if len(out) >= MaxKeeperAttempts {
+			break
+		}
+	}
+	return out
+}
+
+// isRetryableKeeperErr reports whether a keeper chat failure is
+// worth retrying on another model: quota/auth/rate-limit and
+// upstream-unavailable failures. Anything else (bad request, bad
+// prompt, unparseable reply) fails the run at once.
+func isRetryableKeeperErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, sub := range []string{
+		"quota", "rate limit", "rate_limit", "429", "too many requests",
+		"401", "403", "unauthorized", "forbidden", "invalid api key",
+		"authentication", "exhausted", "insufficient", "out of credits",
+		"overloaded", "503", "502", "unavailable", "timeout", "timed out",
+		"no account can serve", "no candidate",
+	} {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // llmKeeperPrompt asks for JSON proposals only, over the batch.
 func llmKeeperPrompt(memories []Memory) string {
 	var b strings.Builder
@@ -288,6 +371,8 @@ func (k *Keeper) ApplyProposal(ctx context.Context, ev MemoryEvent) error {
 		return errors.New("memory: proposal already reviewed")
 	}
 	switch ev.Action {
+	case proposeCreateAction:
+		return k.applyProposeCreate(ctx, ev)
 	case "propose_merge":
 		target, err := k.Store.Get(ctx, ev.MemoryID)
 		if err != nil {
@@ -329,9 +414,13 @@ func (k *Keeper) ApplyProposal(ctx context.Context, ev MemoryEvent) error {
 }
 
 // finishRun stamps the run finished, records it, and returns it with
-// the error (if any) attached as status=failed.
+// the error (if any) attached as status=failed. A run that never set
+// an attempt count (rules mode) counts as one attempt.
 func (k *Keeper) finishRun(ctx context.Context, run KeeperRun, err error) (KeeperRun, error) {
 	run.FinishedAt = time.Now().UTC()
+	if run.Attempts <= 0 {
+		run.Attempts = 1
+	}
 	if err != nil {
 		run.Status = "failed"
 		run.Error = err.Error()

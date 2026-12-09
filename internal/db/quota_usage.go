@@ -82,6 +82,37 @@ func (d *DB) queryUsage(ctx context.Context, accountID string, since time.Time) 
 	return out, rs.Err()
 }
 
+// RestoreUsageEvent inserts one usage_events row exactly as stored
+// (backup restore), keeping the original created_at — unlike
+// RecordUsage, which stamps now. usage_events has no stable id in a
+// snapshot, so the insert is guarded by a natural key (account,
+// provider, model, created_at, total tokens): restoring the same
+// snapshot twice does not double-count the day's usage.
+func (d *DB) RestoreUsageEvent(ctx context.Context, e UsageEvent) error {
+	if e.ProviderID == "" || e.Model == "" {
+		return errors.New("db: usage event provider_id and model are required")
+	}
+	if e.TotalTokens <= 0 {
+		e.TotalTokens = e.PromptTokens + e.CompletionTokens
+	}
+	created := e.CreatedAt.UTC().Format(time.RFC3339)
+	if e.CreatedAt.IsZero() {
+		created = nowUTC()
+	}
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO usage_events (account_id, provider_id, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error, created_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (
+			SELECT 1 FROM usage_events
+			WHERE account_id = ? AND provider_id = ? AND model = ? AND created_at = ? AND total_tokens = ?)`,
+		e.AccountID, e.ProviderID, e.Model, e.PromptTokens, e.CompletionTokens, e.TotalTokens, e.LatencyMs, boolToInt(e.Success), e.Error, created,
+		e.AccountID, e.ProviderID, e.Model, created, e.TotalTokens)
+	if err != nil {
+		return fmt.Errorf("db: restore usage: %w", err)
+	}
+	return nil
+}
+
 // QuotaSnapshot is the latest known quota state for one account
 // (row in quota_snapshots).
 type QuotaSnapshot struct {

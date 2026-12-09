@@ -81,8 +81,9 @@ func (d *DB) ListAllSettings(ctx context.Context) ([]Setting, error) {
 
 // ListQuotaSnapshots returns every stored quota snapshot (one row per
 // account): restores keep today's quota counters instead of
-// restarting them at zero. The raw usage_events log is NOT backed up
-// (unbounded); counters come from the snapshots.
+// restarting them at zero. The raw usage_events log is backed up too
+// (last 90 days, see internal/auth), so a restore keeps the history
+// the daily counters are computed from.
 func (d *DB) ListQuotaSnapshots(ctx context.Context) ([]QuotaSnapshot, error) {
 	rows, err := d.sql.QueryContext(ctx, `
 		SELECT account_id, used_tokens, limit_tokens, percent, resets_at, created_at

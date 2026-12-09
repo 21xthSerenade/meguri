@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -234,5 +235,102 @@ func TestKeeperLLMBatchCap(t *testing.T) {
 	}
 	if sent != MaxLLMBatch {
 		t.Fatalf("batch sent %d memories, want at most %d", sent, MaxLLMBatch)
+	}
+}
+
+func TestKeeperLLMRotatesOnQuotaFailure(t *testing.T) {
+	s, k, ctx := testKeeperStore(t)
+	mustCreate(t, s, ctx, "fact", "Arief likes tea", 0.5)
+	tried := []string{}
+	k.ChatFunc = func(ctx context.Context, model, prompt string) (string, error) {
+		tried = append(tried, model)
+		if model == "test-model" {
+			return "", errors.New("provider: quota exceeded for this account")
+		}
+		return "[]", nil
+	}
+	// Explicit rotation list: the failing model, then a healthy one.
+	k.Candidates = func(ctx context.Context) ([]string, error) {
+		return []string{"healthy-model", "third-model"}, nil
+	}
+	run, err := k.RunLLM(ctx, "test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "ok" {
+		t.Fatalf("run status = %q: %s", run.Status, run.Error)
+	}
+	if run.Model != "healthy-model" {
+		t.Fatalf("serving model = %q, want healthy-model", run.Model)
+	}
+	if run.Attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", run.Attempts)
+	}
+	if len(tried) != 2 || tried[0] != "test-model" || tried[1] != "healthy-model" {
+		t.Fatalf("tried = %v, want [test-model healthy-model]", tried)
+	}
+	// The recorded run says which model served it.
+	runs, err := s.ListKeeperRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Model != "healthy-model" || runs[0].Attempts != 2 {
+		t.Fatalf("recorded runs = %+v, want one run served by healthy-model in 2 attempts", runs)
+	}
+}
+
+func TestKeeperLLMRotationStopsAtThreeAttempts(t *testing.T) {
+	s, k, ctx := testKeeperStore(t)
+	mustCreate(t, s, ctx, "fact", "Arief likes tea", 0.5)
+	calls := 0
+	k.ChatFunc = func(ctx context.Context, model, prompt string) (string, error) {
+		calls++
+		return "", errors.New("upstream: 429 rate limit exceeded")
+	}
+	k.Candidates = func(ctx context.Context) ([]string, error) {
+		return []string{"m2", "m3", "m4", "m5"}, nil
+	}
+	run, err := k.RunLLM(ctx, "m1")
+	if err == nil {
+		t.Fatal("all models failing must fail the run")
+	}
+	if calls != MaxKeeperAttempts {
+		t.Fatalf("chat calls = %d, want exactly %d", calls, MaxKeeperAttempts)
+	}
+	if run.Attempts != MaxKeeperAttempts {
+		t.Fatalf("run attempts = %d, want %d", run.Attempts, MaxKeeperAttempts)
+	}
+	if run.Status != "failed" {
+		t.Fatalf("run status = %q, want failed", run.Status)
+	}
+	if !strings.Contains(run.Error, "3 attempt") {
+		t.Fatalf("run error = %q, want attempt count in it", run.Error)
+	}
+	_ = s
+}
+
+func TestKeeperLLMNonRetryableErrorFailsAtOnce(t *testing.T) {
+	_, k, ctx := testKeeperStore(t)
+	// No memories: RunLLM returns before any chat call. Add one so
+	// the ChatFunc actually runs.
+	s := k.Store
+	mustCreate(t, s, ctx, "fact", "Arief likes tea", 0.5)
+	calls := 0
+	k.ChatFunc = func(ctx context.Context, model, prompt string) (string, error) {
+		calls++
+		return "", errors.New("bad request: prompt too long")
+	}
+	k.Candidates = func(ctx context.Context) ([]string, error) {
+		return []string{"m2", "m3"}, nil
+	}
+	run, err := k.RunLLM(ctx, "m1")
+	if err == nil {
+		t.Fatal("non-retryable failure must fail the run")
+	}
+	if calls != 1 {
+		t.Fatalf("chat calls = %d, want 1 (no rotation on bad request)", calls)
+	}
+	if run.Attempts != 1 {
+		t.Fatalf("run attempts = %d, want 1", run.Attempts)
 	}
 }

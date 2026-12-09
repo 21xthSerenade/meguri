@@ -19,9 +19,7 @@ type GitHost struct {
 	WebBase string `json:"web_base"`
 	APIBase string `json:"api_base"`
 	// APICreate is true when this slice can create a repo through
-	// the host's API. Bitbucket/Gitea/Codeberg are connectable and
-	// usable for clone/push, but repo creation through their APIs is
-	// not implemented in this slice (honest gap, see service.go).
+	// the host's API (Gap 6: Bitbucket, Gitea and Codeberg included).
 	APICreate bool `json:"api_create"`
 }
 
@@ -31,9 +29,9 @@ type GitHost struct {
 var GitHosts = map[string]GitHost{
 	"github":    {ID: "github", Name: "GitHub", WebBase: "https://github.com", APIBase: "https://api.github.com", APICreate: true},
 	"gitlab":    {ID: "gitlab", Name: "GitLab", WebBase: "https://gitlab.com", APIBase: "https://gitlab.com/api/v4", APICreate: true},
-	"bitbucket": {ID: "bitbucket", Name: "Bitbucket", WebBase: "https://bitbucket.org", APIBase: "https://api.bitbucket.org/2.0", APICreate: false},
-	"gitea":     {ID: "gitea", Name: "Gitea", WebBase: "https://gitea.com", APIBase: "https://gitea.com/api/v1", APICreate: false},
-	"codeberg":  {ID: "codeberg", Name: "Codeberg", WebBase: "https://codeberg.org", APIBase: "https://codeberg.org/api/v1", APICreate: false},
+	"bitbucket": {ID: "bitbucket", Name: "Bitbucket", WebBase: "https://bitbucket.org", APIBase: "https://api.bitbucket.org/2.0", APICreate: true},
+	"gitea":     {ID: "gitea", Name: "Gitea", WebBase: "https://gitea.com", APIBase: "https://gitea.com/api/v1", APICreate: true},
+	"codeberg":  {ID: "codeberg", Name: "Codeberg", WebBase: "https://codeberg.org", APIBase: "https://codeberg.org/api/v1", APICreate: true},
 }
 
 // GitHostIDs returns the host ids in display order.
@@ -46,9 +44,8 @@ func ValidGitHost(host string) bool { _, ok := GitHosts[host]; return ok }
 var gitHTTP = &http.Client{Timeout: 30 * time.Second}
 
 // createRepo creates a public repo on host for accountName using
-// token. It returns the repo's web URL. Only GitHub and GitLab are
-// implemented; other hosts fail honestly. apiBase overrides the
-// host's default API base (tests point it at a local server).
+// token. It returns the repo's web URL. apiBase overrides the host's
+// default API base (tests point it at a local server).
 func createRepo(ctx context.Context, host GitHost, apiBase, token, accountName, repoName string) (string, error) {
 	if !host.APICreate {
 		return "", fmt.Errorf("agent: creating a repo through the %s API is not implemented in this slice; create the repo in the browser, then ask Agent Mode to clone it", host.Name)
@@ -67,6 +64,17 @@ func createRepo(ctx context.Context, host GitHost, apiBase, token, accountName, 
 	case "gitlab":
 		url = strings.TrimSuffix(apiBase, "/") + "/projects"
 		body = map[string]any{"name": repoName, "visibility": "public"}
+		authHeader = "Bearer " + token
+	case "bitbucket":
+		// Bitbucket creates repos under a workspace, which is the
+		// account name (the token owner's workspace).
+		url = strings.TrimSuffix(apiBase, "/") + "/repositories/" + accountName
+		body = map[string]any{"scm": "git", "name": repoName, "is_private": false, "description": "Created with Meguri Agent Mode"}
+		authHeader = "Bearer " + token
+	case "gitea", "codeberg":
+		// Gitea and Codeberg share the same API shape.
+		url = strings.TrimSuffix(apiBase, "/") + "/user/repos"
+		body = map[string]any{"name": repoName, "private": false, "auto_init": false, "description": "Created with Meguri Agent Mode"}
 		authHeader = "Bearer " + token
 	default:
 		return "", fmt.Errorf("agent: creating a repo through the %s API is not implemented in this slice", host.Name)
@@ -91,6 +99,11 @@ func createRepo(ctx context.Context, host GitHost, apiBase, token, accountName, 
 	var parsed struct {
 		WebURL  string `json:"web_url"`
 		HTMLURL string `json:"html_url"`
+		Links   struct {
+			HTML struct {
+				Href string `json:"href"`
+			} `json:"html"`
+		} `json:"links"`
 	}
 	_ = json.Unmarshal(respBody, &parsed)
 	if parsed.HTMLURL != "" {
@@ -98,6 +111,9 @@ func createRepo(ctx context.Context, host GitHost, apiBase, token, accountName, 
 	}
 	if parsed.WebURL != "" {
 		return parsed.WebURL, nil
+	}
+	if parsed.Links.HTML.Href != "" {
+		return parsed.Links.HTML.Href, nil
 	}
 	return host.WebBase + "/" + accountName + "/" + repoName, nil
 }

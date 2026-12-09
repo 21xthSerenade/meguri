@@ -78,7 +78,9 @@ type MemoryEvent struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// KeeperRun is one keeper pass (row in keeper_runs).
+// KeeperRun is one keeper pass (row in keeper_runs). Model is the
+// model that actually served the run (after rotation); Attempts is
+// how many models were tried (1 when the first one worked).
 type KeeperRun struct {
 	ID         string    `json:"id"`
 	Mode       string    `json:"mode"`
@@ -88,6 +90,7 @@ type KeeperRun struct {
 	Superseded int       `json:"superseded"`
 	Proposals  int       `json:"proposals"`
 	Archived   int       `json:"archived"`
+	Attempts   int       `json:"attempts"`
 	Error      string    `json:"error,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
@@ -553,9 +556,9 @@ func (s *Store) RecordKeeperRun(ctx context.Context, run KeeperRun) error {
 		run.ID = newID("kr_")
 	}
 	_, err := s.db.SQL().ExecContext(ctx, `
-		INSERT INTO keeper_runs (id, mode, model, status, merged, superseded, proposals, error, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.Mode, run.Model, run.Status, run.Merged, run.Superseded, run.Proposals, run.Error,
+		INSERT INTO keeper_runs (id, mode, model, status, merged, superseded, proposals, attempts, error, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.Mode, run.Model, run.Status, run.Merged, run.Superseded, run.Proposals, run.Attempts, run.Error,
 		run.StartedAt.Format(time.RFC3339), run.FinishedAt.Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("memory: record keeper run: %w", err)
@@ -573,7 +576,7 @@ func (s *Store) ListKeeperRuns(ctx context.Context, limit int) ([]KeeperRun, err
 		limit = 200
 	}
 	rows, err := s.db.SQL().QueryContext(ctx, `
-		SELECT id, mode, model, status, merged, superseded, proposals, error, started_at, finished_at
+		SELECT id, mode, model, status, merged, superseded, proposals, attempts, error, started_at, finished_at
 		FROM keeper_runs ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("memory: list keeper runs: %w", err)
@@ -584,7 +587,7 @@ func (s *Store) ListKeeperRuns(ctx context.Context, limit int) ([]KeeperRun, err
 		var run KeeperRun
 		var started, finished string
 		if err := rows.Scan(&run.ID, &run.Mode, &run.Model, &run.Status, &run.Merged,
-			&run.Superseded, &run.Proposals, &run.Error, &started, &finished); err != nil {
+			&run.Superseded, &run.Proposals, &run.Attempts, &run.Error, &started, &finished); err != nil {
 			return nil, fmt.Errorf("memory: scan keeper run: %w", err)
 		}
 		run.StartedAt = parseTime(started)

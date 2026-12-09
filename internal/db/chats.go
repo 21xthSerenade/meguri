@@ -184,6 +184,60 @@ func (d *DB) DeleteChat(ctx context.Context, id string) error {
 	return nil
 }
 
+// RestoreChat inserts one chats row exactly as stored (backup
+// restore), keeping its id and timestamps. INSERT OR IGNORE: a chat
+// that already exists on this device keeps the local row — a restore
+// never overwrites local edits.
+func (d *DB) RestoreChat(ctx context.Context, c Chat) error {
+	if c.ID == "" {
+		return errors.New("db: chat id is required")
+	}
+	if c.AgentMode == "" {
+		c.AgentMode = "auto"
+	}
+	created, updated := c.CreatedAt.UTC().Format(time.RFC3339), c.UpdatedAt.UTC().Format(time.RFC3339)
+	if c.CreatedAt.IsZero() {
+		created = nowUTC()
+	}
+	if c.UpdatedAt.IsZero() {
+		updated = created
+	}
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT OR IGNORE INTO chats (id, title, folder, model, agent_mode, incognito, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, boolToInt(c.Incognito), created, updated)
+	if err != nil {
+		return fmt.Errorf("db: restore chat %q: %w", c.ID, err)
+	}
+	return nil
+}
+
+// RestoreMessage inserts one messages row exactly as stored (backup
+// restore), keeping its id and created_at. INSERT OR IGNORE, and it
+// does NOT bump the parent chat's updated_at the way CreateMessage
+// does — a restore must not reorder the chat list.
+func (d *DB) RestoreMessage(ctx context.Context, m ChatMessage) error {
+	if m.ID == "" || m.ChatID == "" {
+		return errors.New("db: message id and chat_id are required")
+	}
+	attJSON, err := json.Marshal(m.Attachments)
+	if err != nil {
+		return fmt.Errorf("db: marshal attachments: %w", err)
+	}
+	created := m.CreatedAt.UTC().Format(time.RFC3339)
+	if m.CreatedAt.IsZero() {
+		created = nowUTC()
+	}
+	_, err = d.sql.ExecContext(ctx, `
+		INSERT OR IGNORE INTO messages (id, chat_id, role, content, provider, account_id, model, attachments, pinned, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChatID, m.Role, m.Content, m.Provider, m.AccountID, m.Model, string(attJSON), boolToInt(m.Pinned), created)
+	if err != nil {
+		return fmt.Errorf("db: restore message %q: %w", m.ID, err)
+	}
+	return nil
+}
+
 // CreateMessage inserts a message. ID is generated when empty. The
 // parent chat's updated_at is bumped in the same call so the list
 // order follows the latest activity.

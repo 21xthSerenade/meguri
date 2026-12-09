@@ -65,7 +65,7 @@ func runToJSON(r *agent.Run) map[string]any {
 	steps := make([]any, 0, len(r.Steps))
 	for _, st := range r.Steps {
 		steps = append(steps, map[string]any{
-			"title": st.Title, "detail": st.Detail, "kind": st.Kind,
+			"title": st.Title, "title_key": st.TitleKey, "detail": st.Detail, "kind": st.Kind,
 			"needs_permission": st.NeedsPermission, "irreversible": st.Irreversible,
 			"status": st.Status, "note": st.Note,
 		})
@@ -73,7 +73,7 @@ func runToJSON(r *agent.Run) map[string]any {
 	planSteps := make([]any, 0, len(r.Plan.Steps))
 	for _, st := range r.Plan.Steps {
 		planSteps = append(planSteps, map[string]any{
-			"title": st.Title, "detail": st.Detail, "kind": st.Kind,
+			"title": st.Title, "title_key": st.TitleKey, "detail": st.Detail, "kind": st.Kind,
 			"needs_permission": st.NeedsPermission, "irreversible": st.Irreversible,
 		})
 	}
@@ -87,7 +87,7 @@ func runToJSON(r *agent.Run) map[string]any {
 		"auto_activated": r.AutoActivated, "suspicious": r.Suspicious,
 		"status": r.Status, "permission": r.Permission,
 		"plan": map[string]any{
-			"kind": r.Plan.Kind, "title": r.Plan.Title, "steps": planSteps,
+			"kind": r.Plan.Kind, "title": r.Plan.Title, "title_key": r.Plan.TitleKey, "steps": planSteps,
 			"gate_at": r.Plan.GateAt, "write_summary": r.Plan.WriteSummary,
 			"cmd_summary": r.Plan.CmdSummary,
 		},

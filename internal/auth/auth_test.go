@@ -169,8 +169,15 @@ func TestChangePasswordAndSeedRecovery(t *testing.T) {
 		t.Fatal("regenerated seed is identical")
 	}
 
-	if err := svc.ChangePassword(ctx, token, "password123", "newpassword456"); err != nil {
+	res, err := svc.ChangePassword(ctx, token, "password123", "newpassword456")
+	if err != nil {
 		t.Fatalf("change password: %v", err)
+	}
+	// The change warns that old backups still need the old password:
+	// there is no stored backup key material to re-encrypt, so the
+	// warning must be returned, never silently dropped.
+	if res.Warning == "" {
+		t.Fatal("password change returned no old-backups warning")
 	}
 	if _, err := svc.ValidateSession(ctx, token); err != nil {
 		t.Fatalf("own session should survive password change: %v", err)
@@ -183,12 +190,16 @@ func TestChangePasswordAndSeedRecovery(t *testing.T) {
 	}
 
 	// Recovery with the OLD seed must fail now (it was regenerated).
-	if err := svc.RecoverWithSeed(ctx, "a@example.com", seed, "recovered789"); err != ErrSeedMismatch {
+	if _, err := svc.RecoverWithSeed(ctx, "a@example.com", seed, "recovered789"); err != ErrSeedMismatch {
 		t.Fatalf("recover with old seed: %v", err)
 	}
 	// Recovery with the CURRENT seed works and logs every session out.
-	if err := svc.RecoverWithSeed(ctx, "a@example.com", newSeed, "recovered789"); err != nil {
+	recRes, err := svc.RecoverWithSeed(ctx, "a@example.com", newSeed, "recovered789")
+	if err != nil {
 		t.Fatalf("recover with current seed: %v", err)
+	}
+	if recRes.Warning == "" {
+		t.Fatal("seed recovery returned no old-backups warning")
 	}
 	if _, err := svc.ValidateSession(ctx, token); err == nil {
 		t.Fatal("session survived seed recovery")
@@ -271,7 +282,7 @@ func TestPairGenerateStatusRedeem(t *testing.T) {
 	}
 }
 
-func TestPairStatusAfterRestartRegenerates(t *testing.T) {
+func TestPairStatusAfterRestartKeepsCode(t *testing.T) {
 	ctx := context.Background()
 	svc, database := testService(t)
 	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
@@ -292,8 +303,47 @@ func TestPairStatusAfterRestartRegenerates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	if !st.Active || !st.Regenerated || st.Code == info.Code {
+	// Same code + same countdown, not a regenerated one: the
+	// encrypted copy in the settings table survives the restart.
+	if !st.Active || st.Regenerated || st.Code != info.Code {
 		t.Fatalf("status after restart: %+v (old code %q)", st, info.Code)
+	}
+	// The DB stores expiry at second precision, so compare truncated.
+	if !st.ExpiresAt.Truncate(time.Second).Equal(info.ExpiresAt.Truncate(time.Second)) {
+		t.Fatalf("expires after restart: %v, want %v", st.ExpiresAt, info.ExpiresAt)
+	}
+	// The kept code still redeems after the "restart".
+	if _, err := svc.RedeemPair(ctx, info.Code, ""); err != nil {
+		t.Fatalf("redeem after restart: %v", err)
+	}
+}
+
+func TestPairStatusRegeneratesWhenStoredCopyIsGone(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+	info, err := svc.GeneratePair(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a restart AND a lost stored copy (corrupt setting).
+	active, err := database.ListActivePairTokens(ctx, mustUserID(t, ctx, svc))
+	if err != nil || len(active) != 1 {
+		t.Fatalf("active tokens: %v %v", active, err)
+	}
+	pairCodes.del(active[0].ID)
+	if err := database.SetSetting(ctx, pairCodeSetting, "not-json"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !st.Active || !st.Regenerated || st.Code == info.Code {
+		t.Fatalf("status with lost copy: %+v (old code %q)", st, info.Code)
 	}
 }
 
@@ -473,5 +523,98 @@ func TestSessionExpiry(t *testing.T) {
 	}
 	if _, err := svc.ValidateSession(ctx, token); err == nil {
 		t.Fatal("expired session validated")
+	}
+}
+
+func TestBackupIncludesUsageAndChats(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	_, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sessToken, err := svc.Login(ctx, "a@example.com", "password123", "T")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One recent usage event (in the snapshot) and one 100 days old
+	// (outside the 90-day window, left out).
+	if _, err := database.RecordUsage(ctx, db.UsageEvent{
+		AccountID: "acc-1", ProviderID: "openai", Model: "gpt-4o",
+		PromptTokens: 10, CompletionTokens: 5, LatencyMs: 120, Success: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RestoreUsageEvent(ctx, db.UsageEvent{
+		AccountID: "acc-1", ProviderID: "openai", Model: "gpt-4o",
+		PromptTokens: 99, CompletionTokens: 99, TotalTokens: 198,
+		Success: true, CreatedAt: time.Now().AddDate(0, 0, -100),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// One normal chat (in the snapshot) and one over the size guard
+	// (skipped, listed, backup still succeeds).
+	chat, err := database.CreateChat(ctx, db.Chat{Title: "What is 2+2?", Model: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{ChatID: chat.ID, Role: "user", Content: "What is 2+2?"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{ChatID: chat.ID, Role: "assistant", Content: "4", Model: "gpt-4o"}); err != nil {
+		t.Fatal(err)
+	}
+	big, err := database.CreateChat(ctx, db.Chat{Title: "huge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{ChatID: big.ID, Role: "user", Content: strings.Repeat("x", BackupMaxChatBytes+1)}); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := svc.ExportBackup(ctx, sessToken, "backup-password", nil)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	snap, _, err := svc.DecryptBackupFile(file, "backup-password")
+	if err != nil {
+		t.Fatalf("decrypt backup: %v", err)
+	}
+	if len(snap.Usage) != 1 || snap.Usage[0].TotalTokens != 15 {
+		t.Fatalf("snapshot usage = %+v, want the one recent event (15 tokens)", snap.Usage)
+	}
+	if len(snap.Chats) != 1 || snap.Chats[0].ID != chat.ID || len(snap.Chats[0].Messages) != 2 {
+		t.Fatalf("snapshot chats = %d, want 1 chat with 2 messages", len(snap.Chats))
+	}
+	if len(snap.SkippedChats) != 1 || snap.SkippedChats[0] != big.ID {
+		t.Fatalf("skipped chats = %v, want [%s]", snap.SkippedChats, big.ID)
+	}
+
+	// Restore on a fresh device: usage + chat + messages arrive.
+	svc2, database2 := testService(t)
+	res, err := svc2.ApplySnapshot(ctx, snap, mustBackupKey(t, file, "backup-password"))
+	if err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+	if res.Usage != 1 || res.Chats != 1 || res.Messages != 2 {
+		t.Fatalf("apply result = %+v, want usage 1 / chats 1 / messages 2", res)
+	}
+	if got, err := database2.GetChat(ctx, chat.ID); err != nil || got.Title != "What is 2+2?" {
+		t.Fatalf("restored chat: %+v err=%v", got, err)
+	}
+	msgs, err := database2.ListMessages(ctx, chat.ID)
+	if err != nil || len(msgs) != 2 || msgs[1].Content != "4" {
+		t.Fatalf("restored messages = %d err=%v", len(msgs), err)
+	}
+	// Restoring the same snapshot again does not double the usage.
+	if _, err := svc2.ApplySnapshot(ctx, snap, mustBackupKey(t, file, "backup-password")); err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	events, err := database2.UsageSince(ctx, "", time.Now().AddDate(0, 0, -90))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("usage events after double restore = %d, want 1", len(events))
 	}
 }

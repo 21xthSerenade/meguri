@@ -74,7 +74,9 @@ const (
 )
 
 // StepKind values. "git" steps are the only ones that touch a remote;
-// "run" steps only ever run allowlisted commands (see validate.go).
+// "run" steps only ever run allowlisted commands (see validate.go);
+// "fetch" steps only GET one public page the user linked (see
+// fetch.go).
 const (
 	KindRead    = "read"
 	KindWrite   = "write"
@@ -82,6 +84,7 @@ const (
 	KindGit     = "git"
 	KindPreview = "preview"
 	KindSummary = "summary"
+	KindFetch   = "fetch"
 )
 
 // Agent kinds (intent classification).
@@ -97,10 +100,14 @@ const (
 )
 
 // Step is one planned action. NeedsPermission marks steps that must
-// not run before the user allows them; Irreversible marks steps that
-// need the second (push) gate.
+// not run before the user allows it; Irreversible marks steps that
+// need the second (push) gate. Title is the Indonesian display text
+// (the mockup's language); TitleKey is the i18n dictionary key the
+// UI translates it through (EN/ID/JA) — the key wins when present,
+// Title stays as the fallback for old stored runs.
 type Step struct {
 	Title           string `json:"title"`
+	TitleKey        string `json:"title_key,omitempty"`
 	Detail          string `json:"detail"`
 	Kind            string `json:"kind"`
 	NeedsPermission bool   `json:"needs_permission"`
@@ -118,7 +125,9 @@ type StepState struct {
 type Plan struct {
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
-	Steps []Step `json:"steps"`
+	// TitleKey is the i18n key for Title (see Step.TitleKey).
+	TitleKey string `json:"title_key,omitempty"`
+	Steps    []Step `json:"steps"`
 	// GateAt is the index of the first irreversible (push/publish)
 	// step, or -1 when the plan has none.
 	GateAt       int    `json:"gate_at"`

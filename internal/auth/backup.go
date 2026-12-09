@@ -17,6 +17,14 @@ import (
 // anything older.
 const SnapshotFormat = "meguri-backup-v1"
 
+// BackupMaxChatBytes is the per-chat size guard for snapshots: a
+// chat whose messages total more than this is skipped (listed in
+// SkippedChats) instead of failing the backup. Attachment files
+// themselves never travel in a snapshot — only the chat/message
+// rows; a restored message keeps its attachment ids, the files stay
+// on the device that uploaded them.
+const BackupMaxChatBytes = 1 << 20
+
 // Snapshot is everything a backup carries. Secrets (API keys, OAuth
 // tokens, the seed phrase) are stored encrypted under the BACKUP key
 // (password-derived for a file backup, pair-code-derived for a sync
@@ -34,12 +42,62 @@ type Snapshot struct {
 	Budgets    []db.Budget        `json:"budgets"`
 	Memories   []db.MemoryRow     `json:"memories"`
 	Quotas     []db.QuotaSnapshot `json:"quotas"`
-	// Client is the browser-side half (chats from localStorage, UI
-	// prefs). The server never reads it; the UI restores it on
-	// import. A sync snapshot from RedeemPair has Client=nil: chats
-	// live in the old device's browser, so they move with a file
-	// backup, not with the pairing token.
+	// Usage is the usage_events log for the last 90 days (Gap 6):
+	// the history the daily counters are computed from.
+	Usage []SnapshotUsageEvent `json:"usage_events"`
+	// Chats carries chats + messages (Gap 6), so a pair snapshot
+	// moves chats too — the old "chats do not move in a pair
+	// snapshot, only in file backups" gap is closed. Client is
+	// still the browser-side half only (file export).
+	Chats        []SnapshotChat `json:"chats"`
+	SkippedChats []string       `json:"skipped_chats,omitempty"`
+	// Client is the browser-side half (offline draft chats from
+	// localStorage, UI prefs). The server never reads it; the UI
+	// restores it on import. A sync snapshot from RedeemPair has
+	// Client=nil: the browser-side half is not part of a pair sync
+	// (server chats move in Chats above instead).
 	Client json.RawMessage `json:"client,omitempty"`
+}
+
+// SnapshotUsageEvent is one usage_events row in a snapshot.
+type SnapshotUsageEvent struct {
+	AccountID        string `json:"account_id"`
+	ProviderID       string `json:"provider_id"`
+	Model            string `json:"model"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+	LatencyMs        int64  `json:"latency_ms"`
+	Success          bool   `json:"success"`
+	Error            string `json:"error"`
+	CreatedAt        string `json:"created_at"`
+}
+
+// SnapshotChat is one chat with its messages in a snapshot.
+type SnapshotChat struct {
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	Folder    string            `json:"folder"`
+	Model     string            `json:"model"`
+	AgentMode string            `json:"agent_mode"`
+	Incognito bool              `json:"incognito"`
+	CreatedAt string            `json:"created_at"`
+	UpdatedAt string            `json:"updated_at"`
+	Messages  []SnapshotMessage `json:"messages"`
+}
+
+// SnapshotMessage is one messages row in a snapshot.
+type SnapshotMessage struct {
+	ID          string   `json:"id"`
+	ChatID      string   `json:"chat_id"`
+	Role        string   `json:"role"`
+	Content     string   `json:"content"`
+	Provider    string   `json:"provider"`
+	AccountID   string   `json:"account_id"`
+	Model       string   `json:"model"`
+	Attachments []string `json:"attachments"`
+	Pinned      bool     `json:"pinned"`
+	CreatedAt   string   `json:"created_at"`
 }
 
 // SnapshotUser is the local account inside a snapshot.
@@ -209,6 +267,58 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 		return "", err
 	}
 	snap.Quotas = quotas
+	// usage_events, last 90 days: the log is unbounded, so the
+	// snapshot caps it by time instead of skipping it entirely.
+	usage, err := s.db.UsageSince(ctx, "", time.Now().AddDate(0, 0, -90))
+	if err != nil {
+		return "", err
+	}
+	for _, u := range usage {
+		created := ""
+		if !u.CreatedAt.IsZero() {
+			created = u.CreatedAt.Format(time.RFC3339)
+		}
+		snap.Usage = append(snap.Usage, SnapshotUsageEvent{
+			AccountID: u.AccountID, ProviderID: u.ProviderID, Model: u.Model,
+			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+			TotalTokens: u.TotalTokens, LatencyMs: u.LatencyMs,
+			Success: u.Success, Error: u.Error, CreatedAt: created,
+		})
+	}
+	// Chats + messages, with a per-chat size guard: a chat over the
+	// guard is skipped and listed, never fails the backup.
+	chats, err := s.db.ListChats(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range chats {
+		msgs, err := s.db.ListMessages(ctx, c.ID)
+		if err != nil {
+			return "", err
+		}
+		size := 0
+		for _, m := range msgs {
+			size += len(m.Content)
+		}
+		if size > BackupMaxChatBytes {
+			snap.SkippedChats = append(snap.SkippedChats, c.ID)
+			continue
+		}
+		sc := SnapshotChat{
+			ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model,
+			AgentMode: c.AgentMode, Incognito: c.Incognito,
+			CreatedAt: c.CreatedAt.Format(time.RFC3339), UpdatedAt: c.UpdatedAt.Format(time.RFC3339),
+		}
+		for _, m := range msgs {
+			sc.Messages = append(sc.Messages, SnapshotMessage{
+				ID: m.ID, ChatID: m.ChatID, Role: m.Role, Content: m.Content,
+				Provider: m.Provider, AccountID: m.AccountID, Model: m.Model,
+				Attachments: m.Attachments, Pinned: m.Pinned,
+				CreatedAt: m.CreatedAt.Format(time.RFC3339),
+			})
+		}
+		snap.Chats = append(snap.Chats, sc)
+	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return "", fmt.Errorf("auth: marshal snapshot: %w", err)
@@ -328,6 +438,9 @@ type ApplyResult struct {
 	Budgets   int             `json:"budgets"`
 	Memories  int             `json:"memories"`
 	Quotas    int             `json:"quotas"`
+	Usage     int             `json:"usage_events"`
+	Chats     int             `json:"chats"`
+	Messages  int             `json:"messages"`
 	Client    json.RawMessage `json:"client,omitempty"`
 }
 
@@ -448,6 +561,41 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 			return ApplyResult{}, fmt.Errorf("auth: restore quota for %q: %w", q.AccountID, err)
 		}
 		res.Quotas++
+	}
+	for _, u := range snap.Usage {
+		created, _ := time.Parse(time.RFC3339, u.CreatedAt)
+		if err := s.db.RestoreUsageEvent(ctx, db.UsageEvent{
+			AccountID: u.AccountID, ProviderID: u.ProviderID, Model: u.Model,
+			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+			TotalTokens: u.TotalTokens, LatencyMs: u.LatencyMs,
+			Success: u.Success, Error: u.Error, CreatedAt: created,
+		}); err != nil {
+			return ApplyResult{}, fmt.Errorf("auth: restore usage event: %w", err)
+		}
+		res.Usage++
+	}
+	for _, sc := range snap.Chats {
+		created, _ := time.Parse(time.RFC3339, sc.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339, sc.UpdatedAt)
+		if err := s.db.RestoreChat(ctx, db.Chat{
+			ID: sc.ID, Title: sc.Title, Folder: sc.Folder, Model: sc.Model,
+			AgentMode: sc.AgentMode, Incognito: sc.Incognito,
+			CreatedAt: created, UpdatedAt: updated,
+		}); err != nil {
+			return ApplyResult{}, fmt.Errorf("auth: restore chat %q: %w", sc.ID, err)
+		}
+		res.Chats++
+		for _, sm := range sc.Messages {
+			mcreated, _ := time.Parse(time.RFC3339, sm.CreatedAt)
+			if err := s.db.RestoreMessage(ctx, db.ChatMessage{
+				ID: sm.ID, ChatID: sm.ChatID, Role: sm.Role, Content: sm.Content,
+				Provider: sm.Provider, AccountID: sm.AccountID, Model: sm.Model,
+				Attachments: sm.Attachments, Pinned: sm.Pinned, CreatedAt: mcreated,
+			}); err != nil {
+				return ApplyResult{}, fmt.Errorf("auth: restore message %q: %w", sm.ID, err)
+			}
+			res.Messages++
+		}
 	}
 	_ = s.db.SetSetting(ctx, "auth:last_restore_at", time.Now().UTC().Format(time.RFC3339))
 	return res, nil

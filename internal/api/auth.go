@@ -198,11 +198,12 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.Auth.ChangePassword(r.Context(), token, req.CurrentPassword, req.NewPassword); err != nil {
+	res, err := s.Auth.ChangePassword(r.Context(), token, req.CurrentPassword, req.NewPassword)
+	if err != nil {
 		authError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": res.Warning})
 }
 
 type seedRequest struct {
@@ -263,11 +264,12 @@ func (s *Server) handleAuthRecover(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.Auth.RecoverWithSeed(r.Context(), req.Email, req.Seed, req.NewPassword); err != nil {
+	if res, err := s.Auth.RecoverWithSeed(r.Context(), req.Email, req.Seed, req.NewPassword); err != nil {
 		authError(w, err)
 		return
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": res.Warning})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // --- pairing ---

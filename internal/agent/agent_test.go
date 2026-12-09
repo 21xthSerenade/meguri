@@ -404,9 +404,55 @@ func TestCreateRepoViaFakeAPI(t *testing.T) {
 	if url != "https://github.com/tester/catatanku" {
 		t.Fatalf("url = %q", url)
 	}
-	// Bitbucket repo creation is honestly unimplemented.
-	if _, err := createRepo(ctx, GitHosts["bitbucket"], "", "tok", "tester", "x"); err == nil {
-		t.Fatal("bitbucket create must fail honestly")
+	// Bitbucket, Gitea and Codeberg create through their own APIs
+	// (Gap 6): one fake server per host, each asserting the path
+	// and body shape that host expects.
+	bb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/2.0/repositories/tester" || r.Method != http.MethodPost {
+			t.Errorf("bitbucket path = %s %s, want POST /2.0/repositories/tester", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["scm"] != "git" || body["name"] != "catatanku" || body["is_private"] != false {
+			t.Errorf("bitbucket body = %v", body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"links":{"html":{"href":"https://bitbucket.org/tester/catatanku"}}}`)
+	}))
+	defer bb.Close()
+	url, err = createRepo(ctx, GitHosts["bitbucket"], bb.URL+"/2.0", "tok", "tester", "catatanku")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != "https://bitbucket.org/tester/catatanku" {
+		t.Fatalf("bitbucket url = %q", url)
+	}
+	for _, hostID := range []string{"gitea", "codeberg"} {
+		host := GitHosts[hostID]
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/user/repos" || r.Method != http.MethodPost {
+				t.Errorf("%s path = %s %s, want POST /api/v1/user/repos", hostID, r.Method, r.URL.Path)
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["name"] != "catatanku" || body["private"] != false || body["auto_init"] != false {
+				t.Errorf("%s body = %v", hostID, body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"html_url":"https://%s/tester/catatanku"}`, map[string]string{"gitea": "gitea.com", "codeberg": "codeberg.org"}[hostID])
+		}))
+		url, err := createRepo(ctx, host, srv.URL+"/api/v1", "tok", "tester", "catatanku")
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "https://" + map[string]string{"gitea": "gitea.com", "codeberg": "codeberg.org"}[hostID] + "/tester/catatanku"
+		if url != want {
+			t.Fatalf("%s url = %q, want %q", hostID, url, want)
+		}
+		if !host.APICreate {
+			t.Fatalf("%s APICreate is false", hostID)
+		}
 	}
 }
 
