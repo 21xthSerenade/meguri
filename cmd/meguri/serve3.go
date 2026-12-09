@@ -39,6 +39,8 @@ import (
 	"github.com/21xthSerenade/meguri/internal/pricing"
 	"github.com/21xthSerenade/meguri/internal/pricing/fx"
 	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/providers/httpx"
+	"github.com/21xthSerenade/meguri/internal/proxy"
 	"github.com/21xthSerenade/meguri/internal/quota"
 	"github.com/21xthSerenade/meguri/internal/router"
 	"github.com/21xthSerenade/meguri/internal/ui"
@@ -350,11 +352,21 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	srv.SetOAuthFlowConfig(oauthCfg)
 	srv.SetAuth(authSvc)
+	// Proxy Pools (v0.3.1): load the persisted config and install
+	// it as the upstream proxy function, so enabling a pool takes
+	// effect on the next upstream request without rebuilding
+	// provider instances. OFF by default; with no pools enabled
+	// the transport falls back to the environment proxy, exactly
+	// as before.
+	proxySvc := proxy.NewService(proxy.Load(ctx, a.DB))
+	httpx.SetProxyFunc(proxySvc.ProxyFunc)
+	srv.SetProxy(proxySvc)
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
 	// files only; the server still listens on loopback only.
 	root := http.NewServeMux()
 	root.Handle("/v1/", srv.Handler())
+	root.Handle("/v1beta/", srv.Handler())
 	root.Handle("/api/v3/", srv.Handler())
 	root.Handle("/oauth/callback", srv.OAuthCallbackHandler())
 	root.Handle("/", http.FileServer(http.FS(ui.FS)))

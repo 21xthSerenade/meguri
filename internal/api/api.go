@@ -13,6 +13,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -26,7 +27,9 @@ import (
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/proxy"
 	"github.com/21xthSerenade/meguri/internal/router"
+	"github.com/21xthSerenade/meguri/internal/tokensaver"
 )
 
 // Server is the HTTP server for one Engine.
@@ -69,6 +72,10 @@ type Server struct {
 	// the auth gate still requires a session for /api/v3/* once a
 	// local account exists.
 	AllowLAN bool
+	// Proxy is the live Proxy Pools service (v0.3.1). Nil means the
+	// feature is unavailable; the /api/v3/proxy handlers still
+	// answer from the persisted config when a DB is present.
+	Proxy *proxy.Service
 }
 
 // SetAllowLAN enables (or disables) private-LAN remotes.
@@ -99,6 +106,12 @@ func (s *Server) Handler() http.Handler {
 	// OpenAI-compatible /v1.
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/responses", s.handleResponses)
+	mux.HandleFunc("POST /v1/messages", s.handleAnthropicMessages)
+	// Gemini's real path is /v1beta/models/{model}:generateContent,
+	// which Go's ServeMux cannot express (a wildcard must end the
+	// segment), so register the prefix and parse the model in the
+	// handler.
+	mux.HandleFunc("POST /v1beta/models/", s.handleGeminiGenerate)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/images/generations", s.handleImages)
@@ -207,6 +220,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v3/auth/sync/status", s.handleAuthSyncStatus)              // C24
 	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)      // C24
 	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                    // C27
+	// Format Translator, Token Saver, Proxy Pools, Tunnel, updates (v0.3.1).
+	mux.HandleFunc("GET /api/v3/translator/settings", s.handleTranslatorSettings)
+	mux.HandleFunc("POST /api/v3/translator/settings", s.handleTranslatorSettings)
+	mux.HandleFunc("POST /api/v3/translator/translate", s.handleTranslatorTranslate)
+	mux.HandleFunc("GET /api/v3/tokensaver", s.handleTokenSaver)
+	mux.HandleFunc("POST /api/v3/tokensaver", s.handleTokenSaver)
+	mux.HandleFunc("GET /api/v3/proxy", s.handleProxy)
+	mux.HandleFunc("POST /api/v3/proxy", s.handleProxy)
+	mux.HandleFunc("POST /api/v3/proxy/test", s.handleProxyTest)
+	mux.HandleFunc("GET /api/v3/tunnel", s.handleTunnel)
+	mux.HandleFunc("POST /api/v3/tunnel", s.handleTunnel)
+	mux.HandleFunc("GET /api/v3/updates", s.handleUpdates)
 	return s.localhostOnly(s.authGate(mux), s.Logger)
 }
 
@@ -315,8 +340,19 @@ type chatCompletionsRequest struct {
 }
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "could not read body: "+err.Error())
+		return
+	}
+	// Auto-translator (v0.3.1): when enabled and the body is not
+	// OpenAI-shaped, translate in, route, and answer in the same
+	// format. serveTranslatedChat returns true when it answered.
+	if s.serveTranslatedChat(w, r, raw) {
+		return
+	}
 	var req chatCompletionsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
 		return
 	}
@@ -350,6 +386,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// for the last user message (a new slice; stored messages are
 	// untouched). Streams receive the same augmented request.
 	chatReq.Messages = s.memoryContextFor(r.Context(), chatReq.Messages)
+	// Token Saver (v0.3.1): RTK compresses old turns and Caveman
+	// adds a terse system prompt, only when enabled in Settings.
+	// The stored user turn keeps the original text.
+	var tsStats tokensaver.Stats
+	chatReq.Messages, tsStats = s.tokenSaverApply(r.Context(), chatReq.Messages)
 	ctx := r.Context()
 	// Persist the user turn before calling upstream, so the prompt
 	// survives even if the model call fails.
@@ -379,6 +420,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// answered as plain chat.
 	meta := meguriMeta(s.Engine, res)
 	meta["agent"] = agentDetectionMeta(chatReq.Messages)
+	if tsStats.Applied {
+		meta["tokensaver"] = tsStats
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newRequestID(),
 		"object":  "chat.completion",
@@ -518,6 +562,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	messages = s.withAttachmentContext(r.Context(), req.ChatID, messages, req.AttachmentIDs)
 	// Shared memory, same as chat completions.
 	messages = s.memoryContextFor(r.Context(), messages)
+	// Token Saver (v0.3.1), same as chat completions.
+	messages, _ = s.tokenSaverApply(r.Context(), messages)
 	_ = s.persistUserMessage(r.Context(), req.ChatID, userContent, req.AttachmentIDs)
 	res, err := s.Engine.Chat(r.Context(), model, providers.ChatRequest{Model: model, Messages: messages})
 	if err != nil {

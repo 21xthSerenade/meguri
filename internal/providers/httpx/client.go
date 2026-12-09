@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sync"
 	"time"
 )
 
@@ -18,9 +20,44 @@ const DefaultTimeout = 120 * time.Second
 // router, not the client, decides whether to try another provider.
 const MaxRetries = 2
 
+// proxyMu guards proxyFn.
+var proxyMu sync.RWMutex
+
+// proxyFn, when set, decides the proxy for every upstream request
+// (Proxy Pools, internal/proxy). It is consulted per request, so
+// pool rotation happens live. Nil means "use the environment
+// proxy", exactly as before.
+var proxyFn func(*http.Request) (*url.URL, error)
+
+// SetProxyFunc installs (or clears, with nil) the proxy function
+// used by DefaultClient. Called once at startup and whenever the
+// Proxy Pools config changes.
+func SetProxyFunc(f func(*http.Request) (*url.URL, error)) {
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	proxyFn = f
+}
+
+func currentProxyFunc() func(*http.Request) (*url.URL, error) {
+	proxyMu.RLock()
+	defer proxyMu.RUnlock()
+	return proxyFn
+}
+
 // DefaultClient returns the shared HTTP client for upstream calls.
+// Its transport consults the installed proxy function (if any) on
+// every request, so enabling Proxy Pools takes effect without
+// rebuilding provider instances.
 func DefaultClient() *http.Client {
-	return &http.Client{Timeout: DefaultTimeout}
+	tr := &http.Transport{
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if f := currentProxyFunc(); f != nil {
+				return f(req)
+			}
+			return http.ProxyFromEnvironment(req)
+		},
+	}
+	return &http.Client{Timeout: DefaultTimeout, Transport: tr}
 }
 
 // Client wraps an *http.Client with retry and custom headers.
