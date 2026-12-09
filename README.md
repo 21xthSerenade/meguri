@@ -330,6 +330,18 @@ go vet ./...     # static checks
 go test ./...    # unit + integration tests (mock upstreams only, no keys)
 ```
 
+## Credits
+
+Meguri's router design — multi-provider routing, Smart 3-tier fallback
+(Subscription → Cheap → Free), Smart Combos, multi-account Round Robin,
+the Format Translator, real-time quota tracking, and the RTK Token
+Saver — is adapted from [9Router](https://github.com/decolua/9router)
+by decolua, MIT-licensed. Meguri is original Go code written from
+scratch; it does not copy 9Router's code, UI, name, or logo. The full
+attribution and licence text live in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Provider brand logos
+come from [Simple Icons](https://simpleicons.org/) (CC0).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

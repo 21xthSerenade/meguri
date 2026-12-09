@@ -1,0 +1,97 @@
+# Changelog
+
+All notable changes to Meguri are documented here, newest version on top.
+Releases are made step by step, one version one release/tag, following
+semantic versioning.
+
+## [Unreleased] — v0.3.0 (revamp, in progress)
+
+Core Go revamp, from v0.2.1. Work in progress on branch
+`revamp/v0.3.0-core`. Nothing in this section is released yet, and no
+tag has been created for it.
+
+### Added (Core Go slice)
+
+- SQLite as the core database (single file, embedded in the binary),
+  with ordered migrations and repositories for providers, accounts,
+  models, pricing, quota, budgets, chats, memory, themes, settings,
+  local users, sync state, integrations, and backups.
+- New provider registry (`internal/providers/`): one contract for all
+  providers (Chat, Models, Test, Quota, Health), shared OpenAI-compatible
+  client, per-provider folders following the same file pattern.
+- Providers in the Core slice: OpenAI, Anthropic, Gemini, Groq,
+  Claude Code (OAuth), Muse AI (Meta Model API, `muse-spark-1.3`
+  default), DeepSeek, Mistral, and custom OpenAI-compatible providers.
+- Automatic model sync: model lists are fetched from each provider's
+  own API on connect, on start, and periodically, cached in SQLite
+  for offline use, with the static list only as a fallback.
+- Live pricing: prices are fetched live from each provider's official
+  pricing API or official pricing page, stored in SQLite, refreshed
+  periodically, and shown with a "last updated" time. A price that
+  cannot be fetched is shown as unknown, never invented.
+- Real quota tracking per account and per model, with warnings at
+  80% and 90%, and rolling to the next account before 100%.
+- Budget and cost: cost is always real tokens × live model price,
+  monthly budget with 80% warning and automatic switch to free
+  models at 100%, per-provider breakdown, end-of-month projection.
+- Live FX rates (USD → IDR, USD → JPY) for the single-nominal
+  currency display, cached with a stale marker when offline.
+- Smart 3-tier fallback (Subscription → Cheap → Free), per-provider
+  Round Robin (sequential / random / most-quota-first), same-provider
+  rolling first so the model stays the same, and the `auto` / `fast` /
+  `smart` aliases from v0.2.1 kept working.
+- OpenAI-compatible `/v1` API: chat completions (streaming and
+  non-streaming), responses, and `GET /v1/models` from the synced
+  model list. Embeddings, images, audio, video, search, and web
+  fetch exist as capability-gated endpoints: they answer 400 when
+  no connected provider offers the capability, and 501 until their
+  backend is wired in a later slice (no fake success).
+- New `meguri serve3` subcommand: the v0.3.0 server (SQLite accounts,
+  account-aware router, `/v1` + dashboard API), localhost-only.
+  The v0.2.1 `serve` / `chat` paths are unchanged.
+- API keys, OAuth tokens, and Git tokens encrypted at rest in SQLite.
+- Structured logging and per-provider metrics (requests, errors,
+  latency) without logging keys or chat content.
+- `THIRD_PARTY_NOTICES.md` with the 9Router MIT licence text and
+  a Credits section in the README.
+
+### Changed
+
+- Config format stays YAML v1; the dashboard no longer needs
+  hand-written prices — prices come from the live pricing sync.
+- The old file-based store (`internal/store/`) is superseded by
+  SQLite; the Terminal Chat CLI keeps working as a thin client
+  over the same local server.
+
+### Not yet in this slice (later slices)
+
+- New chat-first UI (Sakura / Yozakura), Settings full pages,
+  provider detail pages — UI slice, after Core Go.
+- Shared MEMORY + Keeper AI — Memory slice, after UI.
+- Agent Mode + Git integrations — Agent slice.
+- Local auth (register / login / seed phrase / QR + 6-digit code),
+  encrypted backup + sync — Auth/Sync slice.
+- npm wrapper (`npm install -g meguri`) and multi-platform
+  releases — distribution, after everything is done.
+
+## [0.2.1] — 2026-12-01
+
+- Terminal Chat CLI: pinned status bar, splash, hanging-indent wrap,
+  popup fix (popup makes a room instead of overwriting chat history).
+- Dashboard: provider status lines, empty states, Connections +
+  Risk Notice.
+- Provider: disabled models for OpenAI-compatible providers.
+- Server: OAuth endpoints + provider status (ready / no-key /
+  key-rejected).
+- README v0.2.1 (OAuth Connections, clean keys, status bar).
+
+## [0.2.0] — 2026-11-30
+
+- OpenAI-compatible `/v1` proxy with failover and key round-robin.
+- Providers: OpenAI, Gemini, Groq, Anthropic, Claude Code.
+- YAML config, keys local only, localhost dashboard.
+
+## [0.1.0] — 2026-11-30
+
+- First working Meguri: Go single binary + vanilla-JS dashboard,
+  `/v1` proxy, aliases auto / fast / smart.

@@ -1,0 +1,415 @@
+// Package api is the v0.3.0 HTTP surface: the OpenAI-compatible /v1
+// proxy (chat, responses, models, plus capability-gated embeddings /
+// image / audio / video / search / fetch) and the localhost dashboard
+// API (/api/v3/*).
+//
+// Localhost-only by design: every request from a non-loopback address
+// is rejected with 403 before any handler runs, so a running Meguri
+// never exposes accounts or keys on the LAN. The dashboard has no
+// separate login in the Core slice; local access IS the authentication,
+// exactly like the v0.2.1 dashboard.
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/observability"
+	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/router"
+)
+
+// Server is the HTTP server for one Engine.
+type Server struct {
+	Engine   *router.Engine
+	Accounts *accounts.Service
+	App      *app.App
+	Logger   *observability.Logger
+}
+
+// NewServer builds a Server. engine, accounts and logger are required.
+func NewServer(engine *router.Engine, accts *accounts.Service, a *app.App, logger *observability.Logger) (*Server, error) {
+	if engine == nil {
+		return nil, fmt.Errorf("api: engine is required")
+	}
+	if accts == nil {
+		return nil, fmt.Errorf("api: accounts service is required")
+	}
+	if logger == nil {
+		return nil, fmt.Errorf("api: logger is required")
+	}
+	return &Server{Engine: engine, Accounts: accts, App: a, Logger: logger}, nil
+}
+
+// Handler returns the full route table wrapped in the localhost-only
+// middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	// OpenAI-compatible /v1.
+	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	mux.HandleFunc("POST /v1/responses", s.handleResponses)
+	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("POST /v1/embeddings", s.handleUnsupported(providers.CapEmbedding))
+	mux.HandleFunc("POST /v1/images/generations", s.handleUnsupported(providers.CapImage))
+	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleUnsupported(providers.CapAudio))
+	mux.HandleFunc("POST /v1/audio/speech", s.handleUnsupported(providers.CapAudio))
+	mux.HandleFunc("POST /v1/videos", s.handleUnsupported(providers.CapVideo))
+	mux.HandleFunc("POST /v1/search", s.handleUnsupported(providers.CapSearch))
+	mux.HandleFunc("POST /v1/fetch", s.handleUnsupported(providers.CapFetch))
+	// Dashboard API.
+	mux.HandleFunc("GET /api/v3/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v3/providers", s.handleProviders)
+	mux.HandleFunc("GET /api/v3/accounts", s.handleAccounts)
+	mux.HandleFunc("POST /api/v3/accounts", s.handleAddAccount)
+	mux.HandleFunc("DELETE /api/v3/accounts/{id}", s.handleDeleteAccount)
+	mux.HandleFunc("POST /api/v3/accounts/{id}/test", s.handleTestAccount)
+	mux.HandleFunc("POST /api/v3/accounts/{id}/models", s.handleAccountModel)
+	mux.HandleFunc("GET /api/v3/quota", s.handleQuota)
+	mux.HandleFunc("GET /api/v3/budget", s.handleBudget)
+	mux.HandleFunc("GET /api/v3/pricing", s.handlePricing)
+	mux.HandleFunc("POST /api/v3/pricing/refresh", s.handlePricingRefresh)
+	mux.HandleFunc("GET /api/v3/rotation", s.handleRotation)
+	mux.HandleFunc("POST /api/v3/models/sync", s.handleModelSync)
+	return localhostOnly(mux, s.Logger)
+}
+
+// localhostOnly rejects every request whose remote address is not a
+// loopback address (127.0.0.0/8 or ::1).
+func localhostOnly(next http.Handler, logger *observability.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			logger.Warn("rejected non-localhost request", observability.F("remote", r.RemoteAddr), observability.F("path", r.URL.Path))
+			writeError(w, http.StatusForbidden, "forbidden", "meguri only serves localhost")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{"code": code, "message": message, "type": "meguri_error"},
+	})
+}
+
+// --- /v1: OpenAI-compatible chat ---
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatCompletionsRequest struct {
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	Temperature *float64      `json:"temperature"`
+	MaxTokens   *int          `json:"max_tokens"`
+	Stream      bool          `json:"stream"`
+}
+
+func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	var req chatCompletionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	if len(req.Messages) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "messages must not be empty")
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = "auto"
+	}
+	chatReq := providers.ChatRequest{
+		Model:       model,
+		Temperature: req.Temperature,
+		MaxTokens:   req.MaxTokens,
+		Stream:      req.Stream,
+	}
+	for _, m := range req.Messages {
+		chatReq.Messages = append(chatReq.Messages, providers.Message{Role: m.Role, Content: m.Content})
+	}
+	ctx := r.Context()
+	if req.Stream {
+		s.handleChatStream(w, r, model, chatReq)
+		return
+	}
+	res, err := s.Engine.Chat(ctx, model, chatReq)
+	if err != nil {
+		s.writeRouterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      "chatcmpl-" + newRequestID(),
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   res.Response.Model,
+		"choices": []any{map[string]any{
+			"index": 0,
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": res.Response.Content,
+			},
+			"finish_reason": "stop",
+		}},
+		"usage": map[string]any{
+			"prompt_tokens":     res.Response.Usage.PromptTokens,
+			"completion_tokens": res.Response.Usage.CompletionTokens,
+			"total_tokens":      res.Response.Usage.TotalTokens,
+		},
+		"meguri": map[string]any{
+			"provider":       res.Response.Provider,
+			"fallback_model": res.FallbackModel,
+			"quota_warning":  warningFor(s.Engine, res),
+			"tries":          len(res.Tries),
+		},
+	})
+}
+
+// handleChatStream streams SSE chunks. The response headers are sent
+// before the first upstream chunk; a mid-stream upstream failure ends
+// the stream with an error event instead of switching models.
+func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model string, chatReq providers.ChatRequest) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal", "streaming is not supported by this server")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	id := "chatcmpl-" + newRequestID()
+	created := time.Now().Unix()
+	flush := func(payload any) {
+		raw, _ := json.Marshal(payload)
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+		flusher.Flush()
+	}
+	_, err := s.Engine.ChatStream(r.Context(), model, chatReq, func(c providers.StreamChunk) error {
+		chunk := map[string]any{
+			"id":      id,
+			"object":  "chat.completion.chunk",
+			"created": created,
+			"model":   c.Model,
+			"choices": []any{map[string]any{
+				"index":         0,
+				"delta":         map[string]any{"role": "assistant", "content": c.Content},
+				"finish_reason": nil,
+			}},
+		}
+		if c.Done {
+			chunk["choices"] = []any{map[string]any{
+				"index":         0,
+				"delta":         map[string]any{},
+				"finish_reason": "stop",
+			}}
+			if c.Usage != nil {
+				chunk["usage"] = map[string]any{
+					"prompt_tokens":     c.Usage.PromptTokens,
+					"completion_tokens": c.Usage.CompletionTokens,
+					"total_tokens":      c.Usage.TotalTokens,
+				}
+			}
+		}
+		flush(chunk)
+		return nil
+	})
+	if err != nil {
+		flush(map[string]any{"error": map[string]any{"code": "upstream_error", "message": err.Error()}})
+		return
+	}
+	fmt.Fprint(w, "data: [DONE]\n\n")
+	flusher.Flush()
+}
+
+// --- /v1: Responses API (mapped onto chat) ---
+
+type responsesRequest struct {
+	Model string `json:"model"`
+	Input any    `json:"input"`
+}
+
+func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	var req responsesRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = "auto"
+	}
+	messages, err := responsesInputToMessages(req.Input)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	res, err := s.Engine.Chat(r.Context(), model, providers.ChatRequest{Model: model, Messages: messages})
+	if err != nil {
+		s.writeRouterError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":     "resp-" + newRequestID(),
+		"object": "response",
+		"model":  res.Response.Model,
+		"status": "completed",
+		"output": []any{map[string]any{
+			"type": "message",
+			"role": "assistant",
+			"content": []any{map[string]any{
+				"type": "output_text",
+				"text": res.Response.Content,
+			}},
+		}},
+		"usage": map[string]any{
+			"prompt_tokens":     res.Response.Usage.PromptTokens,
+			"completion_tokens": res.Response.Usage.CompletionTokens,
+			"total_tokens":      res.Response.Usage.TotalTokens,
+		},
+	})
+}
+
+// responsesInputToMessages accepts a plain string or a list of
+// {role, content} turns (content as string or content blocks).
+func responsesInputToMessages(input any) ([]providers.Message, error) {
+	switch v := input.(type) {
+	case nil:
+		return nil, fmt.Errorf("input is required")
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("input must not be empty")
+		}
+		return []providers.Message{{Role: "user", Content: v}}, nil
+	case []any:
+		var out []providers.Message
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("input items must be objects with role and content")
+			}
+			role, _ := m["role"].(string)
+			if role == "" {
+				role = "user"
+			}
+			out = append(out, providers.Message{Role: role, Content: stringifyContent(m["content"])})
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("input must not be empty")
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("input must be a string or a list of messages")
+	}
+}
+
+func stringifyContent(v any) string {
+	switch c := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return c
+	case []any:
+		var parts []string
+		for _, item := range c {
+			if m, ok := item.(map[string]any); ok {
+				if text, ok := m["text"].(string); ok {
+					parts = append(parts, text)
+				}
+			}
+		}
+		return strings.Join(parts, "")
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// --- /v1: models ---
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	seen := make(map[string]bool)
+	data := []any{}
+	for _, m := range s.Engine.Models() {
+		if seen[m.Model.ID] {
+			continue
+		}
+		seen[m.Model.ID] = true
+		data = append(data, map[string]any{
+			"id":       m.Model.ID,
+			"object":   "model",
+			"owned_by": m.ProviderID,
+			"tier":     string(m.Tier),
+			"free":     m.Model.Free,
+			"enabled":  m.Enabled,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// --- /v1: capability-gated endpoints ---
+//
+// The Core slice's provider backends only implement chat. Endpoints
+// for the other service kinds exist so clients get an honest answer
+// instead of a 404: 400 when no connected provider offers the
+// capability at all, 501 when one does but the backend is not wired
+// yet (a later slice adds the backend method).
+func (s *Server) handleUnsupported(cap providers.Capability) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		for _, a := range s.Accounts.Enabled() {
+			for _, c := range a.Provider.Capabilities() {
+				if c == cap {
+					writeError(w, http.StatusNotImplemented, "not_implemented",
+						fmt.Sprintf("capability %q is offered by %s but is not wired in the Core slice yet", cap, a.ProviderID))
+					return
+				}
+			}
+		}
+		writeError(w, http.StatusBadRequest, "unsupported_capability",
+			fmt.Sprintf("no connected provider offers capability %q", cap))
+	}
+}
+
+// writeRouterError maps engine failures to HTTP statuses: no candidate
+// is 503 (nothing can serve right now), anything else is 502 with the
+// upstream detail preserved.
+func (s *Server) writeRouterError(w http.ResponseWriter, err error) {
+	if err == nil {
+		return
+	}
+	if err == router.ErrNoCandidate {
+		writeError(w, http.StatusServiceUnavailable, "no_candidate", err.Error())
+		return
+	}
+	writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+}
+
+// warningFor returns the serving account's quota warning, if any.
+func warningFor(e *router.Engine, res router.Result) string {
+	if len(res.Tries) == 0 {
+		return ""
+	}
+	return e.WarningFor(res.Tries[len(res.Tries)-1].AccountID)
+}
+
+func newRequestID() string {
+	return fmt.Sprintf("%d", time.Now().UnixNano())
+}

@@ -1,0 +1,273 @@
+// Command meguri serve3: the v0.3.0 server (Core Go slice).
+//
+// Wiring order: config -> App (SQLite + migrations) -> device key ->
+// accounts -> quota/budget -> pricing/FX -> modelsync -> selector ->
+// Engine -> API handler -> localhost-only HTTP server.
+//
+// The v0.2.1 paths (serve, chat, menu) are untouched; serve3 is a new
+// subcommand, and the old server keeps working exactly as before.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/api"
+	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/budget"
+	"github.com/21xthSerenade/meguri/internal/config"
+	"github.com/21xthSerenade/meguri/internal/crypto"
+	"github.com/21xthSerenade/meguri/internal/modelsync"
+	"github.com/21xthSerenade/meguri/internal/observability"
+	"github.com/21xthSerenade/meguri/internal/pricing"
+	"github.com/21xthSerenade/meguri/internal/pricing/fx"
+	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/quota"
+	"github.com/21xthSerenade/meguri/internal/router"
+)
+
+func runServe3(configPath, listen, dataDir string) {
+	log.Printf("meguri %s (v0.3.0-dev) — localhost AI router, Core Go", app.Version)
+	ctx := context.Background()
+
+	// 1. Config (v0.2.1 YAML: listen + aliases). Missing file is fine:
+	// v0.3.0 keeps its state in SQLite and starts with sane defaults.
+	// The default keeps one dormant provider entry so the shared
+	// validation passes; real providers come from SQLite, not YAML.
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Fatalf("load config: %v", err)
+		}
+		cfg = &config.Config{
+			Version: 1,
+			Listen:  "127.0.0.1:8080",
+			Providers: []config.ProviderConfig{
+				{Name: "openai", Type: "openai", Kind: config.KindAPIKey},
+			},
+		}
+	}
+	if listen != "" {
+		cfg.Listen = listen
+	}
+	if err := config.ValidateConfig(cfg); err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if err := requireLoopbackListen(cfg.Listen); err != nil {
+		log.Fatalf("v0.3.0 serves localhost only: %v", err)
+	}
+
+	// 2. App: data dirs + SQLite + migrations.
+	if dataDir == "" {
+		dataDir, err = config.DefaultDataDir()
+		if err != nil {
+			log.Fatalf("data dir: %v", err)
+		}
+	}
+	paths := config.PathsForDir(dataDir)
+	a, err := app.New(app.Options{Config: cfg, Paths: paths, LogLevel: observability.LevelInfo})
+	if err != nil {
+		log.Fatalf("app: %v", err)
+	}
+	defer a.Shutdown(ctx)
+	if err := a.Start(ctx); err != nil {
+		log.Fatalf("app start: %v", err)
+	}
+
+	// 3. Device key (encrypts API keys / OAuth tokens at rest).
+	deviceKey, err := crypto.LoadOrCreateDeviceKey(filepath.Join(paths.DataDir, "device.key"))
+	if err != nil {
+		log.Fatalf("device key: %v", err)
+	}
+
+	// 4. Accounts (one provider instance per account).
+	accts, err := accounts.New(a.DB, providers.DefaultRegistry(), deviceKey)
+	if err != nil {
+		log.Fatalf("accounts: %v", err)
+	}
+	if err := accts.Load(ctx); err != nil {
+		log.Fatalf("accounts load: %v", err)
+	}
+	log.Printf("loaded %d account(s) across %d provider(s)", len(accts.All()), len(providers.DefaultRegistry().IDs()))
+
+	// 5. Quota tracker + budget (monthly cap + per-provider sub-budgets
+	// from the budgets table; none stored means no cap).
+	tracker := quota.NewTracker()
+	ledger := budget.NewLedger()
+	var monthly *budget.Budget
+	subBudgets := budget.NewSubBudgets()
+	if rows, err := a.DB.ListBudgets(ctx); err == nil {
+		for _, row := range rows {
+			switch row.Scope {
+			case "monthly":
+				b := budget.NewBudget(row.Amount, row.Currency)
+				monthly = &b
+			case "provider":
+				subBudgets.Set(row.ProviderID, row.Amount)
+			}
+		}
+	} else {
+		a.Logger.Warn("list budgets failed, running without caps", observability.F("err", err))
+	}
+
+	// 6. Live pricing (official sources only; unknown stays unknown)
+	// and live FX (cached in SQLite, stale-marked when offline).
+	priceStore, err := pricing.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("pricing store: %v", err)
+	}
+	var priceSources []pricing.Source
+	for _, id := range providers.DefaultRegistry().IDs() {
+		inst, err := providers.DefaultRegistry().BuildFresh(id, providers.Config{})
+		if err != nil {
+			continue
+		}
+		meta := inst.Metadata()
+		if meta.PricingURL == "" {
+			continue
+		}
+		if meta.PricingAPI {
+			priceSources = append(priceSources, pricing.NewJSONSource(id, meta.PricingURL))
+		} else {
+			priceSources = append(priceSources, pricing.NewPageSource(id, meta.PricingURL))
+		}
+	}
+	priceSvc := pricing.NewService(priceStore, priceSources...)
+	fxStore, err := fx.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("fx store: %v", err)
+	}
+	fxSvc := fx.DefaultService(fxStore)
+
+	// 7. Model sync (SQLite cache).
+	modelStore, err := modelsync.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("modelsync store: %v", err)
+	}
+	modelSync := modelsync.NewService(modelStore)
+
+	// 8. Selector + Engine.
+	sel := &router.Selector{
+		Aliases: cfg.Router.Aliases,
+		Quota:   tracker,
+		Budget:  monthly,
+		Spent:   func() float64 { return ledger.Total() },
+	}
+	engine, err := router.NewEngine(accts, tracker, ledger, sel, a.Logger)
+	if err != nil {
+		log.Fatalf("engine: %v", err)
+	}
+	engine.DB = a.DB
+	engine.Budget = monthly
+	engine.Pricing = priceSvc
+	engine.ModelSync = modelSync
+	engine.FX = fxSvc
+	if err := engine.HydrateQuota(ctx); err != nil {
+		a.Logger.Warn("hydrate quota failed", observability.F("err", err))
+	}
+
+	// 9. Best-effort background syncs on start (never block startup).
+	go func() {
+		syncCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		for providerID, res := range engine.SyncModels(syncCtx) {
+			if res.Err != nil {
+				a.Logger.Warn("model sync failed", observability.F("provider", providerID), observability.F("err", res.Err))
+			} else {
+				a.Logger.Info("model sync ok", observability.F("provider", providerID),
+					observability.F("added", len(res.Diff.Added)), observability.F("removed", len(res.Diff.Removed)))
+			}
+		}
+		for _, res := range engine.RefreshPrices(syncCtx) {
+			if res.Err != nil {
+				a.Logger.Warn("price refresh failed", observability.F("provider", res.ProviderID), observability.F("err", res.Err))
+			}
+		}
+	}()
+
+	// 10. HTTP server (localhost-only middleware inside the handler).
+	srv, err := api.NewServer(engine, accts, a, a.Logger)
+	if err != nil {
+		log.Fatalf("api: %v", err)
+	}
+	httpServer := &http.Server{
+		Addr:         cfg.Listen,
+		Handler:      srv.Handler(),
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 0, // streaming responses must not be cut off
+	}
+	go func() {
+		log.Printf("meguri v0.3.0 listening on http://%s/v1 (localhost only)", displayListen(cfg.Listen))
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve: %v", err)
+		}
+	}()
+
+	// 11. Graceful shutdown on SIGINT/SIGTERM.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	log.Println("shutting down…")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+	a.Shutdown(ctx)
+}
+
+// requireLoopbackListen refuses any listen address that is not
+// localhost: v0.3.0 never exposes accounts or keys on the LAN.
+func requireLoopbackListen(listen string) error {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", listen, err)
+	}
+	if host == "" {
+		// ":8080" binds all interfaces: not allowed for v0.3.0.
+		return fmt.Errorf("listen %q binds all interfaces; use 127.0.0.1:PORT", listen)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		return fmt.Errorf("listen host %q is not a loopback address", host)
+	}
+	if !ip.IsLoopback() {
+		return fmt.Errorf("listen host %q is not a loopback address", host)
+	}
+	return nil
+}
+
+func displayListen(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// serve3Flags parses `meguri serve3` flags.
+func serve3Flags(args []string) (configPath, listen, dataDir string, showVersion bool) {
+	fs := flag.NewFlagSet("serve3", flag.ExitOnError)
+	configPathPtr := fs.String("config", "meguri.yaml", "path to the YAML config file")
+	listenPtr := fs.String("listen", "", "listen address, must be localhost (overrides config)")
+	dataDirPtr := fs.String("data-dir", "", "data directory (default per-OS app data dir)")
+	showVersionPtr := fs.Bool("version", false, "print the version and exit")
+	_ = fs.Parse(args)
+	return *configPathPtr, *listenPtr, *dataDirPtr, *showVersionPtr
+}
