@@ -27,6 +27,11 @@
     theme: LS.get("meguri.theme", "system"),       // sakura | yozakura | system | custom:<name>
     palette: LS.get("meguri.palette", null),       // hex accent or null = theme default
     glass: LS.get("meguri.glass", false),
+    rail: LS.get("meguri.sidebar.rail", null), // null = default: collapsed rail on desktop
+    sideSearch: "", folders: LS.get("meguri.folders.v1", []),
+    folderOpen: LS.get("meguri.folders.open.v1", {}),
+    showChips: LS.get("meguri.chips", true),
+    chatVoice: LS.get("meguri.chatVoice", "sakura"),
     customThemes: LS.get("meguri.themes.custom.v1", []),
     model: LS.get("meguri.model", "auto"),
     apiMode: LS.get("meguri.apiMode", "chat"),     // chat | responses
@@ -107,7 +112,8 @@
         if (S.activeChatId && !S.chats.some(function (c) { return c.id === S.activeChatId; })) S.activeChatId = S.chats.length ? S.chats[0].id : null;
         saveChats();
       }).catch(function () { S.chatsFromDraft = true; }),
-      api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; }).catch(function () { S.integrations = null; })
+      api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; }).catch(function () { S.integrations = null; }),
+      api("/api/v3/auth/status").then(function (st) { S.auth = st; renderSideFoot(); }).catch(function () {})
     ]);
   }
   function refreshLive() {
@@ -125,12 +131,15 @@
     var cur = window.MEGURI_CURRENCY[S.lang] || "USD";
     var loc = window.MEGURI_LOCALES[S.lang] || "en-US";
     var val = usd, rate = fx();
+    // Never silently fall back to USD for ID/JA users: without a live
+    // rate the amount cannot be shown in their currency, so show an
+    // explicit unknown-rate marker instead of a wrong-currency number.
     if (cur === "IDR" && rate && rate.usd_idr) val = usd * rate.usd_idr;
     else if (cur === "JPY" && rate && rate.usd_jpy) val = usd * rate.usd_jpy;
-    else if (cur !== "USD") { cur = "USD"; val = usd; }
+    else if (cur !== "USD") return t("fxRateUnknown");
     try {
       return new Intl.NumberFormat(loc, { style: "currency", currency: cur, maximumFractionDigits: cur === "IDR" || cur === "JPY" ? 0 : 2 }).format(val);
-    } catch (e) { return "$" + usd.toFixed(2); }
+    } catch (e) { return t("fxRateUnknown"); }
   }
   function fmtNum(n) {
     try { return new Intl.NumberFormat(window.MEGURI_LOCALES[S.lang] || "en-US").format(n); }
@@ -179,8 +188,12 @@
       var th = null;
       S.customThemes.forEach(function (x) { if (x.name === name) th = x; });
       if (!th) return "sakura";
+      // Paired light/dark variants: the dark variant is actually used
+      // when the system is dark, the light variant otherwise. The
+      // theme's "base" only decides which variant the builder edits
+      // first, not which one is applied.
       var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      return th.base === "dark" ? "yozakura" : "sakura";
+      return dark ? "yozakura" : "sakura";
     }
     return S.theme;
   }
@@ -196,7 +209,7 @@
     ["--mg-bg", "--mg-surface", "--mg-accent", "--mg-text"].forEach(function (v) { root.style.removeProperty(v); });
     ["--bg", "--surface", "--accent", "--accent-soft", "--accent-text", "--text"].forEach(function (v) { root.style.removeProperty(v); });
     if (vars) {
-      var v = vars.base === "dark" ? vars.dark : vars.light;
+      var v = eff === "yozakura" ? vars.dark : vars.light;
       root.style.setProperty("--bg", v.bg);
       root.style.setProperty("--surface", v.surface);
       root.style.setProperty("--accent", v.accent);
@@ -207,6 +220,12 @@
       root.style.setProperty("--accent", S.palette);
       root.style.setProperty("--accent-soft", hexToRgba(S.palette, 0.12));
       root.style.setProperty("--accent-text", eff === "yozakura" ? "#2b0a1a" : "#ffffff");
+    }
+    var bgEl = $("customBg");
+    if (bgEl) {
+      var bgImg = (vars && vars.bgImage) || null;
+      bgEl.style.backgroundImage = bgImg ? "url(" + JSON.stringify(bgImg).replace(/"/g, "") + ")" : "";
+      bgEl.hidden = !bgImg;
     }
     document.body.classList.toggle("glass", !!S.glass);
     document.querySelectorAll("[data-logo-light]").forEach(function (img) {
@@ -292,6 +311,16 @@
   }
 
   /* ---------------- chats (server is the source of truth) ---------------- */
+  // C35: a chat's own model (set in the chat header picker) wins over
+  // the global model; "" / missing means "use the global model".
+  function effectiveChatModel(chat) {
+    if (chat && chat.model) return chat.model;
+    return S.model;
+  }
+  function patchChat(chat, patch) {
+    if (!chat || chat.incognito || !chat._server) return Promise.resolve(chat);
+    return api("/api/v3/chats/" + encodeURIComponent(chat.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(function () { return chat; });
+  }
   function activeChat() {
     var found = null;
     S.chats.forEach(function (c) { if (c.id === S.activeChatId) found = c; });
@@ -319,7 +348,8 @@
   function syncChatToServer(chat) {
     if (chat.incognito || chat._server) return Promise.resolve(chat);
     if (chat._syncing) return chat._syncing;
-    var model = (S.model && S.model !== "auto" && S.model !== "fast" && S.model !== "smart") ? S.model : "";
+    var em = effectiveChatModel(chat);
+    var model = (em && em !== "auto" && em !== "fast" && em !== "smart") ? em : "";
     chat._syncing = apiPost("/api/v3/chats", { id: chat.id, title: chat.title || "", folder: chat.folder || "", model: model, agent_mode: chat.agentMode || "auto" }).then(function (saved) {
       chat._server = true; chat.title = saved.title || chat.title; chat._syncing = null;
       saveChats(); renderSidebar();
@@ -358,9 +388,39 @@
       id: m.id, role: m.role, content: m.content || "",
       provider: m.provider || "", model: m.model || "",
       accountName: m.account_id ? accountNameFor(m.account_id) : null,
+      accountId: m.account_id || "",
+      // The server does not persist usage/quota_percent on messages
+      // yet (backend gap): when it does, these fields are honoured.
+      // Until then, mergeLocalUsage below re-attaches the values the
+      // live send captured, so a reload does not lose the warning.
+      usage: m.usage || null,
+      quotaPercent: m.quota_percent != null ? m.quota_percent : (m.quotaPercent != null ? m.quotaPercent : null),
+      fallback: !!m.fallback,
       attachments: (m.attachments || []).map(function (a) { return typeof a === "string" ? { id: a } : a; }),
       pinned: !!m.pinned, ts: Date.parse(m.created_at) || Date.now()
     };
+  }
+  // mergeLocalUsage copies usage/quota/account info the live send
+  // captured onto freshly loaded server rows (same id, or same
+  // role+content when the server gave the message a new id), so the
+  // quota warning and token counts survive a reload / refresh.
+  function mergeLocalUsage(chat, fresh) {
+    var old = chat.messages || [];
+    fresh.forEach(function (nm) {
+      if (nm.usage || nm.quotaPercent != null) return;
+      var src = null;
+      old.forEach(function (om) { if (!src && om.id === nm.id) src = om; });
+      if (!src) old.forEach(function (om) {
+        if (!src && om.role === nm.role && String(om.content || "").trim() === String(nm.content || "").trim() && (om.usage || om.quotaPercent != null)) src = om;
+      });
+      if (src) {
+        if (src.usage) nm.usage = src.usage;
+        if (src.quotaPercent != null) nm.quotaPercent = src.quotaPercent;
+        if (src.accountName && !nm.accountName) nm.accountName = src.accountName;
+        if (src.provider && !nm.provider) nm.provider = src.provider;
+      }
+    });
+    return fresh;
   }
   // loadChatMessages fills a server chat's messages on first open.
   function loadChatMessages(chat) {
@@ -368,7 +428,7 @@
     chat._loading = true;
     api("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages").then(function (r) {
       chat._loading = false; chat._loaded = true;
-      chat.messages = (r.messages || []).map(serverMessageToLocal);
+      chat.messages = mergeLocalUsage(chat, (r.messages || []).map(serverMessageToLocal));
       saveChats();
       if (S.activeChatId === chat.id) renderMessages();
     }).catch(function () {
@@ -386,7 +446,7 @@
     var before = chat.messages.length;
     api("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages").then(function (r) {
       if (chat.messages.length !== before) return;
-      chat.messages = (r.messages || []).map(serverMessageToLocal);
+      chat.messages = mergeLocalUsage(chat, (r.messages || []).map(serverMessageToLocal));
       chat._loaded = true; saveChats();
       if (S.activeChatId === chat.id) { renderMessages(); renderSidebar(); }
     }).catch(function () { /* keep the local copy */ });
@@ -413,14 +473,12 @@
   /* ---------------- chrome: sidebar, topbar, model menu ---------------- */
   function renderChrome() {
     document.title = "Meguri";
-    $("btnNewChat").textContent = "＋ " + t("newChat");
-    $("btnNewTask").textContent = "✓ " + t("newTask");
-    $("btnCompare").textContent = "⇄ " + t("compareTitle");
-    $("btnNewIncognito").textContent = "🕶 " + t("newIncognitoChat");
-    $("btnSettings").textContent = "⚙ " + t("settings");
-    $("btnThemeQuick").textContent = "◐ " + t("theme");
-    $("btnLangQuick").textContent = "🌐 " + t("language");
-    $("sideVersion").textContent = "Meguri " + (S.health ? S.health.version || "v0.3.0-dev" : "v0.3.0-dev");
+    $("btnNewChat").innerHTML = '<span class="sa-ic">＋</span> <span class="sa-tx">' + esc(t("newChat")) + "</span>";
+    $("btnNewTask").innerHTML = '<span class="sa-ic">✓</span> <span class="sa-tx">' + esc(t("newTask")) + "</span>";
+    $("btnCompare").innerHTML = '<span class="sa-ic">⇄</span> <span class="sa-tx">' + esc(t("compareTitle")) + "</span>";
+    $("btnNewIncognito").innerHTML = '<span class="sa-ic">🕶</span> <span class="sa-tx">' + esc(t("newIncognitoChat")) + "</span>";
+    $("brandSub").textContent = t("brandSub");
+    renderSideFoot();
     $("greetTitle").textContent = t("greetTitle");
     $("greetSub").textContent = t("greetSub");
     $("greetStart").textContent = t("startWith");
@@ -429,10 +487,78 @@
     $("btnAttach").setAttribute("aria-label", t("attach"));
     $("fineprint").textContent = t("fineprint");
     $("chatSearch").placeholder = t("searchChat");
+    $("sideSearch").placeholder = t("sideSearchPh");
     $("pinnedOnlyLabel").textContent = t("pinnedOnly");
     $("btnExportMd").textContent = t("exportMd");
     $("backLabel").textContent = t("back");
     renderSidebar(); renderTopbar();
+  }
+  // A3: sidebar footer is the account (avatar + name/email from the
+  // real local account) with the Settings icon beside it, as in the
+  // mockup. No account signed in: an honest empty state that opens
+  // Account & Sync. The theme/language quick row is gone (A18).
+  function renderSideFoot() {
+    var foot = $("sideFoot");
+    if (!foot) return;
+    var user = (S.auth && S.auth.logged_in && S.auth.user) || null;
+    var name = user ? (user.name || "") : "";
+    var email = user ? (user.email || "") : "";
+    var initial = esc(((name || email || "?").trim().charAt(0) || "?").toUpperCase());
+    var who = user
+      ? '<span class="who"><b>' + esc(name || email) + "</b>" + (name && email ? "<span>" + esc(email) + "</span>" : "") + "</span>"
+      : '<span class="who"><b>' + esc(t("accountNoAccount")) + "</b><span>" + esc(t("accountOpenSettings")) + "</span></span>";
+    foot.innerHTML =
+      '<button id="sideAccount" class="side-account" type="button" aria-label="' + esc(t("secAccount")) + '">' +
+      '<span class="avatar">' + initial + "</span>" + who + "</button>" +
+      '<button id="btnSettings" class="icon-btn side-settings" type="button" aria-label="' + esc(t("settings")) + '">⚙</button>';
+    $("sideAccount").addEventListener("click", function () { goSettings("account"); closeDrawer(); });
+    $("btnSettings").addEventListener("click", function () { goSettings(); closeDrawer(); });
+  }
+  // A4 folder helpers: folder lives on the chat (PATCH /api/v3/chats),
+  // folder names the user created are kept locally so an empty folder
+  // still shows.
+  function folderNames() {
+    var out = S.folders.slice();
+    S.chats.forEach(function (c) { if (c.folder && out.indexOf(c.folder) < 0) out.push(c.folder); });
+    return out;
+  }
+  function saveFolders() { LS.set("meguri.folders.v1", S.folders); LS.set("meguri.folders.open.v1", S.folderOpen); }
+  function patchChatFolder(chat, folder) {
+    chat.folder = folder; saveChats();
+    if (chat._server && !chat.incognito) {
+      patchChat(chat, { folder: folder }).catch(function (err) { toast(t("errSend", { e: err.message })); });
+    }
+    renderSidebar();
+  }
+  function createFolder() {
+    var name = window.prompt(t("folderCreatePrompt"), "");
+    if (name == null) return;
+    name = name.trim();
+    if (!name) return;
+    if (S.folders.indexOf(name) < 0) S.folders.push(name);
+    S.folderOpen[name] = true; saveFolders(); renderSidebar();
+  }
+  function renameFolder(oldName) {
+    var name = window.prompt(t("folderRenamePrompt"), oldName);
+    if (name == null) return;
+    name = name.trim();
+    if (!name || name === oldName) return;
+    S.chats.forEach(function (c) {
+      if (c.folder === oldName) {
+        c.folder = name;
+        if (c._server && !c.incognito) patchChat(c, { folder: name }).catch(function () {});
+      }
+    });
+    var i = S.folders.indexOf(oldName);
+    if (i >= 0) S.folders[i] = name;
+    if (S.folderOpen[oldName] !== undefined) { S.folderOpen[name] = S.folderOpen[oldName]; delete S.folderOpen[oldName]; }
+    saveChats(); saveFolders(); renderSidebar();
+  }
+  function moveChatToFolder(chat) {
+    var folders = folderNames();
+    var name = window.prompt(t("folderMovePrompt", { f: folders.length ? folders.join(", ") : "—" }), chat.folder || "");
+    if (name == null) return;
+    patchChatFolder(chat, name.trim());
   }
   function renderSidebar() {
     var list = $("chatList");
@@ -440,8 +566,15 @@
     if (S.chatsFromDraft) {
       html += '<p class="notice">' + esc(t("chatsOffline")) + "</p>";
     }
-    var pinned = S.chats.filter(function (c) { return c.pinned; });
-    var rest = S.chats.filter(function (c) { return !c.pinned; });
+    var q = (S.sideSearch || "").trim().toLowerCase();
+    var matches = function (c) {
+      if (!q) return true;
+      return chatTitle(c).toLowerCase().indexOf(q) >= 0;
+    };
+    var pinned = S.chats.filter(function (c) { return c.pinned && matches(c); });
+    var folders = folderNames();
+    var inFolder = function (c) { return c.folder && matches(c); };
+    var recent = S.chats.filter(function (c) { return !c.pinned && !c.folder && matches(c); });
     if (!S.chats.length) {
       html += '<p class="empty">' + esc(t("chatEmpty")) + "</p>";
     } else {
@@ -449,8 +582,30 @@
         html += '<div class="group">📌 ' + esc(t("pinned")) + "</div>";
         pinned.forEach(function (c) { html += chatItemHtml(c); });
       }
-      html += '<div class="group">' + esc(t("recentChats")) + "</div>";
-      rest.forEach(function (c) { html += chatItemHtml(c); });
+      if (folders.length || S.chats.some(inFolder)) {
+        html += '<div class="group">' + esc(t("foldersTitle")) + "</div>";
+        folders.forEach(function (f) {
+          var kids = S.chats.filter(function (c) { return c.folder === f && matches(c); });
+          var open = S.folderOpen[f] !== false;
+          html += '<div class="folder-row"><button class="folder-toggle" type="button" data-folder-toggle="' + esc(f) + '" aria-expanded="' + open + '">' +
+            '<span class="folder-ic">📁</span><span class="folder-name">' + esc(f) + '</span>' +
+            '<span class="count">' + kids.length + "</span>" +
+            '<span class="folder-chev">' + (open ? "▾" : "▸") + "</span></button>" +
+            '<button class="folder-rename" type="button" data-folder-rename="' + esc(f) + '" aria-label="' + esc(t("folderRename")) + '">✎</button></div>';
+          if (open) {
+            if (!kids.length) html += '<p class="folder-empty">' + esc(t("folderEmpty")) + "</p>";
+            kids.forEach(function (c) { html += chatItemHtml(c, true); });
+          }
+        });
+        html += '<button class="btn small block" type="button" id="btnNewFolder">＋ ' + esc(t("folderNew")) + "</button>";
+      }
+      if (recent.length) {
+        html += '<div class="group">' + esc(t("recentChats")) + "</div>";
+        recent.forEach(function (c) { html += chatItemHtml(c); });
+      }
+      if (q && !pinned.length && !recent.length && !S.chats.some(inFolder)) {
+        html += '<p class="empty">' + esc(t("searchNoMatch", { q: S.sideSearch })) + "</p>";
+      }
     }
     list.innerHTML = html;
     list.querySelectorAll("[data-chat]").forEach(function (el) {
@@ -463,13 +618,34 @@
     list.querySelectorAll("[data-del]").forEach(function (el) {
       el.addEventListener("click", function (ev) { ev.stopPropagation(); deleteChat(el.getAttribute("data-del")); });
     });
+    list.querySelectorAll("[data-move]").forEach(function (el) {
+      el.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var chat = null;
+        S.chats.forEach(function (c) { if (c.id === el.getAttribute("data-move")) chat = c; });
+        if (chat) moveChatToFolder(chat);
+      });
+    });
+    list.querySelectorAll("[data-folder-toggle]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var f = el.getAttribute("data-folder-toggle");
+        S.folderOpen[f] = S.folderOpen[f] === false ? true : false;
+        saveFolders(); renderSidebar();
+      });
+    });
+    list.querySelectorAll("[data-folder-rename]").forEach(function (el) {
+      el.addEventListener("click", function (ev) { ev.stopPropagation(); renameFolder(el.getAttribute("data-folder-rename")); });
+    });
+    var nf = $("btnNewFolder");
+    if (nf) nf.addEventListener("click", createFolder);
   }
-  function chatItemHtml(c) {
+  function chatItemHtml(c, inFolder) {
     var active = c.id === S.activeChatId ? " active" : "";
     var badge = c.task ? ' <span class="badge">' + esc(t("taskBadge")) + "</span>" : "";
     if (c.incognito) badge += ' <span class="badge">' + esc(t("incognitoBadge")) + "</span>";
-    return '<button class="chat-item' + active + '" type="button" data-chat="' + esc(c.id) + '">' +
+    return '<button class="chat-item' + active + (inFolder ? " in-folder" : "") + '" type="button" data-chat="' + esc(c.id) + '">' +
       '<span class="t">' + esc(chatTitle(c)) + badge + "</span>" +
+      '<span class="x" data-move="' + esc(c.id) + '" role="button" tabindex="0" aria-label="' + esc(t("folderMove")) + '">📁</span>' +
       '<span class="x" data-del="' + esc(c.id) + '" role="button" tabindex="0" aria-label="Delete">✕</span></button>';
   }
   function quotaChipText() {
@@ -498,7 +674,8 @@
     return { text: t("quotaChipTokens", { n: fmtNum(used) }), cls: "" };
   }
   function renderTopbar() {
-    $("modelBtnName").textContent = S.model;
+    $("modelBtnName").textContent = "Meguri";
+    $("modelBtnSub").textContent = S.model;
     var chip = quotaChipText();
     var chipEl = $("quotaChip");
     chipEl.textContent = chip.text; chipEl.className = "quota-chip" + (chip.cls ? " " + chip.cls : "");
@@ -563,12 +740,47 @@
     $("viewPage").hidden = view !== "page";
     if (view === "chat") renderChat();
   }
+  // C35: per-chat model picker (chat header): the global model list,
+  // stored on the chat via PATCH /api/v3/chats/{id} {model}. Empty =
+  // follow the global model. Local-only for incognito/unsynced chats.
+  function renderChatModelBar() {
+    var bar = $("chatModelBar");
+    if (!bar) return;
+    var chat = activeChat();
+    if (!chat) { bar.hidden = true; return; }
+    bar.hidden = false;
+    var models = S.models.filter(function (m) { return m.enabled !== false; });
+    var cur = chat.model || "";
+    bar.innerHTML = '<label class="chat-model-label" for="chatModelSelect">' + esc(t("chatModelTitle")) + '</label>' +
+      '<select id="chatModelSelect" class="input" style="width:auto;min-width:180px;max-width:100%">' +
+      '<option value=""' + (cur === "" ? " selected" : "") + ">" + esc(t("chatModelGlobal")) + " (" + esc(S.model) + ")</option>" +
+      models.map(function (m) {
+        return '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.owned_by + " / " + m.id) + "</option>";
+      }).join("") + "</select>" +
+      '<span style="font-size:12px;color:var(--muted)">' + esc(t("chatModelNote")) + "</span>";
+    $("chatModelSelect").addEventListener("change", function (e) {
+      chat.model = e.target.value;
+      saveChats();
+      if (chat._server && !chat.incognito) {
+        patchChat(chat, { model: chat.model }).then(function () { toast(t("chatModelSaved")); })
+          .catch(function (err) { toast(t("errSend", { e: err.message })); });
+      } else {
+        toast(t("chatModelSaved"));
+      }
+      renderTopbar();
+    });
+  }
   function renderChat() {
     var chat = activeChat();
     if (chat && !chat.incognito && !chat._loaded) loadChatMessages(chat);
+    renderChatModelBar();
     var msgs = chat ? chat.messages : [];
     var empty = !msgs.length;
     $("greeting").hidden = !empty;
+    // A11: the custom theme background image shows on the greeting
+    // screen only (and only when a custom theme with an image is on).
+    var bgEl = $("customBg");
+    if (bgEl) bgEl.hidden = empty || !bgEl.style.backgroundImage;
     $("greetSub").textContent = chat && chat.incognito ? t("incognitoNote") : t("greetSub");
     $("messages").classList.toggle("has-content", !empty);
     $("chatTools").hidden = empty;
@@ -599,9 +811,12 @@
   function renderChips() {
     var chips = $("chips");
     if (!chips) return;
-    var defs = [["chipImage", "Buat gambar"], ["chipStory", "Tulis cerita"], ["chipStudy", "Bantu belajar"], ["chipPlan", "Buat rencana"], ["chipMockup", "Buatkan mockup"], ["chipBrainstorm", "Brainstorm ide"]];
+    if (!S.showChips) { chips.innerHTML = ""; return; }
+    // Mockup: 7 chips, including Translate. A chip sends the full
+    // prompt text, not the short label.
+    var defs = [["chipImage", "chipPromptImage"], ["chipStory", "chipPromptStory"], ["chipStudy", "chipPromptStudy"], ["chipPlan", "chipPromptPlan"], ["chipMockup", "chipPromptMockup"], ["chipBrainstorm", "chipPromptBrainstorm"], ["chipTranslate", "chipPromptTranslate"]];
     chips.innerHTML = defs.map(function (d) {
-      return '<button class="chip" type="button" data-chip="' + esc(d[1]) + '">' + esc(t(d[0])) + "</button>";
+      return '<button class="chip" type="button" data-chip="' + esc(t(d[1])) + '">' + esc(t(d[0])) + "</button>";
     }).join("");
     chips.querySelectorAll("[data-chip]").forEach(function (el) {
       el.addEventListener("click", function () {
@@ -643,10 +858,10 @@
       } else {
         var label = "";
         if (m.provider || m.model) {
-          var who = m.accountName || m.provider || "";
+          var who = m.accountName || t("unknownAccount");
           label = '<div class="msg-label"><span class="who">' + esc(t("answeredBy") + " " + who) + "</span>" +
             (m.model ? "<span>· " + esc(m.model) + "</span>" : "") +
-            (m.fallback ? "<span>· fallback</span>" : "") + "</div>";
+            (m.fallback ? "<span>· " + esc(t("fallbackTag")) + "</span>" : "") + "</div>";
         }
         var warn = "";
         if (m.quotaPercent != null && m.quotaPercent >= 80) {
@@ -747,7 +962,7 @@
     var attachmentIds = S.pendingAttachments.map(function (a) { return a.id; });
     chat.messages.push({ id: uid("m-"), role: "user", content: text, ts: Date.now(), attachments: S.pendingAttachments.slice() });
     input.value = ""; input.style.height = "auto";
-    var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: S.model, ts: Date.now() };
+    var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: effectiveChatModel(chat), ts: Date.now() };
     chat.messages.push(aiMsg);
     saveChats(); renderChat();
     S.sending = true;
@@ -776,15 +991,16 @@
       startAgentRun(text, chat, aiMsg, mode);
       return;
     }
+    var sendModel = effectiveChatModel(chat);
     var chatBody = chat.incognito ? {} : { chat_id: chat.id, attachment_ids: attachmentIds };
     if (S.apiMode === "responses") {
-      var respBody = { model: S.model, input: text };
+      var respBody = { model: sendModel, input: text };
       if (chatBody.chat_id) { respBody.chat_id = chatBody.chat_id; respBody.attachment_ids = chatBody.attachment_ids; }
       apiPost("/v1/responses", respBody).then(function (res) {
         var out = "";
         try { out = res.output[0].content[0].text || ""; } catch (e) { out = ""; }
-        aiMsg.content = out || "(empty response)";
-        aiMsg.model = res.model || S.model;
+        aiMsg.content = out || t("emptyResponse");
+        aiMsg.model = res.model || sendModel;
         aiMsg.provider = modelProvider(aiMsg.model);
         aiMsg.usage = res.usage || null;
         // Quota warning for /v1/responses: the server returns no account
@@ -804,7 +1020,7 @@
       });
       return;
     }
-    var chatPayload = { model: S.model, messages: history, stream: true };
+    var chatPayload = { model: sendModel, messages: history, stream: true };
     if (chatBody.chat_id) { chatPayload.chat_id = chatBody.chat_id; chatPayload.attachment_ids = chatBody.attachment_ids; }
     fetch("/v1/chat/completions", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -818,11 +1034,11 @@
       if (!res.body || !res.body.getReader) {
         // No streaming support in this environment: fall back to a
         // non-streaming call so the user still gets an answer.
-        var fallbackPayload = { model: S.model, messages: history, stream: false };
+        var fallbackPayload = { model: sendModel, messages: history, stream: false };
         if (chatBody.chat_id) { fallbackPayload.chat_id = chatBody.chat_id; fallbackPayload.attachment_ids = chatBody.attachment_ids; }
         return apiPost("/v1/chat/completions", fallbackPayload).then(function (r) {
           aiMsg.content = (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content) || "";
-          aiMsg.model = r.model || S.model;
+          aiMsg.model = r.model || sendModel;
           aiMsg.usage = r.usage || null;
           if (r.meguri) {
             aiMsg.provider = r.meguri.provider || aiMsg.provider;
@@ -993,7 +1209,7 @@
   function renderAgentCard(m) {
     var run = m.agentRun;
     if (!run) {
-      return '<div class="msg msg-ai"><div class="agent-card"><div class="agent-head">Agent Mode</div><p class="agent-done-txt">' + esc(t("agentRunning")) + "</p></div></div>";
+      return '<div class="msg msg-ai"><div class="agent-card"><div class="agent-head">' + esc(t("agentMode")) + '</div><p class="agent-done-txt">' + esc(t("agentRunning")) + "</p></div></div>";
     }
     var intro = run.auto_activated ? t("agentAutoOn") : t("agentManualOn");
     // Plan/step titles come from the server in Indonesian with a
@@ -1004,7 +1220,7 @@
     var hostName = hostNames[run.git_host] || run.git_host || "Git";
     var planTitle = (run.plan && run.plan.title_key) ? t(run.plan.title_key, { host: hostName }) : run.title;
     var html = '<div class="msg msg-ai"><div class="msg-text">' + esc(intro) + "</div>";
-    html += '<div class="agent-card"><div class="agent-head">Agent Mode · ' + esc(planTitle) +
+    html += '<div class="agent-card"><div class="agent-head">' + esc(t("agentMode")) + " · " + esc(planTitle) +
       '<span class="pill ' + (run.auto_activated ? "sub" : "ok") + '">' + esc(run.auto_activated ? t("agentModeAuto") : t("agentModeOn")) + "</span></div>";
     if (run.suspicious) {
       html += '<p class="notice" style="margin-top:10px">⚠ ' + esc(t("agentSuspicious")) + "</p>";
@@ -1053,7 +1269,7 @@
     chat.messages.forEach(function (m) {
       if (m.role === "agent") {
         var run = m.agentRun;
-        lines.push("## Agent Mode" + (run ? " · " + run.title : ""), "", run ? (run.result || run.status) : "", "");
+        lines.push("## " + t("agentMode") + (run ? " · " + run.title : ""), "", run ? (run.result || run.status) : "", "");
       } else if (m.role === "user") lines.push("## " + t("you"), "", m.content, "");
       else if (m.role === "error") lines.push("## " + t("answeredBy") + " (error)", "", m.content, "");
       else {
@@ -1409,9 +1625,9 @@
     else renderChat();
   }
   function renderAll() { renderChrome(); renderView(); }
-  function menuItem(icon, title, sub, hash) {
+  function menuItem(icon, title, sub, hash, color) {
     return '<button class="menu-item" type="button" data-go="' + esc(hash) + '">' +
-      '<span class="mi-ic">' + icon + "</span>" +
+      '<span class="mi-ic"' + (color ? ' style="background:' + esc(color) + '"' : "") + ">" + icon + "</span>" +
       '<span class="mi-tx"><b>' + esc(title) + "</b><span>" + esc(sub) + "</span></span>" +
       '<span class="mi-go">›</span></button>';
   }
@@ -1437,6 +1653,7 @@
       integrations: [t("integTitle"), renderIntegrationsPage],
       account: [t("accountTitle"), renderAccountPage],
       translator: [t("translatorTitle"), renderTranslatorPage],
+      conversation: [t("secConversation"), renderConversationPage],
       proxy: [t("proxyTitle"), renderProxyPage],
       compare: [t("compareTitle"), renderComparePage]
     };
@@ -1531,30 +1748,74 @@
     p.then(go).catch(function (err) { toast(t("errSend", { e: err.message })); });
   }
 
+  // A7: mockup groups — Akun (1), Provider (provider, kuota, biaya,
+  // fallback, translator), Koneksi (integrasi, jaringan), Chat
+  // (percakapan, memori, hemat), Aplikasi (tampilan, data, tentang).
+  // A8: the Remaining Quota tile shows remaining tokens, not used.
   function renderSettingsMenu(body) {
-    var q = S.quota ? (S.quota.total_used || 0) : 0;
     var spent = S.budget ? (S.budget.spent || 0) : 0;
     var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" }[S.lang];
     var ver = S.health ? (S.health.version || "v0.3.0-dev") : "v0.3.0-dev";
+    var quotaSub;
+    if (S.quota && (S.quota.total_limit || 0) > 0) {
+      quotaSub = t("secQuotaSub", { n: fmtNum(Math.max(0, S.quota.total_limit - (S.quota.total_used || 0))) });
+    } else {
+      quotaSub = t("secQuotaSubUnknown");
+    }
+    var group = function (title, items) {
+      return '<p class="menu-group">' + esc(title) + '</p><div class="menu-card">' + items.join("") + "</div>";
+    };
     body.innerHTML =
-      '<p class="menu-group">' + esc(t("groupAccounts")) + "</p>" +
-      menuItem("👤", t("secAccount"), t("secAccountSub"), "#/settings/account") +
-      menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: providerCount() }), "#/settings/providers") +
-      menuItem("📊", t("secQuota"), t("secQuotaSub", { n: fmtNum(q) }), "#/settings/quota") +
-      menuItem("💰", t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget") +
-      '<p class="menu-group">' + esc(t("groupRouter")) + "</p>" +
-      menuItem("🔄", t("secRotation"), t("secRotationSub", { n: providerCount() }), "#/settings/rotation") +
-      menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator") +
-      '<p class="menu-group">' + esc(t("groupConnections")) + "</p>" +
-      menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations") +
-      menuItem("🛡", t("secProxy"), t("secProxySub"), "#/settings/proxy") +
-      '<p class="menu-group">' + esc(t("groupChat")) + "</p>" +
-      menuItem("🧠", t("secMemory"), t("secMemorySub"), "#/settings/memory") +
-      menuItem("🪶", t("secTokenSaver"), t("secTokenSaverSub"), "#/settings/tokensaver") +
-      '<p class="menu-group">' + esc(t("groupApp")) + "</p>" +
-      menuItem("🎨", t("secAppearance"), t("secAppearanceSub", { l: langName }), "#/settings/appearance") +
-      menuItem("💾", t("secData"), t("secDataSub"), "#/settings/data") +
-      menuItem("ℹ️", t("secAbout"), t("secAboutSub", { v: ver }), "#/settings/about");
+      group(t("groupAccounts"), [
+        menuItem("👤", t("secAccount"), t("secAccountSub"), "#/settings/account", "#5856d6")
+      ]) +
+      group(t("groupProvider"), [
+        menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: providerCount() }), "#/settings/providers", "#007aff"),
+        menuItem("📊", t("secQuota"), quotaSub, "#/settings/quota", "#ff9500"),
+        menuItem("💰", t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget", "#34c759"),
+        menuItem("🔄", t("secRotation"), t("secRotationSub", { n: providerCount() }), "#/settings/rotation", "#5ac8fa"),
+        menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator", "#af52de")
+      ]) +
+      group(t("groupConnections"), [
+        menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations", "#3a3a3c"),
+        menuItem("🛡", t("secProxy"), t("secProxySub"), "#/settings/proxy", "#0a84ff")
+      ]) +
+      group(t("groupChat"), [
+        menuItem("💬", t("secConversation"), t("secConversationSub"), "#/settings/conversation", "#ff2d55"),
+        menuItem("🧠", t("secMemory"), t("secMemorySub"), "#/settings/memory", "#bf5af2"),
+        menuItem("🪶", t("secTokenSaver"), t("secTokenSaverSub"), "#/settings/tokensaver", "#00c7be")
+      ]) +
+      group(t("groupApp"), [
+        menuItem("🎨", t("secAppearance"), t("secAppearanceSub", { l: langName }), "#/settings/appearance", "#64d2ff"),
+        menuItem("💾", t("secData"), t("secDataSub"), "#/settings/data", "#8e8e93"),
+        menuItem("ℹ️", t("secAbout"), t("secAboutSub", { v: ver }), "#/settings/about", "#5856d6")
+      ]);
+  }
+  // A7: Conversation page (mockup "Percakapan"): suggestions toggle
+  // (real, local), voice choice (stored locally, honestly noted as
+  // not wired yet), language shortcut to the same setting as
+  // Appearance & Language.
+  function renderConversationPage(body) {
+    var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" };
+    body.innerHTML =
+      '<div class="card"><div class="row between"><span><b>' + esc(t("suggestionsTitle")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("suggestionsSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="convChips"' + (S.showChips ? " checked" : "") + '><span class="tr"></span></label></div></div>' +
+      '<div class="card"><h2>' + esc(t("convVoice")) + '</h2><p>' + esc(t("convVoiceSub")) + '</p>' +
+      '<label class="fld"><span>' + esc(t("convVoice")) + '</span><select class="input" id="convVoiceSel">' +
+      [["sakura", "Sakura"], ["yoru", "Yoru"], ["sora", "Sora"]].map(function (v) {
+        return '<option value="' + v[0] + '"' + (S.chatVoice === v[0] ? " selected" : "") + ">" + esc(v[1]) + "</option>";
+      }).join("") + '</select></label><p class="notice info" style="margin-top:10px">' + esc(t("convVoiceNote")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("langTitle")) + "</h2><p>" + esc(t("convLangNote")) + '</p><div class="row"><div class="seg">' +
+      ["en", "id", "ja"].map(function (l) {
+        return '<button type="button" data-lang="' + l + '"' + (S.lang === l ? ' class="on"' : "") + ">" + esc(langName[l]) + "</button>";
+      }).join("") + "</div></div></div>";
+    $("convChips").addEventListener("change", function (e) {
+      S.showChips = e.target.checked; LS.set("meguri.chips", S.showChips); renderChips();
+    });
+    $("convVoiceSel").addEventListener("change", function (e) { S.chatVoice = e.target.value; LS.set("meguri.chatVoice", S.chatVoice); });
+    body.querySelectorAll("[data-lang]").forEach(function (b) {
+      b.addEventListener("click", function () { setLang(b.getAttribute("data-lang")); });
+    });
   }
 
   /* ---------------- providers list ---------------- */
@@ -2011,7 +2272,13 @@
     html += "</div>";
     html += '<div class="card"><h2>' + esc(t("budgetFx")) + "</h2>";
     if (fxRate) {
-      html += "<p>USD → IDR: <b>" + esc(fmtNum(fxRate.usd_idr || 0)) + "</b> · USD → JPY: <b>" + esc(fmtNum(fxRate.usd_jpy || 0)) + "</b></p>" +
+      var cur = window.MEGURI_CURRENCY[S.lang] || "USD";
+      var rateLine;
+      if (cur === "IDR" && fxRate.usd_idr) rateLine = t("fxRateLine", { cur: "IDR", r: fmtNum(fxRate.usd_idr) });
+      else if (cur === "JPY" && fxRate.usd_jpy) rateLine = t("fxRateLine", { cur: "JPY", r: fmtNum(fxRate.usd_jpy) });
+      else if (cur === "USD") rateLine = t("fxBase");
+      else rateLine = t("fxRateUnknown");
+      html += "<p>" + esc(rateLine) + "</p>" +
         "<p>" + esc(t("fxSource", { s: fxRate.source || "—" })) + " · " + esc(t("fxFetched", { d: fmtDate(fxRate.fetched) })) + "</p>" +
         (fxRate.stale ? '<p class="notice">⚠ ' + esc(t("budgetFxStale")) + "</p>" : "") +
         '<p class="notice info">' + esc(t("offline")) + "</p>";
@@ -2388,12 +2655,16 @@
       '<input type="color" id="paletteCustom" value="' + esc(S.palette || "#b8326a") + '" style="width:40px;height:40px;border:0;background:none;padding:0"></label>' +
       '<button class="btn small" type="button" id="paletteReset">' + esc(t("paletteReset")) + "</button></div></div>";
     html += '<div class="card"><h2>' + esc(t("customThemes")) + "</h2><p>" + esc(t("customNote")) + "</p><div id=\"themeList\"></div>" +
-      '<div class="row"><button class="btn" type="button" id="themeNewBtn">＋ ' + esc(t("customNew")) + "</button></div>" +
+      '<div class="row"><button class="btn" type="button" id="themeNewBtn">＋ ' + esc(t("customNew")) + "</button>" +
+      '<button class="btn" type="button" id="themeExportBtn">' + esc(t("customExport")) + "</button>" +
+      '<label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">' + esc(t("customImport")) + '<input type="file" id="themeImportFile" accept="application/json,.json" hidden></label></div>' +
+      '<p id="themeIoMsg" style="font-size:13px"></p>' +
       '<div id="themeBuilder"></div></div>';
     html += '<div class="card"><h2>' + esc(t("logoTitle")) + "</h2><p>" + esc(t("logoSub")) + "</p>" +
       '<div class="row"><div class="theme-preview" style="background:#fff8f6;color:#331c26"><b>Sakura · ' + esc(t("themeSakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div>" +
       '<div class="theme-preview" style="background:#17101a;color:#f7e8ee"><b>Yozakura · ' + esc(t("themeYozakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div></div></div>";
-    html += '<div class="card"><h2>' + esc(t("suggestionsTitle")) + "</h2><p>" + esc(t("suggestionsSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" checked disabled><span class="tr"></span></label></div></div>';
+    // (A18) The dead "Start with suggestions" card lived here; the
+    // working suggestions toggle is now in Settings > Conversation.
     body.innerHTML = html;
     body.querySelectorAll("[data-lang]").forEach(function (b) {
       b.addEventListener("click", function () { setLang(b.getAttribute("data-lang")); });
@@ -2410,6 +2681,32 @@
     $("paletteReset").addEventListener("click", function () { S.palette = null; applyTheme(); renderPage(); });
     renderThemeList();
     $("themeNewBtn").addEventListener("click", function () { builderEdit = null; renderThemeBuilder(); });
+    $("themeExportBtn").addEventListener("click", function () {
+      download("meguri-themes.json", JSON.stringify(S.customThemes, null, 2), "application/json");
+      toast(t("customExported"));
+    });
+    $("themeImportFile").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      var r = new FileReader();
+      r.onload = function () {
+        try {
+          var data = JSON.parse(r.result);
+          var list = Array.isArray(data) ? data : (data.themes || null);
+          if (!list || !list.every(function (x) { return x && typeof x.name === "string" && x.light && x.dark; })) throw new Error("bad file");
+          list.forEach(function (x) {
+            var idx = -1;
+            S.customThemes.forEach(function (y, i) { if (y.name === x.name) idx = i; });
+            if (idx >= 0) S.customThemes[idx] = x; else S.customThemes.push(x);
+          });
+          LS.set("meguri.themes.custom.v1", S.customThemes);
+          $("themeIoMsg").textContent = t("customImported");
+          renderPage();
+        } catch (err) { $("themeIoMsg").textContent = t("customImportFail"); }
+      };
+      r.readAsText(f);
+      e.target.value = "";
+    });
   }
   function renderThemeList() {
     var box = $("themeList");
@@ -2486,7 +2783,7 @@
     $("tbBg").addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
-      if (f.size > 500 * 1024) { toast("File too large (max 500 KB)"); return; }
+      if (f.size > 500 * 1024) { toast(t("fileTooLarge", { n: 500 })); return; }
       var r = new FileReader();
       r.onload = function () { box._bgImage = r.result; toast(t("customSaved")); };
       r.readAsDataURL(f);
@@ -2900,6 +3197,19 @@
   }
 
   /* ---------------- drawer / events / boot ---------------- */
+  // A1: desktop rail — 76px, only logo + action icons visible. The
+  // sidebar starts collapsed (rail) on desktop; the choice persists
+  // per device. On mobile the rail class does nothing (drawer rules).
+  function isRail() { return document.querySelector(".app").classList.contains("rail"); }
+  function setRail(on) {
+    document.querySelector(".app").classList.toggle("rail", !!on);
+    S.rail = !!on; LS.set("meguri.sidebar.rail", S.rail);
+  }
+  function applyRailDefault() {
+    var desktop = window.matchMedia("(min-width: 861px)").matches;
+    var on = S.rail !== null ? !!S.rail : desktop;
+    document.querySelector(".app").classList.toggle("rail", desktop && on);
+  }
   function closeDrawer() {
     document.querySelector(".app").classList.remove("side-open");
     $("scrim").hidden = true;
@@ -2909,9 +3219,10 @@
     $("scrim").hidden = false;
   }
   function wireEvents() {
-    $("btnMenu").addEventListener("click", function () {
+    $("btnMenu").addEventListener("click", function (e) {
+      e.stopPropagation();
       if (window.matchMedia("(max-width: 860px)").matches) openDrawer();
-      else document.querySelector(".app").classList.toggle("side-collapsed");
+      else setRail(!isRail());
     });
     $("sideClose").addEventListener("click", closeDrawer);
     $("scrim").addEventListener("click", closeDrawer);
@@ -2919,11 +3230,9 @@
     $("btnNewTask").addEventListener("click", function () { newChat(true); closeDrawer(); });
     $("btnCompare").addEventListener("click", function () { location.hash = "#/compare"; closeDrawer(); });
     $("btnNewIncognito").addEventListener("click", function () { newChat(false, true); closeDrawer(); });
-    $("btnSettings").addEventListener("click", function () { goSettings(); closeDrawer(); });
-    $("btnThemeQuick").addEventListener("click", cycleTheme);
     $("btnThemeTop").addEventListener("click", cycleTheme);
-    $("btnLangQuick").addEventListener("click", cycleLang);
     $("btnLangTop").addEventListener("click", cycleLang);
+    $("sideSearch").addEventListener("input", function (e) { S.sideSearch = e.target.value; renderSidebar(); });
     $("modelBtn").addEventListener("click", function (e) {
       e.stopPropagation();
       var menu = $("modelMenu");
@@ -2936,6 +3245,14 @@
         menu.hidden = true; $("modelBtn").setAttribute("aria-expanded", "false");
       }
       if (!$("attachSheet").hidden && !$("attachSheet").contains(e.target) && e.target !== $("btnAttach")) $("attachSheet").hidden = true;
+      // A2: click-outside closes the desktop sidebar (back to the rail).
+      // Clicks inside the sidebar, on the menu button, or on mobile
+      // (drawer + scrim) are not a click-outside.
+      if (window.matchMedia("(min-width: 861px)").matches && !isRail()) {
+        var inSidebar = e.target.closest && e.target.closest("#sidebar");
+        var onMenuBtn = e.target.closest && e.target.closest("#btnMenu");
+        if (!inSidebar && !onMenuBtn && e.target.closest && e.target.closest(".main")) setRail(true);
+      }
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") { $("modelMenu").hidden = true; $("attachSheet").hidden = true; closeDrawer(); }
@@ -3027,12 +3344,13 @@
     });
     window.addEventListener("hashchange", renderView);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
-      if (S.theme === "system") { applyTheme(); renderChrome(); }
+      if (S.theme === "system" || S.theme.indexOf("custom:") === 0) { applyTheme(); renderChrome(); }
     });
     setInterval(function () { if (!S.sending) refreshLive(); }, 30000);
   }
   function boot() {
     applyTheme();
+    applyRailDefault();
     wireEvents();
     renderChrome();
     if (!S.activeChatId && S.chats.length) S.activeChatId = S.chats[0].id;

@@ -20,8 +20,7 @@
     <div class="side-head">
       <span class="brand">
         <img class="brand-logo" src="icons/meguri-logo-light.webp" alt="Meguri logo" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp">
-        <span class="brand-name">Meguri</span>
-        <span class="brand-jp">めぐり</span>
+        <span class="brand-text"><span class="brand-name">Meguri</span><span class="brand-sub" id="brandSub"></span></span>
       </span>
       <button id="sideClose" class="icon-btn only-mobile" type="button" aria-label="Close sidebar">✕</button>
     </div>
@@ -31,24 +30,21 @@
       <button id="btnCompare" class="btn block" type="button"></button>
       <button id="btnNewIncognito" class="btn block" type="button"></button>
     </div>
-    <nav id="chatList" class="chat-list" aria-label="Chats"></nav>
-    <div class="side-foot">
-      <button id="btnSettings" class="btn block" type="button"></button>
-      <div class="side-foot-row">
-        <button id="btnThemeQuick" class="btn small" type="button" aria-label="Theme"></button>
-        <button id="btnLangQuick" class="btn small" type="button" aria-label="Language"></button>
-      </div>
-      <p class="side-version" id="sideVersion"></p>
+    <div class="side-search">
+      <input id="sideSearch" class="input" type="search" autocomplete="off" aria-label="Search chats">
     </div>
+    <nav id="chatList" class="chat-list" aria-label="Chats"></nav>
+    <div class="side-foot" id="sideFoot"></div>
   </aside>
   <div id="scrim" class="scrim" hidden></div>
 
   <!-- Main column -->
   <main class="main">
     <header class="topbar">
-      <button id="btnMenu" class="icon-btn only-mobile" type="button" aria-label="Menu">☰</button>
+      <button id="btnMenu" class="icon-btn" type="button" aria-label="Menu">☰</button>
       <button id="modelBtn" class="model-btn" type="button" aria-haspopup="true" aria-expanded="false">
-        <span class="model-btn-name" id="modelBtnName">auto</span>
+        <span class="model-btn-name" id="modelBtnName">Meguri</span>
+        <span class="model-btn-sub" id="modelBtnSub">auto</span>
         <span class="quota-chip" id="quotaChip" hidden></span>
         <span class="caret">▾</span>
       </button>
@@ -59,8 +55,10 @@
       <div id="modelMenu" class="model-menu" hidden></div>
     </header>
 
+    <div id="customBg" class="custom-bg" aria-hidden="true" hidden></div>
     <!-- Chat view -->
     <section id="viewChat" class="view view-chat">
+      <div id="chatModelBar" class="chat-model-bar" hidden></div>
       <div id="greeting" class="greeting" hidden>
         <div class="petals" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         <img class="greet-logo" src="icons/meguri-logo-light.webp" alt="" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp">
