@@ -100,14 +100,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/responses", s.handleResponses)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
-	mux.HandleFunc("POST /v1/embeddings", s.handleUnsupported(providers.CapEmbedding))
+	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /v1/images/generations", s.handleImages)
-	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleUnsupported(providers.CapAudio))
+	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleTranscriptions)
 	mux.HandleFunc("POST /v1/audio/speech", s.handleSpeech)
 	mux.HandleFunc("POST /v1/videos", s.handleVideos)
 	mux.HandleFunc("GET /v1/videos/{id}", s.handleVideoStatus)
 	mux.HandleFunc("POST /v1/search", s.handleUnsupported(providers.CapSearch))
-	mux.HandleFunc("POST /v1/fetch", s.handleUnsupported(providers.CapFetch))
+	mux.HandleFunc("POST /v1/fetch", s.handleFetch)
 	// Dashboard API.
 	mux.HandleFunc("GET /api/v3/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v3/providers", s.handleProviders)
@@ -161,6 +161,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/agent/integrations", s.handleAgentConnect)
 	mux.HandleFunc("DELETE /api/v3/agent/integrations/{host}", s.handleAgentDisconnect)
 	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/test", s.handleAgentTestIntegration)
+	mux.HandleFunc("GET /api/v3/agent/integrations/{host}/issues", s.handleAgentListIssues)
+	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/pulls", s.handleAgentCreatePR)
+	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/oauth/start", s.handleAgentGitOAuthStart)
+	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/oauth/callback", s.handleAgentGitOAuthCallback)
 	// OAuth login flows (v0.3.0, Gap 2): browser PKCE start +
 	// paste-callback fallback, device flow start/poll/QR.
 	mux.HandleFunc("POST /api/v3/oauth/start", s.handleOAuthStart)
@@ -356,15 +360,15 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.Engine.Chat(ctx, model, chatReq)
 	if err != nil {
-		s.persistAssistantMessage(ctx, req.ChatID, "error", err.Error(), "", "", model)
+		s.persistAssistantMessage(ctx, req.ChatID, "error", err.Error(), "", "", model, providers.Usage{}, -1)
 		s.writeRouterError(w, err)
 		return
 	}
 	if len(res.Tries) > 0 {
 		last := res.Tries[len(res.Tries)-1]
-		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model)
+		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	} else {
-		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
+		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	}
 	// Front-AI auto-write: candidate facts from the user's message
 	// AND the assistant's reply become unreviewed proposals (never
@@ -452,7 +456,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 		return nil
 	})
 	if err != nil {
-		s.persistAssistantMessage(r.Context(), chatID, "error", err.Error(), "", "", model)
+		s.persistAssistantMessage(r.Context(), chatID, "error", err.Error(), "", "", model, providers.Usage{}, -1)
 		flush(map[string]any{"error": map[string]any{"code": "upstream_error", "message": err.Error()}})
 		return
 	}
@@ -461,9 +465,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 	content := streamed.String()
 	if len(res.Tries) > 0 {
 		last := res.Tries[len(res.Tries)-1]
-		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, last.AccountID, res.Response.Model)
+		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, last.AccountID, res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	} else {
-		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, "", res.Response.Model)
+		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, "", res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	}
 	// Front-AI auto-write (same as the non-stream path).
 	s.extractMemoryProposals(r.Context(), lastUserContent(chatReq.Messages), content)
@@ -517,15 +521,15 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	_ = s.persistUserMessage(r.Context(), req.ChatID, userContent, req.AttachmentIDs)
 	res, err := s.Engine.Chat(r.Context(), model, providers.ChatRequest{Model: model, Messages: messages})
 	if err != nil {
-		s.persistAssistantMessage(r.Context(), req.ChatID, "error", err.Error(), "", "", model)
+		s.persistAssistantMessage(r.Context(), req.ChatID, "error", err.Error(), "", "", model, providers.Usage{}, -1)
 		s.writeRouterError(w, err)
 		return
 	}
 	if len(res.Tries) > 0 {
 		last := res.Tries[len(res.Tries)-1]
-		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model)
+		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	} else {
-		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
+		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model, res.Response.Usage, s.quotaPercentFor(res))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":     "resp-" + newRequestID(),
@@ -636,9 +640,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 // for the other service kinds exist so clients get an honest answer
 // instead of a 404: 400 when no connected provider offers the
 // capability at all, 501 when one does but the backend is not wired
-// yet (a later slice adds the backend method). Image, speech and
-// video are wired (see media.go); embeddings, search and fetch are
-// still 501s.
+// yet (a later slice adds the backend method). Image, speech, video,
+// embeddings, transcriptions and fetch are wired (see media.go);
+// search is still a 501: no connected provider offers a search
+// backend, and Meguri does not invent one.
 func (s *Server) handleUnsupported(cap providers.Capability) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		for _, a := range s.Accounts.Enabled() {

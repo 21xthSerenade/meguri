@@ -3,11 +3,13 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/providers"
 )
 
@@ -205,6 +207,144 @@ func (s *Server) handleVideos(w http.ResponseWriter, r *http.Request) {
 		"model":    req.Model,
 		"provider": acct.ProviderID,
 	})
+}
+
+// firstEmbeddingAccount returns the first enabled account whose
+// provider can embed text (OpenAI-compatible providers).
+func (s *Server) firstEmbeddingAccount() (*accounts.Account, providers.EmbeddingBackend) {
+	for _, a := range s.Accounts.Enabled() {
+		if a.Provider == nil {
+			continue
+		}
+		if b, ok := a.Provider.(*providers.Base); ok {
+			if eb, ok := b.EmbeddingBackend(); ok {
+				return a, eb
+			}
+		}
+	}
+	return nil, nil
+}
+
+// firstTranscriptionAccount returns the first enabled account whose
+// provider can transcribe audio (OpenAI-compatible providers).
+func (s *Server) firstTranscriptionAccount() (*accounts.Account, providers.TranscriptionBackend) {
+	for _, a := range s.Accounts.Enabled() {
+		if a.Provider == nil {
+			continue
+		}
+		if b, ok := a.Provider.(*providers.Base); ok {
+			if tb, ok := b.TranscriptionBackend(); ok {
+				return a, tb
+			}
+		}
+	}
+	return nil, nil
+}
+
+type embeddingsRequest struct {
+	Input any    `json:"input"` // string or []string
+	Model string `json:"model"`
+}
+
+// handleEmbeddings serves POST /v1/embeddings (D4.1): any
+// OpenAI-compatible provider account can serve it; with no such
+// account it answers 400.
+func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	var req embeddingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	acct, backend := s.firstEmbeddingAccount()
+	if backend == nil {
+		writeError(w, http.StatusBadRequest, "unsupported_capability", "no connected provider offers text embeddings (connect an OpenAI-compatible provider)")
+		return
+	}
+	embReq := providers.EmbeddingRequest{Model: req.Model}
+	switch v := req.Input.(type) {
+	case string:
+		embReq.Input = v
+	case []any:
+		for _, item := range v {
+			if str, ok := item.(string); ok {
+				embReq.Inputs = append(embReq.Inputs, str)
+			}
+		}
+	}
+	if embReq.Input == "" && len(embReq.Inputs) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "input is required")
+		return
+	}
+	out, err := backend.Embed(r.Context(), embReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list", "model": out.Model, "data": out.Data,
+		"provider": acct.ProviderID,
+		"usage": map[string]any{
+			"prompt_tokens": out.Usage.PromptTokens, "total_tokens": out.Usage.TotalTokens,
+		},
+	})
+}
+
+// handleTranscriptions serves POST /v1/audio/transcriptions (D4.1):
+// multipart form with a "file" field and optional "model"/"language".
+func (s *Server) handleTranscriptions(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "multipart form with a file field is required: "+err.Error())
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "file field is required")
+		return
+	}
+	defer file.Close()
+	audio, err := io.ReadAll(file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "could not read audio file: "+err.Error())
+		return
+	}
+	_, backend := s.firstTranscriptionAccount()
+	if backend == nil {
+		writeError(w, http.StatusBadRequest, "unsupported_capability", "no connected provider offers audio transcription (connect an OpenAI-compatible provider)")
+		return
+	}
+	out, err := backend.Transcribe(r.Context(), providers.TranscriptionRequest{
+		Audio: audio, Filename: header.Filename,
+		Model: r.FormValue("model"), Language: r.FormValue("language"),
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": out.Text})
+}
+
+// handleFetch serves POST /v1/fetch (D4.1): GET a public page and
+// return its extracted text, using the same fetch logic as Agent
+// Mode's fetch_page (private IPs blocked, 1 MB cap). This is a
+// text fetch, not a rendered browser.
+func (s *Server) handleFetch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.URL) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "url is required")
+		return
+	}
+	text, err := agent.FetchPage(r.Context(), req.URL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": req.URL, "text": text})
 }
 
 // handleVideoStatus serves GET /v1/videos/{id}: the id is

@@ -513,6 +513,63 @@ func (b *Base) VideoBackend() (VideoBackend, bool) {
 	return vb, ok
 }
 
+// EmbeddingRequest is one POST /v1/embeddings request.
+type EmbeddingRequest struct {
+	Input  string // single text input; use Inputs for a batch
+	Inputs []string
+	Model  string // "" means the provider default embedding model
+}
+
+// EmbeddingResponse is the OpenAI-shaped embeddings answer.
+type EmbeddingResponse struct {
+	Model string
+	Data  []struct {
+		Embedding []float64 `json:"embedding"`
+		Index     int       `json:"index"`
+	} `json:"data"`
+	Usage Usage
+}
+
+// EmbeddingBackend is implemented by backends that can embed text
+// (OpenAI-compatible providers: POST {base}/embeddings).
+type EmbeddingBackend interface {
+	Embed(ctx context.Context, req EmbeddingRequest) (EmbeddingResponse, error)
+}
+
+// TranscriptionRequest is one POST /v1/audio/transcriptions request.
+type TranscriptionRequest struct {
+	Audio    []byte // raw audio bytes
+	Filename string // e.g. "audio.mp3"; "" defaults to "audio.wav"
+	Model    string // "" means the provider default STT model
+	Language string // BCP-47, "" means auto-detect
+}
+
+// TranscriptionResponse is the transcribed text.
+type TranscriptionResponse struct {
+	Text string
+}
+
+// TranscriptionBackend is implemented by backends that can transcribe
+// audio (OpenAI-compatible providers: multipart POST
+// {base}/audio/transcriptions).
+type TranscriptionBackend interface {
+	Transcribe(ctx context.Context, req TranscriptionRequest) (TranscriptionResponse, error)
+}
+
+// EmbeddingBackend returns the embedding backend when this provider
+// has one (OpenAI-compatible providers); false otherwise.
+func (b *Base) EmbeddingBackend() (EmbeddingBackend, bool) {
+	eb, ok := b.backend.(EmbeddingBackend)
+	return eb, ok
+}
+
+// TranscriptionBackend returns the transcription backend when this
+// provider has one (OpenAI-compatible providers); false otherwise.
+func (b *Base) TranscriptionBackend() (TranscriptionBackend, bool) {
+	tb, ok := b.backend.(TranscriptionBackend)
+	return tb, ok
+}
+
 // Health reports the honest connection state: Disabled, No key yet,
 // Key rejected (last error was 401/403), Not connected (other failure),
 // or Ready (a call succeeded).

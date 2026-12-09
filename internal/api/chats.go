@@ -23,6 +23,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/db"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/router"
 )
 
 // SetChat wires the chat service after construction. Nil means chat
@@ -55,11 +56,19 @@ func chatMessageToJSON(m db.ChatMessage) map[string]any {
 	if atts == nil {
 		atts = []string{}
 	}
+	// A5: usage + quota percent persist on the message, so the
+	// quota warning and token counts survive a reload. quota_percent
+	// -1 means unknown (no limit reported).
 	return map[string]any{
 		"id": m.ID, "chat_id": m.ChatID, "role": m.Role, "content": m.Content,
 		"provider": m.Provider, "account_id": m.AccountID, "model": m.Model,
 		"attachments": atts, "pinned": m.Pinned,
-		"created_at": m.CreatedAt.Format("2006-01-02T15:04:05Z"),
+		"usage": map[string]any{
+			"prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens,
+			"total_tokens": m.TotalTokens,
+		},
+		"quota_percent": m.QuotaPercent,
+		"created_at":    m.CreatedAt.Format("2006-01-02T15:04:05Z"),
 	}
 }
 
@@ -589,17 +598,30 @@ func (s *Server) persistUserMessage(ctx context.Context, chatID, content string,
 	return m.ID
 }
 
-// persistAssistantMessage saves the assistant (or error) turn.
-func (s *Server) persistAssistantMessage(ctx context.Context, chatID, role, content, provider, accountID, model string) {
+// persistAssistantMessage saves the assistant (or error) turn,
+// including the real token usage and quota percent at serve time
+// (A5), so the warning and counts survive a reload.
+func (s *Server) persistAssistantMessage(ctx context.Context, chatID, role, content, provider, accountID, model string, usage providers.Usage, quotaPercent float64) {
 	if s.Chat == nil || strings.TrimSpace(chatID) == "" {
 		return
 	}
 	if _, err := s.Chat.AddMessage(ctx, db.ChatMessage{
 		ChatID: chatID, Role: role, Content: content,
 		Provider: provider, AccountID: accountID, Model: model,
+		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens,
+		TotalTokens: usage.TotalTokens, QuotaPercent: quotaPercent,
 	}); err != nil {
 		s.Logger.Warn("persist assistant message failed", observability.F("err", err))
 	}
+}
+
+// quotaPercentFor returns the serving account's quota percent for a
+// router result (-1 when no account served or no limit is known).
+func (s *Server) quotaPercentFor(res router.Result) float64 {
+	if s.Engine == nil || s.Engine.Quota == nil || len(res.Tries) == 0 {
+		return -1
+	}
+	return s.Engine.Quota.Get(res.Tries[len(res.Tries)-1].AccountID).Percent()
 }
 
 // withAttachmentContext augments the last user turn of msgs with the

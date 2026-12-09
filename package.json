@@ -1,1 +1,52 @@
-{"author":"21xthSerenade","bin":{"meguri":"npm/run.js"},"bugs":{"url":"https://github.com/21xthSerenade/meguri/issues"},"cpu":["x64","arm64"],"description":"Meguri — a lightweight, self-hosted AI router. One small binary speaks the OpenAI chat-completions API and routes each request across OpenAI, Gemini, Groq, Anthropic and more, with automatic failover and key rotation. Your keys never leave your machine.","engines":{"node":">=18"},"files":["npm/","README.md","LICENSE","THIRD_PARTY_NOTICES.md"],"homepage":"https://github.com/21xthSerenade/meguri#readme","keywords":["ai","llm","router","openai","gemini","groq","anthropic","proxy","chat","localhost"],"license":"MIT","name":"meguri","os":["darwin","linux","win32"],"repository":{"type":"git","url":"https://github.com/21xthSerenade/meguri"},"scripts":{"postinstall":"node npm/install.js","test":"node --test \"npm/test/*.test.js\""},"version":"0.3.0"}
+{
+  "author": "21xthSerenade",
+  "bin": {
+    "meguri": "npm/run.js"
+  },
+  "bugs": {
+    "url": "https://github.com/21xthSerenade/meguri/issues"
+  },
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "description": "Meguri — a lightweight, self-hosted AI router. One small binary speaks the OpenAI chat-completions API and routes each request across OpenAI, Gemini, Groq, Anthropic and more, with automatic failover and key rotation. Your keys never leave your machine.",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "npm/",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "homepage": "https://github.com/21xthSerenade/meguri#readme",
+  "keywords": [
+    "ai",
+    "llm",
+    "router",
+    "openai",
+    "gemini",
+    "groq",
+    "anthropic",
+    "proxy",
+    "chat",
+    "localhost"
+  ],
+  "license": "MIT",
+  "name": "meguri",
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/21xthSerenade/meguri"
+  },
+  "scripts": {
+    "postinstall": "node npm/install.js",
+    "test": "node --test npm/test/download.test.js"
+  },
+  "version": "0.3.0"
+}

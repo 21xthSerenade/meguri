@@ -41,7 +41,15 @@ type ChatMessage struct {
 	Model       string
 	Attachments []string
 	Pinned      bool
-	CreatedAt   time.Time
+	// Usage + quota at serve time (A5, migration 0013): the real
+	// token counts from the provider response, and the serving
+	// account's quota percent (-1 = unknown, no limit reported).
+	// Stored so the quota warning and token counts survive reload.
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	QuotaPercent     float64
+	CreatedAt        time.Time
 }
 
 // Attachment is one uploaded file (row in attachments). Path is the
@@ -229,9 +237,9 @@ func (d *DB) RestoreMessage(ctx context.Context, m ChatMessage) error {
 		created = nowUTC()
 	}
 	_, err = d.sql.ExecContext(ctx, `
-		INSERT OR IGNORE INTO messages (id, chat_id, role, content, provider, account_id, model, attachments, pinned, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChatID, m.Role, m.Content, m.Provider, m.AccountID, m.Model, string(attJSON), boolToInt(m.Pinned), created)
+		INSERT OR IGNORE INTO messages (id, chat_id, role, content, provider, account_id, model, attachments, pinned, prompt_tokens, completion_tokens, total_tokens, quota_percent, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChatID, m.Role, m.Content, m.Provider, m.AccountID, m.Model, string(attJSON), boolToInt(m.Pinned), m.PromptTokens, m.CompletionTokens, m.TotalTokens, m.QuotaPercent, created)
 	if err != nil {
 		return fmt.Errorf("db: restore message %q: %w", m.ID, err)
 	}
@@ -257,9 +265,9 @@ func (d *DB) CreateMessage(ctx context.Context, m ChatMessage) (ChatMessage, err
 	}
 	now := nowUTC()
 	_, err = d.sql.ExecContext(ctx, `
-		INSERT INTO messages (id, chat_id, role, content, provider, account_id, model, attachments, pinned, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChatID, m.Role, m.Content, m.Provider, m.AccountID, m.Model, string(attJSON), boolToInt(m.Pinned), now)
+		INSERT INTO messages (id, chat_id, role, content, provider, account_id, model, attachments, pinned, prompt_tokens, completion_tokens, total_tokens, quota_percent, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChatID, m.Role, m.Content, m.Provider, m.AccountID, m.Model, string(attJSON), boolToInt(m.Pinned), m.PromptTokens, m.CompletionTokens, m.TotalTokens, m.QuotaPercent, now)
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("db: create message %q: %w", m.ID, err)
 	}
@@ -273,7 +281,7 @@ func (d *DB) CreateMessage(ctx context.Context, m ChatMessage) (ChatMessage, err
 // ListMessages returns a chat's messages in creation order.
 func (d *DB) ListMessages(ctx context.Context, chatID string) ([]ChatMessage, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, chat_id, role, content, provider, account_id, model, attachments, pinned, created_at
+		SELECT id, chat_id, role, content, provider, account_id, model, attachments, pinned, prompt_tokens, completion_tokens, total_tokens, quota_percent, created_at
 		FROM messages WHERE chat_id = ? ORDER BY rowid`, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("db: list messages: %w", err)
@@ -284,7 +292,7 @@ func (d *DB) ListMessages(ctx context.Context, chatID string) ([]ChatMessage, er
 		var m ChatMessage
 		var pinned int
 		var attJSON, created string
-		if err := rows.Scan(&m.ID, &m.ChatID, &m.Role, &m.Content, &m.Provider, &m.AccountID, &m.Model, &attJSON, &pinned, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChatID, &m.Role, &m.Content, &m.Provider, &m.AccountID, &m.Model, &attJSON, &pinned, &m.PromptTokens, &m.CompletionTokens, &m.TotalTokens, &m.QuotaPercent, &created); err != nil {
 			return nil, fmt.Errorf("db: scan message: %w", err)
 		}
 		m.Pinned = pinned != 0
@@ -305,9 +313,9 @@ func (d *DB) GetMessage(ctx context.Context, id string) (ChatMessage, error) {
 	var pinned int
 	var attJSON, created string
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, chat_id, role, content, provider, account_id, model, attachments, pinned, created_at
+		SELECT id, chat_id, role, content, provider, account_id, model, attachments, pinned, prompt_tokens, completion_tokens, total_tokens, quota_percent, created_at
 		FROM messages WHERE id = ?`, id).Scan(
-		&m.ID, &m.ChatID, &m.Role, &m.Content, &m.Provider, &m.AccountID, &m.Model, &attJSON, &pinned, &created)
+		&m.ID, &m.ChatID, &m.Role, &m.Content, &m.Provider, &m.AccountID, &m.Model, &attJSON, &pinned, &m.PromptTokens, &m.CompletionTokens, &m.TotalTokens, &m.QuotaPercent, &created)
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("db: get message %q: %w", id, err)
 	}

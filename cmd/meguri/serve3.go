@@ -296,7 +296,11 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	// Chat persistence, model comparison, attachments (v0.3.0,
 	// Gap 5): the server is the source of truth for chat history;
 	// attachment files live under <data>/attachments/<chat-id>/.
-	srv.SetChat(chat.NewService(a.DB, filepath.Join(paths.DataDir, "attachments")))
+	chatSvc := chat.NewService(a.DB, filepath.Join(paths.DataDir, "attachments"))
+	srv.SetChat(chatSvc)
+	// Unlinked-upload cleanup (C32): orphaned attachment rows/files
+	// older than 24h are removed on a loop; handlers also call it.
+	go chatSvc.StartCleanupLoop(schedCtx)
 	// Local auth + sync (v0.3.0 Auth/Sync slice): register/login with
 	// a password hashed in SQLite, seed-phrase recovery, manual
 	// pairing tokens, encrypted backup/restore. Login stays optional:
@@ -372,6 +376,11 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	log.Println("shutting down…")
+	// App-close auto-backup (C24): flush any dirty changes to the
+	// local auto-backup before the process exits.
+	if authSvc != nil {
+		_, _ = authSvc.AutoBackupNow(context.Background())
+	}
 	schedCancel()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
