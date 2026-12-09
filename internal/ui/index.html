@@ -9,6 +9,11 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<!-- Auth gate (login / register / seed / forgot / sync): shown instead
+     of the app while a local account exists and no session is active.
+     Rendered by app.js; the top-right buttons switch language and
+     theme before signing in. -->
+<div id="authGate" class="auth-gate" hidden></div>
 <div id="app" class="app">
   <!-- Desktop sidebar / mobile drawer -->
   <aside id="sidebar" class="sidebar" aria-label="Sidebar">

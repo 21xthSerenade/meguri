@@ -27,11 +27,13 @@ import (
 	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/api"
 	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/modelsync"
+	"github.com/21xthSerenade/meguri/internal/oauth"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/pricing"
 	"github.com/21xthSerenade/meguri/internal/pricing/fx"
@@ -242,6 +244,33 @@ func runServe3(configPath, listen, dataDir string) {
 	// memory injection, same as /v1 chat).
 	agentSvc := agent.NewService(a.DB, filepath.Join(paths.DataDir, "agent-workspace"), deviceKey)
 	srv.SetAgent(agentSvc)
+	// Local auth + sync (v0.3.0 Auth/Sync slice): register/login with
+	// a password hashed in SQLite, seed-phrase recovery, manual
+	// pairing tokens, encrypted backup/restore. Login stays optional:
+	// with no local account the dashboard gate stays open.
+	authSvc, err := auth.New(a.DB, deviceKey)
+	if err != nil {
+		log.Fatalf("auth: %v", err)
+	}
+	// OAuth auto-refresh: expired provider tokens refresh where the
+	// provider supports it (Claude Code + Gemini have known token
+	// endpoints and public clients); every other provider reports an
+	// honest "log in again" through accounts.ErrReauthRequired.
+	accts.SetRefresher(func(ctx context.Context, providerID string) (*oauth.TokenClient, error) {
+		switch providerID {
+		case "claude-code":
+			return &oauth.TokenClient{TokenURL: oauth.ClaudeCodeTokenURL, ClientID: oauth.ClaudeCodeClientID}, nil
+		case "gemini":
+			pc := cfg.ProviderByName("gemini")
+			if pc == nil || strings.TrimSpace(pc.OAuthClientID) == "" {
+				return nil, fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (see README)")
+			}
+			return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: pc.OAuthClientID}, nil
+		default:
+			return nil, fmt.Errorf("provider %q has no known token endpoint for automatic refresh", providerID)
+		}
+	})
+	srv.SetAuth(authSvc)
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
 	// files only; the server still listens on loopback only.

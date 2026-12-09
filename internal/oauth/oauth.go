@@ -198,6 +198,17 @@ func (c *TokenClient) postForm(ctx context.Context, form url.Values) (TokenRespo
 	return out, nil
 }
 
+// IsInvalidGrant reports whether a token-endpoint error means the
+// grant itself is dead (revoked/expired refresh token or code): the
+// provider's answer contains invalid_grant. Callers treat that as
+// "log in again" instead of a transient failure worth retrying.
+func IsInvalidGrant(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "invalid_grant")
+}
+
 // GoogleAccount is the display identity for a Google connection,
 // fetched best-effort from the OpenID userinfo endpoint.
 type GoogleAccount struct {

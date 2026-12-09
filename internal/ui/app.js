@@ -36,7 +36,11 @@
     chatSearch: "", pinnedOnly: false,
     mem: { q: "", kind: "all", list: [], events: [], runs: [], settings: null, lastRun: null, keeperMode: "rules", error: "", eventsError: "", runsError: "", settingsError: "", editId: null, loading: false },
     sending: false, loaded: false, loadError: false,
-    lastAcctTest: null, lastProvTest: null
+    lastAcctTest: null, lastProvTest: null,
+    // Local auth (Auth/Sync slice): status from /api/v3/auth/status,
+    // gate view while no session, live pairing token in Settings.
+    auth: null, gateVisible: false, gateView: "login", gateSeed: null,
+    gateSyncTab: "qr", pair: null, pairTimer: null, accountMe: null
   };
   window.MEGURI_LANG = S.lang;
   document.documentElement.lang = S.lang;
@@ -45,7 +49,17 @@
   function api(path, opts) {
     return fetch(path, opts).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (body) {
-        if (!res.ok) throw new Error((body && body.error && body.error.message) || res.statusText);
+        if (!res.ok) {
+          // A lost/expired session closes the dashboard: show the
+          // login gate instead of leaving empty lists behind.
+          if (res.status === 401 && body && body.error && body.error.code === "auth_required" && !S.gateVisible) {
+            showAuthGate("login");
+          }
+          var err = new Error((body && body.error && body.error.message) || res.statusText);
+          err.code = body && body.error && body.error.code;
+          err.status = res.status;
+          throw err;
+        }
         return body;
       });
     });
@@ -179,6 +193,7 @@
     document.documentElement.lang = lang;
     LS.set("meguri.lang", lang);
     renderChrome(); renderView();
+    if (S.gateVisible) renderAuthGate();
   }
   function cycleLang() {
     var order = ["en", "id", "ja"];
@@ -189,6 +204,7 @@
     var order = ["sakura", "yozakura", "system"];
     var next = order[(order.indexOf(S.theme) + 1) % order.length];
     S.theme = next; applyTheme(); renderChrome(); if (S.view === "page") renderPage();
+    if (S.gateVisible) renderAuthGate();
   }
 
   /* ---------------- helpers ---------------- */
@@ -839,6 +855,325 @@
     });
     download((chatTitle(chat) || "meguri-chat").replace(/[^\w\-]+/g, "-").slice(0, 40) + ".md", lines.join("\n"), "text/markdown");
     toast(t("exportDone"));
+  }
+
+  /* ---------------- local auth gate ----------------
+     Shown instead of the app while a local account exists and this
+     browser has no session. Views: login / register / seed (shown
+     once after register) / forgot (seed recovery) / sync (QR or
+     6-digit code from a signed-in device). Generate never appears
+     here: tokens are created only in Settings > Account & Sync. */
+  function showAuthGate(view) {
+    S.gateVisible = true; S.gateView = view || "login";
+    stopQrScan();
+    $("authGate").hidden = false;
+    $("app").hidden = true;
+    renderAuthGate();
+  }
+  function hideAuthGate() {
+    S.gateVisible = false; S.gateSeed = null; S._gatePw = null;
+    stopQrScan(); stopPairTimer();
+    $("authGate").hidden = true;
+    $("app").hidden = false;
+  }
+  function enterApp() {
+    hideAuthGate();
+    api("/api/v3/auth/status").then(function (st) { S.auth = st; }).catch(function () {});
+    loadDashboard();
+  }
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(txt).then(function () { toast(t("copied")); })
+        .catch(function () { toast(t("copied")); });
+    }
+    var ta = document.createElement("textarea");
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    toast(t("copied"));
+    return Promise.resolve();
+  }
+  function downloadFile(name, text) {
+    var blob = new Blob([text], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+  function sha256Hex(str) {
+    if (!window.crypto || !crypto.subtle) return Promise.reject(new Error("SHA-256 is not available in this browser"));
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(str)).then(function (buf) {
+      return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    });
+  }
+  function hexToBase64(hex) {
+    var bin = "";
+    for (var i = 0; i < hex.length; i += 2) bin += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+    return btoa(bin);
+  }
+  function setGateMsg(msg, kind) {
+    var el = $("authMsg");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.className = "auth-msg" + (kind ? " " + kind : "");
+  }
+  function gateErr(e) {
+    if (e && e.code === "invalid_credentials") return t("authInvalidCreds");
+    if (e && e.code === "wrong_code") return t("authWrongCode");
+    if (e && e.code === "wrong_account") return t("authWrongAccount");
+    if (e && e.code === "no_active_token") return t("authSyncNoToken");
+    return (e && e.message) || t("errSend", { e: "" });
+  }
+  function seedGridHtml(seed) {
+    return '<div class="seed-grid">' + seed.split(" ").map(function (w, i) {
+      return '<span class="seed-word"><i>' + (i + 1) + "</i>" + esc(w) + "</span>";
+    }).join("") + "</div>";
+  }
+  function renderAuthGate() {
+    var gate = $("authGate");
+    var view = S.gateView;
+    var logo = '<img class="brand-logo" src="icons/meguri-logo-light.webp" alt="Meguri logo" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp">';
+    var top = '<div class="auth-gate-top">' +
+      '<button class="icon-btn" type="button" id="gateLang" aria-label="Language">🌐</button>' +
+      '<button class="icon-btn" type="button" id="gateTheme" aria-label="Theme">◐</button></div>';
+    var head = '<div class="auth-logo">' + logo + "<h1>" + esc(t("authGateTitle")) + "</h1><p>" + esc(t("authGateSub")) + "</p></div>";
+    var notice = '<p class="notice info">' + esc(t("authNotice")) + "</p>";
+    var body = "";
+    if (view === "register") {
+      body =
+        '<form class="auth-form" id="gateForm">' +
+        '<label class="fld"><span>' + esc(t("authName")) + '</span><input class="input" id="gName" type="text" autocomplete="name"></label>' +
+        '<label class="fld"><span>' + esc(t("authEmail")) + '</span><input class="input" id="gEmail" type="email" autocomplete="email" required></label>' +
+        '<label class="fld"><span>' + esc(t("authPassword")) + '</span><input class="input" id="gPass" type="password" autocomplete="new-password" required></label>' +
+        '<label class="fld"><span>' + esc(t("authPasswordConfirm")) + '</span><input class="input" id="gPass2" type="password" autocomplete="new-password" required></label>' +
+        '<p class="auth-msg" id="authMsg"></p>' +
+        '<button class="btn primary" type="submit">' + esc(t("authRegisterBtn")) + "</button></form>" +
+        '<div class="auth-links"><button type="button" data-gate="login">' + esc(t("authToLogin")) + "</button></div>";
+    } else if (view === "seed") {
+      body =
+        "<h2 style=\"text-align:center;margin:0\">" + esc(t("authSeedTitle")) + "</h2>" +
+        '<p class="auth-hint" style="text-align:center">' + esc(t("authSeedSub")) + "</p>" +
+        seedGridHtml(S.gateSeed || "") +
+        '<p class="notice">' + esc(t("authSeedWarn")) + "</p>" +
+        '<div class="row"><button class="btn" type="button" id="gCopySeed">' + esc(t("authSeedCopy")) + "</button>" +
+        '<button class="btn" type="button" id="gNewSeed">' + esc(t("authSeedNew")) + "</button></div>" +
+        '<p class="auth-msg" id="authMsg"></p>' +
+        '<button class="btn primary" type="button" id="gSeedDone" style="width:100%;min-height:46px">' + esc(t("authSeedSaved")) + "</button>";
+    } else if (view === "forgot") {
+      body =
+        "<h2 style=\"text-align:center;margin:0\">" + esc(t("authForgotTitle")) + "</h2>" +
+        '<p class="auth-hint" style="text-align:center">' + esc(t("authForgotSub")) + "</p>" +
+        '<form class="auth-form" id="gateForm">' +
+        '<label class="fld"><span>' + esc(t("authEmail")) + '</span><input class="input" id="gEmail" type="email" autocomplete="email" required></label>' +
+        '<label class="fld"><span>' + esc(t("authForgotSeedPh")) + '</span><textarea class="input" id="gSeed" rows="2" autocomplete="off" required></textarea></label>' +
+        '<label class="fld"><span>' + esc(t("authNewPassword")) + '</span><input class="input" id="gPass" type="password" autocomplete="new-password" required></label>' +
+        '<p class="auth-msg" id="authMsg"></p>' +
+        '<button class="btn primary" type="submit">' + esc(t("authResetBtn")) + "</button></form>" +
+        '<div class="auth-links"><button type="button" data-gate="login">' + esc(t("authBackLogin")) + "</button></div>";
+    } else if (view === "sync") {
+      body = renderGateSync();
+    } else {
+      body =
+        '<form class="auth-form" id="gateForm">' +
+        '<label class="fld"><span>' + esc(t("authEmail")) + '</span><input class="input" id="gEmail" type="email" autocomplete="email" required></label>' +
+        '<label class="fld"><span>' + esc(t("authPassword")) + '</span><input class="input" id="gPass" type="password" autocomplete="current-password" required></label>' +
+        '<p class="auth-msg" id="authMsg"></p>' +
+        '<button class="btn primary" type="submit">' + esc(t("authLoginBtn")) + "</button></form>" +
+        '<div class="auth-links"><button type="button" data-gate="register">' + esc(t("authToRegister")) + "</button>" +
+        '<button type="button" data-gate="forgot">' + esc(t("authForgot")) + "</button>" +
+        '<button type="button" data-gate="sync">' + esc(t("authSyncLink")) + "</button></div>";
+    }
+    gate.innerHTML = top + '<div class="auth-card">' + head + notice + body + "</div>";
+    $("gateLang").addEventListener("click", cycleLang);
+    $("gateTheme").addEventListener("click", cycleTheme);
+    applyTheme();
+    gate.querySelectorAll("[data-gate]").forEach(function (b) {
+      b.addEventListener("click", function () { S.gateView = b.getAttribute("data-gate"); renderAuthGate(); });
+    });
+    wireGateView(view);
+  }
+  function renderGateSync() {
+    var tab = S.gateSyncTab;
+    var seg = '<div class="seg" role="tablist">' +
+      '<button type="button" data-synctab="qr"' + (tab === "qr" ? ' class="on"' : "") + ">" + esc(t("authSyncTabQr")) + "</button>" +
+      '<button type="button" data-synctab="code"' + (tab === "code" ? ' class="on"' : "") + ">" + esc(t("authSyncTabCode")) + "</button>" +
+      '<button type="button" data-synctab="email"' + (tab === "email" ? ' class="on"' : "") + ">" + esc(t("authSyncTabEmail")) + "</button></div>";
+    var panel = "";
+    if (tab === "email") {
+      panel = '<div class="qr-box"><span>' + esc(t("authSyncEmailInfo")) + "</span></div>";
+    } else if (tab === "qr") {
+      panel =
+        '<div class="qr-box"><b>' + esc(t("authSyncTabQr")) + "</b><span>" + esc(t("authSyncQrNote")) + "</span>" +
+        '<button class="btn primary" type="button" id="gScanQr">' + esc(t("authSyncScanBtn")) + "</button>" +
+        '<video id="gScanVideo" class="auth-video" hidden playsinline></video>' +
+        '<button class="btn" type="button" id="gStopScan" hidden>' + esc(t("cancel")) + "</button>" +
+        '<span id="gScanHint">' + esc(t("authSyncScanUnsupported")) + "</span>" +
+        '<input class="input" id="gQrPaste" type="text" autocomplete="off" placeholder="' + esc(t("authSyncQrPastePh")) + '" style="width:100%"></div>';
+    } else {
+      panel =
+        '<form class="auth-form" id="gateForm">' +
+        '<label class="fld"><span>' + esc(t("authSyncCodeLabel")) + '</span><input class="input" id="gCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required></label>' +
+        '<p class="auth-hint">' + esc(t("authSyncCodeHint")) + "</p>" +
+        '<label class="fld"><span>' + esc(t("authSyncEmailLabel")) + '</span><input class="input" id="gSyncEmail" type="email" autocomplete="email"></label>' +
+        '<label class="fld"><span>' + esc(t("authSyncOldAddr")) + '</span><input class="input" id="gOrigin" type="text" autocomplete="off" value="' + esc(window.location.origin) + '"></label>' +
+        '<p class="auth-hint">' + esc(t("authSyncOldAddrHint")) + "</p>" +
+        '<p class="auth-msg" id="authMsg"></p>' +
+        '<button class="btn primary" type="submit">' + esc(t("authSyncConnectBtn")) + "</button></form>";
+    }
+    return "<h2 style=\"text-align:center;margin:0\">" + esc(t("authSyncTitle")) + "</h2>" +
+      '<p class="auth-hint" style="text-align:center">' + esc(t("authSyncSub")) + "</p>" + seg +
+      '<div style="margin-top:14px">' + panel + "</div>" +
+      (tab === "code" ? "" : '<p class="auth-msg" id="authMsg"></p>') +
+      '<div class="auth-links"><button type="button" data-gate="login">' + esc(t("authBackLogin")) + "</button></div>";
+  }
+  function wireGateView(view) {
+    var form = $("gateForm");
+    if (view === "login" && form) {
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        setGateMsg(t("loading"));
+        apiPost("/api/v3/auth/login", { email: $("gEmail").value.trim(), password: $("gPass").value }).then(function () {
+          S._gatePw = $("gPass").value;
+          enterApp();
+        }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
+      });
+    }
+    if (view === "register" && form) {
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var email = $("gEmail").value.trim(), pass = $("gPass").value, pass2 = $("gPass2").value;
+        if (email.indexOf("@") < 1) { setGateMsg(t("authEmailInvalid"), "err"); return; }
+        if (pass.length < 8) { setGateMsg(t("authPasswordMin"), "err"); return; }
+        if (pass !== pass2) { setGateMsg(t("authPasswordsNoMatch"), "err"); return; }
+        setGateMsg(t("loading"));
+        apiPost("/api/v3/auth/register", { name: $("gName").value.trim(), email: email, password: pass }).then(function (r) {
+          S._gatePw = pass;
+          S.gateSeed = r.seed_phrase || "";
+          S.gateView = "seed";
+          renderAuthGate();
+        }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
+      });
+    }
+    if (view === "seed") {
+      $("gCopySeed").addEventListener("click", function () { copyText(S.gateSeed || ""); });
+      $("gNewSeed").addEventListener("click", function () {
+        if (!S._gatePw) { setGateMsg(t("authInvalidCreds"), "err"); return; }
+        apiPost("/api/v3/auth/seed/regenerate", { password: S._gatePw }).then(function (r) {
+          S.gateSeed = r.seed_phrase || "";
+          renderAuthGate();
+        }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
+      });
+      $("gSeedDone").addEventListener("click", function () { enterApp(); });
+    }
+    if (view === "forgot" && form) {
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var pass = $("gPass").value;
+        if (pass.length < 8) { setGateMsg(t("authPasswordMin"), "err"); return; }
+        setGateMsg(t("loading"));
+        apiPost("/api/v3/auth/recover", {
+          email: $("gEmail").value.trim(), seed_phrase: $("gSeed").value, new_password: pass
+        }).then(function () {
+          setGateMsg(t("authResetDone"), "ok");
+          setTimeout(function () { S.gateView = "login"; renderAuthGate(); }, 1600);
+        }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
+      });
+    }
+    if (view === "sync") {
+      $("authGate").querySelectorAll("[data-synctab]").forEach(function (b) {
+        b.addEventListener("click", function () { S.gateSyncTab = b.getAttribute("data-synctab"); renderAuthGate(); });
+      });
+      var scanBtn = $("gScanQr");
+      if (scanBtn) {
+        if (window.BarcodeDetector) { var hint = $("gScanHint"); if (hint) hint.hidden = true; }
+        scanBtn.addEventListener("click", function () { startQrScan(); });
+        $("gStopScan").addEventListener("click", function () { stopQrScan(); renderAuthGate(); });
+        $("gQrPaste").addEventListener("change", function () {
+          var m = /code=(\d{6})/.exec($("gQrPaste").value || "");
+          if (m) redeemFromGate(m[1], "");
+        });
+      }
+      if (form) {
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var code = ($("gCode").value || "").replace(/[\s-]/g, "");
+          redeemFromGate(code, $("gSyncEmail").value.trim());
+        });
+      }
+    }
+  }
+  function redeemFromGate(code, email) {
+    if (!/^\d{6}$/.test(code)) { setGateMsg(t("authWrongCode"), "err"); return; }
+    var origin = ($("gOrigin") && $("gOrigin").value.trim()) || window.location.origin;
+    setGateMsg(t("loading"));
+    redeemOnOldDevice(origin, code, email).then(function () {
+      setGateMsg(t("authSyncDone"), "ok");
+      setTimeout(enterApp, 1200);
+    }).catch(function (err) { setGateMsg(gateErr(err), "err"); });
+  }
+  // Redeem on the OLD device's server, then restore the encrypted
+  // snapshot on THIS device's server. The redeem call is cross-origin
+  // on a real second device (same Wi-Fi); the server answers it with
+  // CORS headers because the 6-digit code is the credential and the
+  // snapshot is encrypted with a key derived from that code.
+  function redeemOnOldDevice(origin, code, email) {
+    var base = origin.replace(/\/$/, "");
+    return fetch(base + "/api/v3/auth/pair/redeem", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code, email: email || "" })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) {
+          var e = new Error((body.error && body.error.message) || res.statusText);
+          e.code = body.error && body.error.code;
+          throw e;
+        }
+        return body;
+      });
+    }).then(function (body) {
+      if (!body.snapshot) throw new Error("no snapshot in redeem response");
+      return sha256Hex("meguri-pair-v1:" + code).then(function (hex) {
+        return apiPost("/api/v3/auth/backup/import", { snapshot: body.snapshot, key: hexToBase64(hex) });
+      });
+    });
+  }
+  var _scanStream = null, _scanRaf = 0;
+  function stopQrScan() {
+    if (_scanRaf) { cancelAnimationFrame(_scanRaf); _scanRaf = 0; }
+    if (_scanStream) { _scanStream.getTracks().forEach(function (tr) { tr.stop(); }); _scanStream = null; }
+  }
+  function startQrScan() {
+    var video = $("gScanVideo");
+    if (!video || !window.BarcodeDetector || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setGateMsg(t("authSyncScanUnsupported"), "err");
+      return;
+    }
+    setGateMsg(t("loading"));
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(function (stream) {
+      _scanStream = stream;
+      video.srcObject = stream;
+      video.hidden = false;
+      $("gStopScan").hidden = false;
+      video.play();
+      var detector = new BarcodeDetector({ formats: ["qr_code"] });
+      var tick = function () {
+        if (!_scanStream) return;
+        detector.detect(video).then(function (codes) {
+          if (!_scanStream) return;
+          if (codes && codes.length) {
+            var raw = codes[0].rawValue || "";
+            var m = /code=(\d{6})/.exec(raw);
+            if (m) { stopQrScan(); redeemFromGate(m[1], ""); return; }
+            setGateMsg(t("authWrongCode"), "err");
+            stopQrScan();
+            return;
+          }
+          _scanRaf = requestAnimationFrame(tick);
+        }).catch(function () { _scanRaf = requestAnimationFrame(tick); });
+      };
+      _scanRaf = requestAnimationFrame(tick);
+    }).catch(function () { setGateMsg(t("authSyncScanUnsupported"), "err"); });
   }
 
   /* ---------------- settings: router ---------------- */
@@ -1930,9 +2265,231 @@
       });
     });
   }
+  /* ---------------- Settings > Account & Sync (Auth/Sync slice) ----------------
+     Signed in: account card, recovery phrase (password to show),
+     manual pairing-token generation with countdown + QR, encrypted
+     backup export / restore, change password, sign out.
+     No account: login is optional — the page says so and offers to
+     create one or sign in. Generate never appears on the login /
+     sync screens; only here, on the signed-in device. */
+  function stopPairTimer() {
+    if (S.pairTimer) { clearInterval(S.pairTimer); S.pairTimer = null; }
+  }
+  function fmtCountdown(sec) {
+    if (sec == null || sec < 0) sec = 0;
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+  function collectClientData() {
+    return {
+      chats: S.chats, activeChatId: S.activeChatId, lang: S.lang,
+      theme: S.theme, glass: S.glass, palette: S.palette,
+      customThemes: S.customThemes, model: S.model
+    };
+  }
+  function restoreClientData(client) {
+    if (!client) return;
+    try {
+      var c = typeof client === "string" ? JSON.parse(client) : client;
+      if (Array.isArray(c.chats)) { S.chats = c.chats; saveChats(); }
+      if (c.lang && window.MEGURI_STR[c.lang]) S.lang = c.lang;
+      if (c.theme) S.theme = c.theme;
+      if (typeof c.glass === "boolean") S.glass = c.glass;
+      if (c.palette !== undefined) S.palette = c.palette;
+      if (Array.isArray(c.customThemes)) S.customThemes = c.customThemes;
+      if (c.model) S.model = c.model;
+      if (c.activeChatId) S.activeChatId = c.activeChatId;
+      LS.set("meguri.lang", S.lang); LS.set("meguri.theme", S.theme);
+      LS.set("meguri.glass", S.glass); LS.set("meguri.palette", S.palette);
+      LS.set("meguri.themes.custom.v1", S.customThemes); LS.set("meguri.model", S.model);
+      LS.set("meguri.activeChat", S.activeChatId);
+      window.MEGURI_LANG = S.lang; document.documentElement.lang = S.lang;
+      applyTheme(); renderChrome();
+    } catch (e) { /* a bad client half never blocks the restore */ }
+  }
   function renderAccountPage(body) {
-    body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountLocalSub")) + "</p>" +
-      "<p><b>" + esc(t("accountNoAccount")) + "</b></p></div>";
+    stopPairTimer();
+    var st = S.auth || { has_user: false, logged_in: false };
+    if (!st.has_user) {
+      body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountLocalSub")) + "</p>" +
+        "<p>" + esc(t("accountLoginOptional")) + "</p>" +
+        '<div class="row"><button class="btn primary" type="button" id="accGoRegister">' + esc(t("accountRegisterNow")) + "</button>" +
+        '<button class="btn" type="button" id="accGoLogin">' + esc(t("accountLoginNow")) + "</button></div></div>" +
+        '<div class="card"><p>' + esc(t("accountSyncNote")) + "</p></div>";
+      $("accGoRegister").addEventListener("click", function () { showAuthGate("register"); });
+      $("accGoLogin").addEventListener("click", function () { showAuthGate("login"); });
+      return;
+    }
+    if (!st.logged_in) {
+      body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountNoAccount")) + "</p>" +
+        '<div class="row"><button class="btn primary" type="button" id="accGoLogin">' + esc(t("accountLoginNow")) + "</button></div></div>";
+      $("accGoLogin").addEventListener("click", function () { showAuthGate("login"); });
+      return;
+    }
+    var user = st.user || {};
+    body.innerHTML =
+      '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2>" +
+      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("accountSignedInAs")) + "</span><span><b>" + esc(user.name || user.email || "") + "</b>" + (user.name ? " · " + esc(user.email || "") : "") + "</span></div>" +
+      '<div class="kv-row"><span class="kv-label">' + esc(t("accountSince")) + "</span><span>" + esc(fmtDate(user.created_at)) + "</span></div>" +
+      '<div class="kv-row"><span class="kv-label">' + esc(t("accountLastBackup")) + '</span><span id="accLastBackup">—</span></div>' +
+      '<div class="kv-row"><span class="kv-label">' + esc(t("accountLastRestore")) + '</span><span id="accLastRestore">—</span></div></div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn danger" type="button" id="accLogout">' + esc(t("accountLogout")) + "</button></div></div>" +
+      '<div class="card" id="accSeedCard"><h2>' + esc(t("accountSeedTitle")) + "</h2><p>" + esc(t("accountSeedSub")) + "</p>" +
+      '<div id="accSeedBox"></div>' +
+      '<div class="row" style="margin-top:10px"><input class="input" id="accSeedPw" type="password" autocomplete="current-password" placeholder="' + esc(t("authPassword")) + '" style="flex:1;min-width:140px">' +
+      '<button class="btn" type="button" id="accShowSeed">' + esc(t("accountShowSeed")) + "</button></div>" +
+      '<p id="accSeedMsg" style="font-size:13px"></p></div>' +
+      '<div class="card" id="accPairCard"><h2>' + esc(t("accountPairTitle")) + "</h2><p>" + esc(t("accountPairSub")) + "</p>" +
+      '<div id="accPairBox"><p>' + esc(t("accountPairEmpty")) + '</p></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accGenPair">' + esc(t("accountPairCreate")) + "</button></div>" +
+      '<p id="accPairMsg" style="font-size:13px"></p></div>' +
+      '<div class="card"><h2>' + esc(t("accountBackupTitle")) + "</h2><p>" + esc(t("accountBackupSub")) + "</p>" +
+      '<label class="fld"><span>' + esc(t("accountBackupPassword")) + '</span><input class="input" id="accBackupPw" type="password" autocomplete="off"></label>' +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accExport">' + esc(t("accountBackupExport")) + "</button>" +
+      '<button class="btn" type="button" id="accImportBtn">' + esc(t("accountBackupImport")) + '</button><input type="file" id="accImportFile" accept="application/json,.json" hidden></div>' +
+      '<p id="accBackupMsg" style="font-size:13px"></p></div>' +
+      '<div class="card"><h2>' + esc(t("accountChangePwTitle")) + "</h2><p>" + esc(t("accountPwChangeNote")) + "</p>" +
+      '<label class="fld"><span>' + esc(t("accountCurrentPw")) + '</span><input class="input" id="accCurPw" type="password" autocomplete="current-password"></label>' +
+      '<label class="fld" style="margin-top:10px"><span>' + esc(t("authNewPassword")) + '</span><input class="input" id="accNewPw" type="password" autocomplete="new-password"></label>' +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accChangePw">' + esc(t("accountChangePwTitle")) + "</button></div>" +
+      '<p id="accPwMsg" style="font-size:13px"></p></div>';
+    // Last backup / restore timestamps.
+    api("/api/v3/auth/me").then(function (me) {
+      S.accountMe = me;
+      var lb = $("accLastBackup"), lr = $("accLastRestore");
+      if (lb) lb.textContent = me.last_backup_at ? fmtDate(me.last_backup_at) : t("accountNever");
+      if (lr) lr.textContent = me.last_restore_at ? fmtDate(me.last_restore_at) : t("accountNever");
+    }).catch(function () {});
+    $("accLogout").addEventListener("click", function () {
+      apiPost("/api/v3/auth/logout", {}).then(function () {
+        S.auth = { has_user: true, logged_in: false, user: null };
+        stopPairTimer();
+        showAuthGate("login");
+      }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+    });
+    $("accShowSeed").addEventListener("click", function () {
+      var pw = $("accSeedPw").value;
+      if (!pw) { $("accSeedMsg").textContent = t("authPasswordMin"); return; }
+      $("accSeedMsg").textContent = t("loading");
+      apiPost("/api/v3/auth/seed", { password: pw }).then(function (r) {
+        var seed = r.seed_phrase || "";
+        $("accSeedBox").innerHTML = seedGridHtml(seed) +
+          '<p class="notice" style="margin-top:10px">' + esc(t("authSeedWarn")) + "</p>" +
+          '<div class="row" style="margin-top:10px"><button class="btn small" type="button" id="accCopySeed">' + esc(t("authSeedCopy")) + "</button>" +
+          '<button class="btn small" type="button" id="accRegenSeed">' + esc(t("accountSeedRegen")) + "</button></div>" +
+          '<p class="auth-hint" style="margin-top:8px">' + esc(t("accountSeedRegenWarn")) + "</p>";
+        $("accSeedMsg").textContent = "";
+        $("accCopySeed").addEventListener("click", function () { copyText(seed); });
+        $("accRegenSeed").addEventListener("click", function () {
+          if (!window.confirm(t("accountSeedRegenWarn"))) return;
+          apiPost("/api/v3/auth/seed/regenerate", { password: pw }).then(function (r2) {
+            seed = r2.seed_phrase || "";
+            $("accSeedBox").querySelector(".seed-grid").outerHTML = seedGridHtml(seed);
+            toast(t("copied"));
+          }).catch(function (e) { $("accSeedMsg").textContent = gateErr(e); });
+        });
+      }).catch(function (e) { $("accSeedMsg").textContent = gateErr(e); });
+    });
+    // Pairing: show the current token (if any) and keep its countdown
+    // live; expiry auto-regenerates on the server, so the UI just
+    // re-reads the status when the countdown hits zero.
+    var drawPair = function (info) {
+      var box = $("accPairBox");
+      if (!box) return;
+      stopPairTimer();
+      if (!info || !info.active) {
+        box.innerHTML = "<p>" + esc(t("accountPairEmpty")) + "</p>";
+        $("accGenPair").textContent = t("accountPairCreate");
+        return;
+      }
+      S.pair = info;
+      box.innerHTML =
+        '<div class="qr-box"><img src="/api/v3/auth/pair/qr?t=' + Date.now() + '" alt="QR"><b>' + esc(t("accountPairQrLabel")) + "</b></div>" +
+        '<div class="code-box" style="margin-top:10px"><span class="auth-hint">' + esc(t("accountPairCodeLabel")) + '</span>' +
+        '<span class="code-display">' + esc(info.code) + '</span>' +
+        '<span class="code-count" id="accPairCount">' + esc(t("accountPairExpires", { s: fmtCountdown(info.expires_in_seconds) })) + "</span></div>";
+      $("accGenPair").textContent = t("accountPairRegen");
+      var left = info.expires_in_seconds || 0;
+      S.pairTimer = setInterval(function () {
+        left -= 1;
+        var el = $("accPairCount");
+        if (!el) { stopPairTimer(); return; }
+        if (left <= 0) {
+          el.textContent = t("accountPairExpired");
+          el.classList.add("low");
+          stopPairTimer();
+          setTimeout(function () { if (S.page === "account") refreshPair(); }, 1200);
+          return;
+        }
+        el.textContent = t("accountPairExpires", { s: fmtCountdown(left) });
+        el.classList.toggle("low", left <= 30);
+      }, 1000);
+    };
+    var refreshPair = function () {
+      api("/api/v3/auth/pair/status").then(drawPair).catch(function (e) {
+        var m = $("accPairMsg");
+        if (m) m.textContent = gateErr(e);
+      });
+    };
+    $("accGenPair").addEventListener("click", function () {
+      var m = $("accPairMsg");
+      if (m) m.textContent = t("loading");
+      apiPost("/api/v3/auth/pair/generate", {}).then(function (info) {
+        if (m) m.textContent = "";
+        drawPair(info);
+      }).catch(function (e) { if (m) m.textContent = gateErr(e); });
+    });
+    refreshPair();
+    // Backup export / import (file).
+    $("accExport").addEventListener("click", function () {
+      var pw = $("accBackupPw").value;
+      var m = $("accBackupMsg");
+      if (!pw || pw.length < 8) { m.textContent = t("authPasswordMin"); return; }
+      m.textContent = t("loading");
+      apiPost("/api/v3/auth/backup/export", { password: pw, client: collectClientData() }).then(function (r) {
+        var d = new Date();
+        var name = "meguri-backup-" + d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2) + ".json";
+        downloadFile(name, JSON.stringify(r.file, null, 2));
+        m.textContent = t("accountBackupDone");
+        api("/api/v3/auth/me").then(function (me) {
+          var lb = $("accLastBackup");
+          if (lb && me.last_backup_at) lb.textContent = fmtDate(me.last_backup_at);
+        }).catch(function () {});
+      }).catch(function (e) { m.textContent = gateErr(e); });
+    });
+    $("accImportBtn").addEventListener("click", function () { $("accImportFile").click(); });
+    $("accImportFile").addEventListener("change", function () {
+      var file = $("accImportFile").files[0];
+      var m = $("accBackupMsg");
+      if (!file) return;
+      var pw = $("accBackupPw").value;
+      if (!pw) { m.textContent = t("authPasswordMin"); return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        var parsed;
+        try { parsed = JSON.parse(reader.result); } catch (e) { m.textContent = t("dataImportFail"); return; }
+        if (!window.confirm(t("accountRestoreConfirm"))) return;
+        m.textContent = t("loading");
+        apiPost("/api/v3/auth/backup/import", { password: pw, file: parsed }).then(function (r) {
+          restoreClientData(r.imported && r.imported.client);
+          m.textContent = t("accountRestoreDone");
+          refreshAll().then(renderPage);
+        }).catch(function (e) { m.textContent = gateErr(e); });
+      };
+      reader.readAsText(file);
+      $("accImportFile").value = "";
+    });
+    // Change password.
+    $("accChangePw").addEventListener("click", function () {
+      var cur = $("accCurPw").value, nw = $("accNewPw").value;
+      var m = $("accPwMsg");
+      if (!nw || nw.length < 8) { m.textContent = t("authPasswordMin"); return; }
+      m.textContent = t("loading");
+      apiPost("/api/v3/auth/password", { current_password: cur, new_password: nw }).then(function () {
+        m.textContent = t("accountPwChanged");
+        $("accCurPw").value = ""; $("accNewPw").value = "";
+      }).catch(function (e) { m.textContent = gateErr(e); });
+    });
   }
   function renderTranslatorPage(body) {
     var fmts = ["OpenAI", "Claude", "Gemini", "Codex"];
@@ -2046,6 +2603,18 @@
     wireEvents();
     renderChrome();
     if (!S.activeChatId && S.chats.length) S.activeChatId = S.chats[0].id;
+    // Local auth gate first: when a local account exists and this
+    // browser has no session, the gate replaces the app until the
+    // user signs in (or syncs from another device). With no account
+    // the app works fully offline, exactly as before.
+    api("/api/v3/auth/status").then(function (st) {
+      S.auth = st;
+      if (st.has_user && !st.logged_in) { showAuthGate("login"); return; }
+      loadDashboard();
+    }).catch(function () { loadDashboard(); });
+    renderView();
+  }
+  function loadDashboard() {
     refreshAll().then(function () {
       S.loaded = true;
       if (!S.health) { S.loadError = true; toast(t("errLoad")); }
@@ -2053,7 +2622,6 @@
     }).catch(function () {
       S.loadError = true; toast(t("errLoad")); renderAll();
     });
-    renderView();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

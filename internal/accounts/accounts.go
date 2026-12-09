@@ -19,6 +19,7 @@ import (
 
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
+	"github.com/21xthSerenade/meguri/internal/oauth"
 	"github.com/21xthSerenade/meguri/internal/providers"
 )
 
@@ -53,6 +54,15 @@ func (a *Account) ModelEnabled(modelID string) bool {
 	return !a.DisabledModels[modelID]
 }
 
+// ErrReauthRequired is returned by the OAuth token function when the
+// stored access token is expired and cannot be refreshed: the
+// provider has no refresh token on file, no automatic refresh is
+// configured for it, or the provider rejected the refresh (revoked
+// grant). Callers surface the message as-is: it tells the user, in
+// plain language, to log in again instead of failing with a cryptic
+// upstream 401.
+var ErrReauthRequired = errors.New("oauth token expired and automatic refresh is not available for this provider; please log in again")
+
 // Service owns the account set in memory, backed by SQLite.
 type Service struct {
 	database *db.DB
@@ -61,6 +71,17 @@ type Service struct {
 
 	mu       sync.RWMutex
 	accounts map[string]*Account // by account ID
+
+	// refresher builds the token client used to refresh one provider's
+	// OAuth tokens (nil = no provider supports auto-refresh yet; every
+	// expired token then reports ErrReauthRequired). Set with
+	// SetRefresher at startup; serve3 wires Claude Code + Gemini.
+	refresherMu sync.Mutex
+	refresher   func(ctx context.Context, providerID string) (*oauth.TokenClient, error)
+	// refreshMu serializes refreshes per account: concurrent chat
+	// requests on an expired token must refresh once, not N times.
+	refreshMu  sync.Mutex
+	refreshing map[string]*sync.Mutex
 }
 
 // New builds a Service. key must be 32 bytes (see
@@ -76,11 +97,24 @@ func New(database *db.DB, registry *providers.Registry, key []byte) (*Service, e
 		return nil, fmt.Errorf("accounts: device key must be %d bytes", crypto.DeviceKeySize)
 	}
 	return &Service{
-		database: database,
-		registry: registry,
-		key:      key,
-		accounts: make(map[string]*Account),
+		database:   database,
+		registry:   registry,
+		key:        key,
+		accounts:   make(map[string]*Account),
+		refreshing: make(map[string]*sync.Mutex),
 	}, nil
+}
+
+// SetRefresher installs the function that builds a provider's token
+// client for OAuth refresh. A nil refresher (the default) means no
+// provider refreshes automatically and every expired token reports
+// ErrReauthRequired. The function is called with the provider id
+// (e.g. "claude-code", "gemini") and must return an error for
+// providers without a known token endpoint.
+func (s *Service) SetRefresher(fn func(ctx context.Context, providerID string) (*oauth.TokenClient, error)) {
+	s.refresherMu.Lock()
+	defer s.refresherMu.Unlock()
+	s.refresher = fn
 }
 
 // Load reads every stored account from SQLite and builds its provider
@@ -224,9 +258,9 @@ func (s *Service) Add(ctx context.Context, row db.ProviderAccount, plaintextKey 
 
 // AddOAuth stores a new OAuth account (tokens encrypted at rest) and
 // builds its provider with a TokenFn that reads the stored access
-// token. Automatic token refresh is NOT wired in the Core slice: when
-// the stored access token is expired the provider call fails with a
-// clear "re-login required" error and the auth slice adds refresh.
+// token. Expired tokens are refreshed automatically where the provider
+// supports it (see tokenFn); where it does not, the provider call
+// fails with ErrReauthRequired and its honest "log in again" message.
 func (s *Service) AddOAuth(ctx context.Context, row db.ProviderAccount, accessToken, refreshToken string, expiresAt time.Time) (*Account, error) {
 	if row.ID == "" || row.ProviderID == "" {
 		return nil, errors.New("accounts: account id and provider_id are required")
@@ -402,21 +436,110 @@ func (s *Service) build(ctx context.Context, row db.ProviderAccount) (providers.
 }
 
 // tokenFn returns a TokenFn that reads the account's stored OAuth access
-// token fresh on every call. Expired tokens fail loudly with a
-// re-login message; auto-refresh lands in the auth slice.
+// token fresh on every call. A token inside its 5-minute early-refresh
+// window is refreshed automatically when the provider supports it
+// (refresh token on file + a refresher configured for the provider):
+// the new tokens are stored and the fresh access token is returned.
+// When refresh is impossible — no refresh token, no refresher for the
+// provider, or the provider rejects the refresh — it returns
+// ErrReauthRequired, an honest "log in again" instead of a bare 401.
+// Refreshes for one account are serialized, and the stored token is
+// re-read under the lock, so concurrent requests refresh once.
 func (s *Service) tokenFn(accountID string) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		tok, err := s.database.GetOAuthToken(ctx, accountID)
 		if err != nil {
 			return "", fmt.Errorf("oauth token for %s: %w", accountID, err)
 		}
-		if !tok.ExpiresAt.IsZero() && time.Now().After(tok.ExpiresAt.Add(-5*time.Minute)) {
-			return "", fmt.Errorf("oauth token for account %s is expired; please log in again (automatic refresh is not wired yet)", accountID)
+		if tok.ExpiresAt.IsZero() || time.Now().Before(tok.ExpiresAt.Add(-5*time.Minute)) {
+			plain, err := crypto.Decrypt(s.key, tok.AccessTokenEncrypted)
+			if err != nil {
+				return "", fmt.Errorf("decrypt oauth token: %w", err)
+			}
+			return string(plain), nil
 		}
+		return s.refreshToken(ctx, accountID)
+	}
+}
+
+// refreshToken swaps a stored refresh token for a new access token and
+// persists the result. The caller (tokenFn) already established the
+// token is expired or about to be.
+func (s *Service) refreshToken(ctx context.Context, accountID string) (string, error) {
+	mu := s.refreshLockFor(accountID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Re-read under the lock: another request may have refreshed
+	// while this one waited.
+	tok, err := s.database.GetOAuthToken(ctx, accountID)
+	if err != nil {
+		return "", fmt.Errorf("oauth token for %s: %w", accountID, err)
+	}
+	if tok.ExpiresAt.IsZero() || time.Now().Before(tok.ExpiresAt.Add(-5*time.Minute)) {
 		plain, err := crypto.Decrypt(s.key, tok.AccessTokenEncrypted)
 		if err != nil {
 			return "", fmt.Errorf("decrypt oauth token: %w", err)
 		}
 		return string(plain), nil
 	}
+	if len(tok.RefreshTokenEncrypted) == 0 {
+		return "", fmt.Errorf("account %s: %w (this login never issued a refresh token)", accountID, ErrReauthRequired)
+	}
+	s.refresherMu.Lock()
+	refresher := s.refresher
+	s.refresherMu.Unlock()
+	if refresher == nil {
+		return "", fmt.Errorf("account %s: %w", accountID, ErrReauthRequired)
+	}
+	client, err := refresher(ctx, tok.ProviderID)
+	if err != nil {
+		return "", fmt.Errorf("account %s: %w (%s)", accountID, ErrReauthRequired, err)
+	}
+	refreshToken, err := crypto.Decrypt(s.key, tok.RefreshTokenEncrypted)
+	if err != nil {
+		return "", fmt.Errorf("decrypt oauth refresh token: %w", err)
+	}
+	resp, err := client.Refresh(ctx, string(refreshToken))
+	if err != nil {
+		if oauth.IsInvalidGrant(err) {
+			return "", fmt.Errorf("account %s: %w (the provider rejected the refresh token — it was revoked or expired)", accountID, ErrReauthRequired)
+		}
+		return "", fmt.Errorf("oauth refresh for account %s: %w", accountID, err)
+	}
+	encAccess, err := crypto.Encrypt(s.key, []byte(resp.AccessToken))
+	if err != nil {
+		return "", fmt.Errorf("accounts: encrypt refreshed access token: %w", err)
+	}
+	newTok := tok
+	newTok.AccessTokenEncrypted = encAccess
+	if resp.RefreshToken != "" {
+		encRefresh, err := crypto.Encrypt(s.key, []byte(resp.RefreshToken))
+		if err != nil {
+			return "", fmt.Errorf("accounts: encrypt refreshed refresh token: %w", err)
+		}
+		newTok.RefreshTokenEncrypted = encRefresh
+	}
+	expiresIn := resp.ExpiresIn
+	if expiresIn <= 0 {
+		expiresIn = 3600
+	}
+	newTok.ExpiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
+	if err := s.database.UpsertOAuthToken(ctx, newTok); err != nil {
+		return "", fmt.Errorf("accounts: store refreshed token: %w", err)
+	}
+	return resp.AccessToken, nil
+}
+
+// refreshLockFor returns the per-account mutex used to serialize
+// refreshes (created on first use).
+func (s *Service) refreshLockFor(accountID string) *sync.Mutex {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	mu, ok := s.refreshing[accountID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.refreshing[accountID] = mu
+	}
+	return mu
 }

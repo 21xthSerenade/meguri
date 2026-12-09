@@ -21,6 +21,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/accounts"
 	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
@@ -41,6 +42,12 @@ type Server struct {
 	// Nil means agent mode is not wired: the /api/v3/agent/*
 	// endpoints answer 503 and chat works exactly as before.
 	Agent *agent.Service
+	// Auth is the local-auth service (v0.3.0 Auth/Sync slice).
+	// Nil means auth is not wired: the /api/v3/auth/* endpoints
+	// answer 503 and the dashboard gate stays open. When wired and
+	// a local account exists, /api/v3/* (except /api/v3/auth/* and
+	// /api/v3/health) requires a session; /v1/* stays localhost-only.
+	Auth *auth.Service
 }
 
 // SetMemory wires the shared-memory service after construction.
@@ -114,7 +121,61 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/agent/integrations", s.handleAgentConnect)
 	mux.HandleFunc("DELETE /api/v3/agent/integrations/{host}", s.handleAgentDisconnect)
 	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/test", s.handleAgentTestIntegration)
-	return localhostOnly(mux, s.Logger)
+	// Local auth + sync (v0.3.0 Auth/Sync slice).
+	mux.HandleFunc("GET /api/v3/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("GET /api/v3/auth/me", s.handleAuthMe)
+	mux.HandleFunc("POST /api/v3/auth/register", s.handleAuthRegister)
+	mux.HandleFunc("POST /api/v3/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/v3/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("POST /api/v3/auth/password", s.handleAuthPassword)
+	mux.HandleFunc("POST /api/v3/auth/seed", s.handleAuthSeed)
+	mux.HandleFunc("POST /api/v3/auth/seed/regenerate", s.handleAuthSeedRegenerate)
+	mux.HandleFunc("POST /api/v3/auth/recover", s.handleAuthRecover)
+	mux.HandleFunc("POST /api/v3/auth/pair/generate", s.handleAuthPairGenerate)
+	mux.HandleFunc("GET /api/v3/auth/pair/status", s.handleAuthPairStatus)
+	mux.HandleFunc("GET /api/v3/auth/pair/qr", s.handleAuthPairQR)
+	mux.HandleFunc("/api/v3/auth/pair/redeem", s.handleAuthPairRedeem) // POST + OPTIONS (CORS preflight from a second device)
+	mux.HandleFunc("POST /api/v3/auth/backup/export", s.handleAuthBackupExport)
+	mux.HandleFunc("POST /api/v3/auth/backup/import", s.handleAuthBackupImport)
+	return localhostOnly(s.authGate(mux), s.Logger)
+}
+
+// authGate requires a dashboard session once a local account exists.
+//
+//   - No auth service wired, or no local account on the device: open,
+//     exactly like before (login is optional; the app works offline).
+//   - /api/v3/auth/*, /api/v3/health and /v1/* are always public:
+//     the UI needs the auth endpoints to show the login gate, and
+//     /v1 is the local API whose auth is loopback-only by design.
+//   - Everything else under /api/v3/* needs a valid session cookie
+//     (or Authorization: Bearer) and answers 401 auth_required
+//     without one.
+func (s *Server) authGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Auth == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/v3/auth/") || path == "/api/v3/health" || strings.HasPrefix(path, "/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		has, err := s.Auth.HasUser(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if !has {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, err := s.Auth.ValidateSession(r.Context(), auth.SessionTokenFromRequest(r)); err != nil {
+			writeError(w, http.StatusUnauthorized, "auth_required", "sign in to use the dashboard")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // localhostOnly rejects every request whose remote address is not a

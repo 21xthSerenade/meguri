@@ -12,6 +12,7 @@ import (
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
 	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
@@ -83,6 +84,14 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 		t.Fatal(err)
 	}
 	srv.SetMemory(memory.NewService(database))
+	// Local auth (Auth/Sync slice): wired with the same key + DB.
+	// With no local account the dashboard gate stays open, so the
+	// pre-auth tests below are unaffected.
+	authSvc, err := auth.New(database, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetAuth(authSvc)
 	return srv, svc
 }
 

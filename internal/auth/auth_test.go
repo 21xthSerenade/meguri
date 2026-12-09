@@ -1,0 +1,477 @@
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/21xthSerenade/meguri/internal/crypto"
+	"github.com/21xthSerenade/meguri/internal/db"
+)
+
+func testService(t *testing.T) (*Service, *db.DB) {
+	t.Helper()
+	database, err := db.OpenMemory()
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	svc, err := New(database, key)
+	if err != nil {
+		t.Fatalf("new auth service: %v", err)
+	}
+	return svc, database
+}
+
+func TestHashPasswordRoundtrip(t *testing.T) {
+	hash, err := HashPassword("correct horse battery staple")
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if !strings.HasPrefix(hash, "pbkdf2-sha256$600000$") {
+		t.Fatalf("hash format: %q", hash)
+	}
+	if !VerifyPassword("correct horse battery staple", hash) {
+		t.Fatal("correct password did not verify")
+	}
+	if VerifyPassword("wrong password", hash) {
+		t.Fatal("wrong password verified")
+	}
+	if VerifyPassword("", hash) || VerifyPassword("x", "garbage") {
+		t.Fatal("empty/malformed input verified")
+	}
+	if _, err := HashPassword("short"); err == nil {
+		t.Fatal("short password was accepted")
+	}
+}
+
+func TestSeedPhrase(t *testing.T) {
+	seed, err := NewSeedPhrase()
+	if err != nil {
+		t.Fatalf("new seed: %v", err)
+	}
+	if words := strings.Fields(seed); len(words) != 12 {
+		t.Fatalf("seed has %d words, want 12: %q", len(words), seed)
+	}
+	if !ValidSeedPhrase(seed) {
+		t.Fatalf("generated seed is not valid: %q", seed)
+	}
+	if !ValidSeedPhrase("  " + strings.ToUpper(seed) + " \n") {
+		t.Fatal("seed with case/whitespace did not validate")
+	}
+	if ValidSeedPhrase("word word word") {
+		t.Fatal("3-word phrase validated")
+	}
+}
+
+func TestRegisterLoginLogout(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+
+	has, err := svc.HasUser(ctx)
+	if err != nil || has {
+		t.Fatalf("has user before register: %v %v", has, err)
+	}
+	user, seed, token, err := svc.Register(ctx, "Arief", "arief@example.com", "password123", "Test")
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if user.Email != "arief@example.com" || token == "" {
+		t.Fatalf("register result: %+v token=%q", user, token)
+	}
+	if words := strings.Fields(seed); len(words) != 12 {
+		t.Fatalf("register seed has %d words", len(words))
+	}
+	if _, _, _, err := svc.Register(ctx, "Other", "other@example.com", "password123", "Test"); err != ErrAccountExists {
+		t.Fatalf("second register: err=%v, want ErrAccountExists", err)
+	}
+
+	me, err := svc.ValidateSession(ctx, token)
+	if err != nil {
+		t.Fatalf("validate session: %v", err)
+	}
+	if me.Email != "arief@example.com" {
+		t.Fatalf("session user: %+v", me)
+	}
+	if _, err := svc.ValidateSession(ctx, "bogus"); err == nil {
+		t.Fatal("bogus session validated")
+	}
+
+	if _, _, err := svc.Login(ctx, "arief@example.com", "wrongpassword", "Test"); err != ErrInvalidCredentials {
+		t.Fatalf("wrong password login: err=%v", err)
+	}
+	u2, token2, err := svc.Login(ctx, "ARIEF@example.com", "password123", "Test")
+	if err != nil {
+		t.Fatalf("login (case-insensitive email): %v", err)
+	}
+	if u2.ID != user.ID || token2 == token {
+		t.Fatalf("login returned same/different user: %+v same token=%v", u2, token2 == token)
+	}
+
+	if err := svc.Logout(ctx, token2); err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, token2); err == nil {
+		t.Fatal("session still valid after logout")
+	}
+	if _, err := svc.ValidateSession(ctx, token); err != nil {
+		t.Fatal("first session should still be valid after logging out the second")
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, _, err := svc.Login(ctx, "a@example.com", "wrong", "T"); err != ErrInvalidCredentials {
+			t.Fatalf("attempt %d: err=%v", i, err)
+		}
+	}
+	if _, _, err := svc.Login(ctx, "a@example.com", "wrong", "T"); err == nil || !strings.Contains(err.Error(), "too many") {
+		t.Fatalf("6th attempt: err=%v, want rate limit", err)
+	}
+}
+
+func TestChangePasswordAndSeedRecovery(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	_, seed, token, err := svc.Register(ctx, "A", "a@example.com", "password123", "T")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := svc.SeedPhrase(ctx, token, "password123")
+	if err != nil {
+		t.Fatalf("show seed: %v", err)
+	}
+	if shown != seed {
+		t.Fatal("shown seed differs from register seed")
+	}
+	if _, err := svc.SeedPhrase(ctx, token, "wrong"); err != ErrInvalidCredentials {
+		t.Fatalf("show seed with wrong password: %v", err)
+	}
+	newSeed, err := svc.RegenerateSeed(ctx, token, "password123")
+	if err != nil {
+		t.Fatalf("regenerate seed: %v", err)
+	}
+	if newSeed == seed {
+		t.Fatal("regenerated seed is identical")
+	}
+
+	if err := svc.ChangePassword(ctx, token, "password123", "newpassword456"); err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, token); err != nil {
+		t.Fatalf("own session should survive password change: %v", err)
+	}
+	if _, _, err := svc.Login(ctx, "a@example.com", "password123", "T"); err != ErrInvalidCredentials {
+		t.Fatalf("old password still works: %v", err)
+	}
+	if _, _, err := svc.Login(ctx, "a@example.com", "newpassword456", "T"); err != nil {
+		t.Fatalf("new password login: %v", err)
+	}
+
+	// Recovery with the OLD seed must fail now (it was regenerated).
+	if err := svc.RecoverWithSeed(ctx, "a@example.com", seed, "recovered789"); err != ErrSeedMismatch {
+		t.Fatalf("recover with old seed: %v", err)
+	}
+	// Recovery with the CURRENT seed works and logs every session out.
+	if err := svc.RecoverWithSeed(ctx, "a@example.com", newSeed, "recovered789"); err != nil {
+		t.Fatalf("recover with current seed: %v", err)
+	}
+	if _, err := svc.ValidateSession(ctx, token); err == nil {
+		t.Fatal("session survived seed recovery")
+	}
+	if _, _, err := svc.Login(ctx, "a@example.com", "recovered789", "T"); err != nil {
+		t.Fatalf("login after recovery: %v", err)
+	}
+}
+
+func TestPairGenerateStatusRedeem(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	info, err := svc.GeneratePair(ctx, token)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if !info.Active || len(info.Code) != 6 || info.ExpiresIn <= 0 || info.ExpiresIn > 300 {
+		t.Fatalf("pair info: %+v", info)
+	}
+	if QRPayload(info.Code) != "meguri://pair?code="+info.Code {
+		t.Fatalf("qr payload: %q", QRPayload(info.Code))
+	}
+	st, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !st.Active || st.Code != info.Code {
+		t.Fatalf("status code %q, want %q (regenerated=%v)", st.Code, info.Code, st.Regenerated)
+	}
+
+	// Wrong code: burns the token and auto-generates a fresh one.
+	if _, err := svc.RedeemPair(ctx, "000000", ""); err != ErrWrongCode {
+		t.Fatalf("wrong code redeem: err=%v, want ErrWrongCode", err)
+	}
+	// The old code is dead now.
+	if _, err := svc.RedeemPair(ctx, info.Code, ""); err != ErrWrongCode {
+		t.Fatalf("old code after burn: err=%v, want ErrWrongCode", err)
+	}
+	st2, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status after burn: %v", err)
+	}
+	if !st2.Active || st2.Code == info.Code || len(st2.Code) != 6 {
+		t.Fatalf("status after burn: %+v", st2)
+	}
+
+	// Wrong account email: rejected, token NOT burned.
+	if _, err := svc.RedeemPair(ctx, st2.Code, "someone-else@example.com"); err != ErrWrongAccount {
+		t.Fatalf("wrong email redeem: err=%v, want ErrWrongAccount", err)
+	}
+	st3, _ := svc.PairStatus(ctx, token)
+	if !st3.Active || st3.Code != st2.Code {
+		t.Fatalf("token burned by email mismatch: %+v", st3)
+	}
+
+	// Correct code, empty email: works once.
+	res, err := svc.RedeemPair(ctx, st2.Code, "")
+	if err != nil {
+		t.Fatalf("redeem: %v", err)
+	}
+	if res.User.Email != "a@example.com" || res.Snapshot == "" {
+		t.Fatalf("redeem result: %+v", res)
+	}
+	// Second use of the same code: no active token left.
+	if _, err := svc.RedeemPair(ctx, st2.Code, ""); err != ErrNoActiveToken {
+		t.Fatalf("second redeem: err=%v, want ErrNoActiveToken", err)
+	}
+	// The redeem snapshot opens with the code and restores the account.
+	snap, _, err := svc.DecryptPairSnapshot(res.Snapshot, st2.Code)
+	if err != nil {
+		t.Fatalf("decrypt pair snapshot: %v", err)
+	}
+	if snap.User.Email != "a@example.com" {
+		t.Fatalf("snapshot user: %+v", snap.User)
+	}
+}
+
+func TestPairStatusAfterRestartRegenerates(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+	info, err := svc.GeneratePair(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a server restart: the in-memory code is forgotten.
+	active, err := database.ListActivePairTokens(ctx, mustUserID(t, ctx, svc))
+	if err != nil || len(active) != 1 {
+		t.Fatalf("active tokens: %v %v", active, err)
+	}
+	pairCodes.del(active[0].ID)
+	st, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !st.Active || !st.Regenerated || st.Code == info.Code {
+		t.Fatalf("status after restart: %+v (old code %q)", st, info.Code)
+	}
+}
+
+func mustLogin(t *testing.T, ctx context.Context, svc *Service) string {
+	t.Helper()
+	_, token, err := svc.Login(ctx, "a@example.com", "password123", "T")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	return token
+}
+
+func mustUserID(t *testing.T, ctx context.Context, svc *Service) string {
+	t.Helper()
+	users, err := svc.db.ListLocalUsers(ctx)
+	if err != nil || len(users) != 1 {
+		t.Fatalf("users: %v %v", users, err)
+	}
+	return users[0].ID
+}
+
+func TestBackupExportImport(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	_, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	// One provider account with a real secret, to prove the
+	// re-encryption roundtrip (device key -> backup key -> device key).
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	enc, err := crypto.Encrypt(key, []byte("sk-test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateProvider(ctx, db.Provider{ID: "openai", Name: "OpenAI", Tier: "paid", AuthKind: "api_key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateAccount(ctx, db.ProviderAccount{
+		ID: "acc-1", ProviderID: "openai", Name: "Main", AuthKind: "api_key", APIKeyEncrypted: enc, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := json.RawMessage(`{"chats":[{"id":"c1","title":"hello"}],"lang":"id"}`)
+	file, err := svc.ExportBackup(ctx, token, "backup-password", client)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if file.Format != "meguri-backup-file-v1" || file.Salt == "" || file.Data == "" {
+		t.Fatalf("backup file: %+v", file)
+	}
+	if _, _, err := svc.DecryptBackupFile(file, "wrong-password"); err == nil {
+		t.Fatal("backup opened with wrong password")
+	}
+	snap, _, err := svc.DecryptBackupFile(file, "backup-password")
+	if err != nil {
+		t.Fatalf("decrypt backup: %v", err)
+	}
+	if snap.User.Email != "a@example.com" || len(snap.Accounts) != 1 {
+		t.Fatalf("snapshot: %+v", snap.User)
+	}
+	if string(snap.Client) != string(client) {
+		t.Fatalf("snapshot client: %s", snap.Client)
+	}
+
+	// Restore into a FRESH device: user created, same password works,
+	// secret survives the re-encryption.
+	svc2, database2 := testService(t)
+	res, err := svc2.ApplySnapshot(ctx, snap, mustBackupKey(t, file, "backup-password"))
+	if err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+	if res.Accounts != 1 || res.UserID == "" {
+		t.Fatalf("apply result: %+v", res)
+	}
+	if _, _, err := svc2.Login(ctx, "a@example.com", "password123", "T"); err != nil {
+		t.Fatalf("login on restored device: %v", err)
+	}
+	acc, err := database2.GetAccount(ctx, "acc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := crypto.Decrypt(key, acc.APIKeyEncrypted)
+	if err != nil || string(plain) != "sk-test-secret" {
+		t.Fatalf("restored secret: %q err=%v", plain, err)
+	}
+	if string(res.Client) != string(client) {
+		t.Fatalf("restored client: %s", res.Client)
+	}
+
+	// A backup from a different account is rejected on a device that
+	// already has an account.
+	if _, err := svc.ApplySnapshot(ctx, snap, mustBackupKey(t, file, "backup-password")); err != nil {
+		// Same account id: allowed (re-restore is an update, not an error).
+		t.Fatalf("re-apply same-account snapshot: %v", err)
+	}
+	other := snap
+	other.User.ID = "different-user-id"
+	if _, err := svc2.ApplySnapshot(ctx, other, mustBackupKey(t, file, "backup-password")); err == nil {
+		t.Fatal("foreign-account snapshot was accepted")
+	}
+}
+
+func mustBackupKey(t *testing.T, file BackupFile, password string) []byte {
+	t.Helper()
+	salt, err := base64.StdEncoding.DecodeString(file.Salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := crypto.DeriveKey([]byte(password), salt, crypto.DefaultIterations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func TestPairSnapshotRestoresOnFreshDevice(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+	info, err := svc.GeneratePair(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.RedeemPair(ctx, info.Code, "")
+	if err != nil {
+		t.Fatalf("redeem: %v", err)
+	}
+	svc2, _ := testService(t)
+	snap, _, err := svc2.DecryptPairSnapshot(res.Snapshot, info.Code)
+	if err != nil {
+		t.Fatalf("decrypt pair snapshot on new device: %v", err)
+	}
+	if _, err := svc2.ApplySnapshot(ctx, snap, pairKey(info.Code)); err != nil {
+		t.Fatalf("apply pair snapshot: %v", err)
+	}
+	if _, _, err := svc2.Login(ctx, "a@example.com", "password123", "T"); err != nil {
+		t.Fatalf("login on new device after sync: %v", err)
+	}
+	// A wrong code cannot open the snapshot.
+	if _, _, err := svc2.DecryptPairSnapshot(res.Snapshot, "000000"); err == nil {
+		t.Fatal("pair snapshot opened with wrong code")
+	}
+}
+
+func TestSessionExpiry(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+	// Push the session into the past by hand (no update method exists;
+	// delete + recreate expired).
+	sumBytes := sha256.Sum256([]byte(token))
+	sum := hex.EncodeToString(sumBytes[:])
+	sess, err := database.GetAuthSessionByTokenHash(ctx, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DeleteAuthSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	expired := sess
+	expired.ExpiresAt = time.Now().Add(-time.Hour)
+	if err := database.CreateAuthSession(ctx, expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ValidateSession(ctx, token); err == nil {
+		t.Fatal("expired session validated")
+	}
+}

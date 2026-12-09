@@ -10,6 +10,74 @@ Core Go revamp, from v0.2.1. Work in progress on branch
 `revamp/v0.3.0-core`. Nothing in this section is released yet, and no
 tag has been created for it.
 
+### Added (Auth/Sync slice, v0.3.0-dev)
+
+- Local account, no central server (`internal/auth/`, migration
+  `0007_auth.sql`, schema version 7): register signs in immediately,
+  no email verification; passwords are PBKDF2-HMAC-SHA256
+  (600,000 iterations, constant-time verify); 12-word BIP39 seed
+  phrase recovery (seed stored encrypted with the device key, so
+  recovery works after a forgotten password; showing or
+  regenerating the seed needs the password again; recovery deletes
+  all sessions). One account per device. Login is optional: with no
+  account the app works fully offline and the dashboard API stays
+  open; once an account exists, `/api/v3/*` requires a session
+  (except `/api/v3/auth/*` and `/api/v3/health`) while `/v1/*`
+  stays localhost-only. Sessions last 30 days (random 32-byte
+  token, only the SHA-256 hash stored; HttpOnly cookie or Bearer),
+  login is rate-limited (5 failed attempts per email per 15 min),
+  password change deletes other sessions.
+- Pairing (`internal/auth/pair.go`): QR and 6-digit code are one
+  token, created only in Settings > Akun & Sync on a signed-in
+  device, manual Generate only, never automatic, 5-minute
+  countdown, single use, wrong code burns the token and a fresh one
+  is generated; the code and the QR payload (`meguri://pair?code=`)
+  are the same token. The login/sync gate on a new device has only
+  code input + QR scan, no Generate and no token display. Email in
+  the code login is only an account check: empty works, matching
+  confirms, different rejects. Redeeming returns an encrypted
+  snapshot; the endpoint answers CORS preflights because the new
+  device calls the old device's server from another origin (the
+  6-digit code is the credential and the snapshot is encrypted
+  with a key derived from it).
+- Sync backup/restore (`internal/auth/backup.go`, `Snapshot`
+  format `meguri-backup-v1`): encrypted backup file (password
+  derived key, `meguri-backup-file-v1`) and pair snapshot (key
+  `SHA256("meguri-pair-v1:"+code)`) cover providers, provider
+  accounts, OAuth tokens, settings, budgets, memories and quota
+  snapshots; chats travel only with file backups (they live in
+  browser localStorage). Import on a fresh device creates the
+  account and a session; on an existing device it needs a session
+  and the same account id. Last backup/restore times are stored in
+  settings.
+- OAuth auto-refresh (`internal/accounts/`, `internal/oauth/`):
+  expired tokens refresh automatically where the provider supports
+  it (claude-code and gemini wired in `serve3`; rotated refresh
+  tokens are stored; `invalid_grant` gives an honest
+  `ErrReauthRequired`, "log in again"); every other provider
+  answers with the same honest error. Refresh is serialized per
+  account so concurrent calls refresh once. This closes the
+  Core/UI/Providers refresh gap.
+- Dashboard UI: login gate (login / register / one-time seed view /
+  seed recovery / sync with QR scan via BarcodeDetector or code
+  input) with quick language + theme buttons, and a full
+  Settings > Akun & Sync page (account card, seed show/regenerate,
+  pairing Generate with live countdown + QR, encrypted backup
+  export/import, change password, sign out). All new strings in
+  EN/ID/JA (formal Indonesian in the UI).
+- Honest gaps in this slice: the server still binds loopback only,
+  so a real second physical device cannot reach it yet (a LAN
+  pairing listener is still missing); the pair redeem flow is fully
+  implemented and testable on one device (two browsers) and via
+  curl. The OAuth login flow (start/callback) is not wired; only
+  auto-refresh of already-connected accounts is in. Chats do not
+  move in a pair snapshot, only in file backups. A backup password
+  is separate from the login password, and changing the login
+  password does not re-encrypt old backups (old-password backups
+  can no longer be opened). The `usage_events` history is not
+  backed up. After a server restart the displayed pairing code is
+  forgotten and the status auto-regenerates a fresh token.
+
 ### Added (Agent Mode slice, v0.3.0-dev)
 
 - Agent Mode (`internal/agent/`, migration `0006_agent.sql`, schema

@@ -408,3 +408,71 @@ body.glass .card, body.glass .menu-item { background: color-mix(in srgb, var(--s
   .petals i { animation: none; display: none; }
   * { transition: none !important; }
 }
+
+/* --- Auth gate: login / register / seed / forgot / sync (Auth/Sync slice) --- */
+.auth-gate {
+  position: fixed; inset: 0; z-index: 60; overflow-y: auto;
+  background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; align-items: center;
+}
+.auth-gate-top {
+  width: 100%; max-width: 480px; display: flex; justify-content: flex-end;
+  gap: 8px; padding: 14px 16px 0;
+}
+.auth-gate-top .icon-btn { background: var(--surface); }
+.auth-card { width: min(480px, calc(100vw - 32px)); padding: 8px 16px 40px; display: grid; gap: 14px; align-content: start; }
+.auth-logo { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 10px; text-align: center; }
+.auth-logo img { width: 72px; height: 72px; object-fit: contain; }
+.auth-logo h1 { font-size: 22px; margin: 4px 0 0; }
+.auth-logo p { color: var(--muted); font-size: 13.5px; line-height: 1.55; margin: 0; max-width: 40ch; }
+.auth-form { display: grid; gap: 12px; }
+.auth-form .btn.primary { width: 100%; min-height: 46px; font-size: 15px; }
+.auth-msg { font-size: 13.5px; min-height: 18px; margin: 0; }
+.auth-msg.err { color: var(--bad); }
+.auth-msg.ok { color: var(--ok); }
+.auth-links { display: grid; gap: 6px; text-align: center; }
+.auth-links button {
+  background: none; border: 0; color: var(--accent); font-size: 13.5px;
+  cursor: pointer; padding: 6px; text-decoration: underline; text-underline-offset: 3px;
+}
+.auth-links button:hover { color: var(--text); }
+.auth-hint { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+.auth-hint b { color: var(--text); }
+/* Seed phrase: 12 words, copyable (seed is user data, not a UI label). */
+.seed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.seed-word {
+  display: flex; align-items: center; gap: 7px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px;
+  font-size: 13.5px; font-weight: 700; min-height: 42px;
+  user-select: text; -webkit-user-select: text;
+}
+.seed-word i { font-style: normal; font-size: 11px; font-weight: 800; color: var(--muted); width: 16px; flex: none; }
+/* Pairing: QR box + 6-digit code box, one token, two displays. */
+.qr-box {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 18px 16px;
+}
+.qr-box img { width: 200px; height: 200px; background: #fff; border-radius: 12px; padding: 8px; }
+.qr-box b { font-size: 15px; }
+.qr-box span { font-size: 13px; color: var(--muted); line-height: 1.5; max-width: 34ch; }
+.code-box {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 16px;
+}
+.code-display {
+  font-size: 34px; font-weight: 800; letter-spacing: .35em; text-indent: .35em;
+  font-variant-numeric: tabular-nums;
+  user-select: text; -webkit-user-select: text;
+}
+.code-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.code-count.low { color: var(--bad); font-weight: 700; }
+.auth-video { width: 100%; max-width: 360px; border-radius: 16px; background: #000; }
+.auth-steps { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.auth-steps li { display: flex; gap: 11px; align-items: flex-start; }
+.auth-steps .n {
+  width: 24px; height: 24px; flex: none; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  display: grid; place-items: center; font-size: 12px; font-weight: 800; margin-top: 1px;
+}
+.auth-steps b { display: block; font-size: 14px; }
+.auth-steps span { display: block; font-size: 13px; color: var(--muted); line-height: 1.5; margin-top: 1px; }
