@@ -501,15 +501,6 @@ func (s *Service) SetProviderDisabled(ctx context.Context, providerID string, di
 	return nil
 }
 
-// ProviderDisabled reports whether a provider row is switched off.
-func (s *Service) ProviderDisabled(ctx context.Context, providerID string) bool {
-	row, err := s.database.GetProvider(ctx, providerID)
-	if err != nil {
-		return false
-	}
-	return !row.Enabled
-}
-
 // SetModelEnabled switches one model on/off for one account and
 // persists the disabled set in the settings KV
 // (key "models:disabled:<accountID>", JSON list of model IDs).

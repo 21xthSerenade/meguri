@@ -163,34 +163,3 @@ func RepoNameFor(prompt string) string {
 		return "project-baru"
 	}
 }
-
-// Slugify turns free text into a lowercase [a-z0-9-] slug (max 50
-// chars, "project-baru" when nothing usable remains).
-func Slugify(s string) string {
-	s = lower(s)
-	var b []byte
-	lastDash := false
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
-			b = append(b, byte(r))
-			lastDash = false
-		case r == ' ' || r == '-' || r == '_':
-			if len(b) > 0 && !lastDash {
-				b = append(b, '-')
-				lastDash = true
-			}
-		}
-		if len(b) >= 50 {
-			break
-		}
-	}
-	out := string(b)
-	for len(out) > 0 && out[len(out)-1] == '-' {
-		out = out[:len(out)-1]
-	}
-	if out == "" {
-		return "project-baru"
-	}
-	return out
-}

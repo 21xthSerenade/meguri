@@ -46,17 +46,6 @@ var (
 // are NOT proposals and must never appear in the review queue (C2).
 var ProposalActions = []string{"propose_create", "propose_merge", "propose_correct", "propose_archive"}
 
-// IsProposalAction reports whether an event action is a proposal
-// awaiting user review.
-func IsProposalAction(action string) bool {
-	for _, a := range ProposalActions {
-		if a == action {
-			return true
-		}
-	}
-	return false
-}
-
 // NormalizeImportance converts an importance value to the canonical
 // 0-1 scale. Values in [0, 1] pass through unchanged; values in
 // (1, 5] are the UI's 1-5 slider scale and map linearly onto 0-1

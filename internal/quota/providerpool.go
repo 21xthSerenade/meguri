@@ -16,16 +16,6 @@ func NewPool(id string, models []string) *Pool {
 	return &Pool{ID: id, Models: append([]string(nil), models...)}
 }
 
-// Contains reports whether modelID draws from this pool.
-func (p *Pool) Contains(modelID string) bool {
-	for _, m := range p.Models {
-		if m == modelID {
-			return true
-		}
-	}
-	return false
-}
-
 // SetQuota replaces the pool quota snapshot.
 func (p *Pool) SetQuota(q Quota) { p.quota = q }
 

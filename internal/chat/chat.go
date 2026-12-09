@@ -294,14 +294,6 @@ func (s *Service) StartCleanupLoop(ctx context.Context) {
 	}()
 }
 
-// ListAttachments returns a chat's attachments.
-func (s *Service) ListAttachments(ctx context.Context, chatID string) ([]db.Attachment, error) {
-	if err := checkID(chatID); err != nil {
-		return nil, err
-	}
-	return s.DB.ListAttachments(ctx, chatID)
-}
-
 // --- Attachments ---
 
 // AttachmentKind is what the send path does with a file.

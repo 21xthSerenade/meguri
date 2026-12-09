@@ -87,10 +87,6 @@ func NewService(database *db.DB) *Service {
 	}
 }
 
-// SetChatFunc wires the keeper LLM's single-call function. Pass nil
-// to disable LLM keeper mode again.
-func (s *Service) SetChatFunc(fn ChatFunc) { s.Keeper.ChatFunc = fn }
-
 // ApplyKeeperLLMSettings (re)wires the keeper LLM from the
 // persisted settings: enabled + a provider means ChatFunc is built
 // fresh (so a model change applies at once); disabled, or no

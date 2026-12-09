@@ -24,10 +24,6 @@ import (
 	"github.com/21xthSerenade/meguri/internal/providers"
 )
 
-// memoryService returns the memory service, or nil when serve3 has
-// not wired one (chat still works exactly as before in that case).
-func (s *Server) memoryService() *memory.Service { return s.Memory }
-
 // requireMemory writes a 503 when the memory service is not wired.
 func (s *Server) requireMemory(w http.ResponseWriter) *memory.Service {
 	svc := s.Memory

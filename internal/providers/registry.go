@@ -123,18 +123,6 @@ func (r *Registry) IDs() []string {
 	return ids
 }
 
-// List returns the built instances, sorted by ID.
-func (r *Registry) List() []Provider {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Provider, 0, len(r.instances))
-	for _, p := range r.instances {
-		out = append(out, p)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID() < out[j].ID() })
-	return out
-}
-
 // defaultRegistry is the global registry. Provider sub-packages
 // register themselves into it from init(), so this package never
 // imports them (which would be an import cycle).

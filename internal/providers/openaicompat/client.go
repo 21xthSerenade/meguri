@@ -1,3 +1,6 @@
+// Package openaicompat is the shared OpenAI-compatible client reused by
+// most providers: chat completions, GET /v1/models, and error mapping.
+// Providers that speak another wire format (Anthropic) do not use it.
 package openaicompat
 
 import (

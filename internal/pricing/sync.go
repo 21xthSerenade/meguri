@@ -81,7 +81,7 @@ func (s *Service) Sync(ctx context.Context, providerID string) SyncResult {
 
 // SetManualPrice stores a user-entered manual price override (B13).
 // It is marked manual, wins over fetched prices, and is returned by
-// PriceOf/ListPrices until ClearManualPrice is called.
+// PriceOf/ListPrices.
 func (s *Service) SetManualPrice(providerID, modelID string, p Price) {
 	p.Known = true
 	p.Manual = true
@@ -90,13 +90,6 @@ func (s *Service) SetManualPrice(providerID, modelID string, p Price) {
 	}
 	s.manualMu.Lock()
 	s.manual[providerID+"\x00"+modelID] = p
-	s.manualMu.Unlock()
-}
-
-// ClearManualPrice removes a manual price override.
-func (s *Service) ClearManualPrice(providerID, modelID string) {
-	s.manualMu.Lock()
-	delete(s.manual, providerID+"\x00"+modelID)
 	s.manualMu.Unlock()
 }
 

@@ -4,7 +4,6 @@
 package httpx
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -36,9 +35,4 @@ func IsRetryableStatus(code int) bool {
 		code == http.StatusForbidden ||
 		code == http.StatusTooManyRequests ||
 		(code >= 500 && code <= 599)
-}
-
-// Errorf builds a wrapped error with context, for non-HTTP failures.
-func Errorf(format string, args ...any) error {
-	return fmt.Errorf(format, args...)
 }
