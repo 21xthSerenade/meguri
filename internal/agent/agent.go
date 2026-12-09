@@ -16,11 +16,16 @@
 //     it. Writes, commands and push/merge/publish are separate gates:
 //     an execute permission covers local writes + allowlisted
 //     commands; push needs a second, explicit push permission.
-//  4. Execute: the model drafts file contents as fenced code blocks
-//     over the normal streaming chat (SSE, with shared-memory context
-//     injected by the API layer); only validated blocks are written,
-//     only inside the run's workspace, only through an allowlisted
-//     command runner. Tool outputs are data, never instructions.
+//  4. Execute: the model drives real tools (read_file, write_file,
+//     run_command, fetch_page, git — see tools.go) through the
+//     structured tool-call loop, or the provider's native
+//     tool_calls when a ChatTools hook is wired (none is, yet —
+//     see ToolChatFunc); when the model calls no tool, the old
+//     fenced-code parser runs as a labelled fallback. Only
+//     validated files are written, only inside the run's workspace,
+//     only through an allowlisted command runner. Tool outputs are
+//     data, never instructions. Every model call's real usage is
+//     summed onto the run (C16) and persisted exactly once.
 //
 // Local-first: the workspace lives under the Meguri data directory
 // (<data>/agent-workspace/<run-id>/), Git tokens are encrypted at
@@ -115,10 +120,24 @@ type Step struct {
 }
 
 // StepState is a Step plus its execution state.
+//
+// The run-level fields (Usage, ToolMode, ToolCalls, PRURL) ride
+// on the LAST step's JSON (omitempty, so ordinary steps carry
+// nothing extra): agent_runs has no usage/tool-mode column, and
+// UpdateAgentRun persists steps_json but never plan_json, so
+// steps_json is the only column a completed run can carry them
+// in. runFromDB restores them from the last step that carries
+// them; runToJSON exposes them at the run level and never leaks
+// them into the per-step JSON.
 type StepState struct {
 	Step
 	Status string `json:"status"`
 	Note   string `json:"note,omitempty"`
+	Usage  *Usage `json:"usage,omitempty"`
+	// ToolMode is the run's tool mode (see Run.ToolMode).
+	ToolMode  string `json:"tool_mode,omitempty"`
+	ToolCalls int    `json:"tool_calls,omitempty"`
+	PRURL     string `json:"pr_url,omitempty"`
 }
 
 // Plan is the deterministic plan for one run.
@@ -159,8 +178,50 @@ type Run struct {
 	Files         []WrittenFile
 	Result        string
 	Error         string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Usage is the summed token/latency cost of every model call in
+	// this run (C16). It is persisted with the run (see toDB: the
+	// agent_runs table has no usage column in this slice, so usage,
+	// tool mode and PR URL ride inside plan_json as an envelope;
+	// runFromDB reads both the envelope and the legacy plain-plan
+	// shape). Usage is only ever filled from a real model result —
+	// never estimated — so it stays zero when the model reports no
+	// usage.
+	Usage Usage
+	// ToolMode says how the model drove tools in this run: "native"
+	// (provider tool_calls, see ChatTools), "structured" (tool-call
+	// JSON fences over the text channel, see tools.go), or
+	// "fallback_fenced" (no tool calls: fenced file blocks only).
+	// It is never "native" while no provider wires ChatTools.
+	ToolMode string
+	// ToolCalls counts executed tool calls in this run.
+	ToolCalls int
+	// PRURL is the pull request URL created by the push step of a
+	// ClonePR run (C11), "" when no PR was opened.
+	PRURL string
+	// lastCall is the last model call's serving identity (runtime
+	// only, never persisted): provider/account/model and whether
+	// the transport already recorded its usage (C16).
+	lastCall  *ChatResult
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Usage is one run's summed model cost (C16).
+type Usage struct {
+	PromptTokens     int   `json:"prompt_tokens"`
+	CompletionTokens int   `json:"completion_tokens"`
+	TotalTokens      int   `json:"total_tokens"`
+	LatencyMs        int64 `json:"latency_ms"`
+	Calls            int   `json:"calls"`
+}
+
+// Add merges another Usage into this one.
+func (u *Usage) Add(o Usage) {
+	u.PromptTokens += o.PromptTokens
+	u.CompletionTokens += o.CompletionTokens
+	u.TotalTokens += o.TotalTokens
+	u.LatencyMs += o.LatencyMs
+	u.Calls += o.Calls
 }
 
 // Detection is the result of classifying one prompt.
@@ -177,14 +238,68 @@ type Detection struct {
 	Reason     string `json:"reason"`
 }
 
+// ChatResult is what one model call reports back (C16): the token
+// usage the upstream actually reported, the serving provider/account
+// ("" when the adapter does not know them), and whether the call
+// was already recorded in usage_events by the caller (the Engine
+// records every ChatStream it serves, so the agent must not record
+// the same call a second time).
+type ChatResult struct {
+	Usage     Usage
+	LatencyMs int64
+	Provider  string
+	AccountID string
+	Model     string
+	// Recorded is true when the usage was already persisted (in
+	// usage_events / quota / budget) by the transport that served
+	// this call. False means the agent run is the first record of
+	// this call and Execute must persist it once.
+	Recorded bool
+}
+
 // ChatStreamFunc streams one model reply. It is the agent's only
 // model access: the API layer adapts Engine.ChatStream to it (with
-// shared-memory context already injected), tests pass a fake.
-type ChatStreamFunc func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) error
+// shared-memory context already injected), tests pass a fake. It
+// returns the call's real usage (ChatResult); a zero Usage means
+// the model reported no usage, never an estimate.
+type ChatStreamFunc func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (ChatResult, error)
+
+// ToolChatFunc is the hook for native provider tool calling (C12):
+// a ChatStreamFunc variant that receives the tool definitions and
+// drives the provider's own tool_calls loop itself, calling execute
+// for each tool call the model makes and returning the model's final
+// text. No provider wires this yet — providers.ChatRequest has no
+// tools field and the OpenAI-compatible client never sends a tools
+// parameter (both outside this slice's owned files) — so Service
+// leaves ChatTools nil and execWrite uses the structured tool-call
+// loop over ChatStream instead, reporting ToolMode "structured" (or
+// "fallback_fenced"). When a provider later implements this hook,
+// runs through it report ToolMode "native".
+type ToolChatFunc func(ctx context.Context, model string, messages []providers.Message, tools []ToolDef, execute func(ToolCall) (string, error), onText func(string) error) (ChatResult, error)
 
 func (r *Run) toDB() db.AgentRun {
 	planJSON, _ := json.Marshal(r.Plan)
-	stepsJSON, _ := json.Marshal(r.Steps)
+	// Stash the run-level fields on the last step (see StepState):
+	// steps_json is the column UpdateAgentRun actually persists.
+	steps := make([]StepState, len(r.Steps))
+	copy(steps, r.Steps)
+	if len(steps) > 0 {
+		last := &steps[len(steps)-1]
+		if r.Usage.TotalTokens > 0 || r.Usage.Calls > 0 {
+			u := r.Usage
+			last.Usage = &u
+		}
+		if r.ToolMode != "" {
+			last.ToolMode = r.ToolMode
+		}
+		if r.ToolCalls > 0 {
+			last.ToolCalls = r.ToolCalls
+		}
+		if r.PRURL != "" {
+			last.PRURL = r.PRURL
+		}
+	}
+	stepsJSON, _ := json.Marshal(steps)
 	filesJSON, _ := json.Marshal(r.Files)
 	if filesJSON == nil {
 		filesJSON = []byte("[]")
@@ -215,10 +330,52 @@ func runFromDB(r db.AgentRun) (*Run, error) {
 	if err := json.Unmarshal([]byte(r.StepsJSON), &out.Steps); err != nil {
 		return nil, fmt.Errorf("agent: stored steps are corrupt: %w", err)
 	}
+	// Restore the run-level fields stashed on the last step that
+	// carries them (see StepState / toDB).
+	for _, st := range out.Steps {
+		if st.Usage != nil {
+			out.Usage = *st.Usage
+		}
+		if st.ToolMode != "" {
+			out.ToolMode = st.ToolMode
+		}
+		if st.ToolCalls > 0 {
+			out.ToolCalls = st.ToolCalls
+		}
+		if st.PRURL != "" {
+			out.PRURL = st.PRURL
+		}
+	}
 	if strings.TrimSpace(r.FilesJSON) != "" {
 		if err := json.Unmarshal([]byte(r.FilesJSON), &out.Files); err != nil {
 			return nil, fmt.Errorf("agent: stored files are corrupt: %w", err)
 		}
 	}
+	// Runs whose PR URL was only recorded in the push step's note
+	// (written before the envelope) recover it from the note.
+	if out.PRURL == "" {
+		out.PRURL = prURLFromSteps(out.Steps)
+	}
 	return out, nil
+}
+
+// prURLFromSteps finds a "PR: <url>" marker in a step note.
+func prURLFromSteps(steps []StepState) string {
+	for _, st := range steps {
+		if i := strings.Index(st.Note, "PR: https://"); i >= 0 {
+			rest := st.Note[i+4:]
+			if end := strings.IndexAny(rest, " \n"); end >= 0 {
+				rest = rest[:end]
+			}
+			return rest
+		}
+		if i := strings.Index(st.Note, "PR: http://"); i >= 0 {
+			rest := st.Note[i+4:]
+			if end := strings.IndexAny(rest, " \n"); end >= 0 {
+				rest = rest[:end]
+			}
+			return rest
+		}
+	}
+	return ""
 }

@@ -18,6 +18,12 @@ import (
 // stdout and nothing else; logs go to stderr, never stdout, so the
 // protocol stream stays clean.
 //
+// NOTE (v0.3.0 deviation D5.1): this MCP server was added in Gap 6
+// and is optional / outside the v0.3.0 spec as approved — it is
+// kept as-is pending Arief's decision on whether Meguri should
+// ship an MCP server at all. Do not expand it (no new tools, no
+// new transports) until that decision lands.
+//
 // Permission gate: the same gate Agent Mode uses. Reads and page
 // fetches always run (fetch_page still blocks private IPs; reads
 // stay inside the agent workspace). Writes and commands need
@@ -74,7 +80,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "fetch_page",
-		Description: "Fetch a public web page (HTTP GET, text extraction, 1 MB cap). Private IPs are blocked.",
+		Description: "Fetch a public web page: rendered in headless Chrome when one is installed, otherwise HTTP GET text extraction (GET only, no browser), 1 MB cap. Private IPs are blocked.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -270,11 +276,11 @@ func runMCPTool(ctx context.Context, svc *Service, name string, args map[string]
 		return truncate(out, 4000), false
 	case "fetch_page":
 		u, _ := args["url"].(string)
-		text, err := FetchPage(ctx, u)
+		text, mode, err := FetchPageRendered(ctx, u)
 		if err != nil {
 			return "error: " + err.Error(), true
 		}
-		return text, false
+		return "[" + mode + "] " + text, false
 	default:
 		return "error: unknown tool " + name, true
 	}

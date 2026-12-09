@@ -47,10 +47,13 @@ func (s *Server) requireAgent(w http.ResponseWriter) *agent.Service {
 }
 
 // agentChatStream adapts Engine.ChatStream to the agent's model
-// function, with shared-memory context injected like /v1 chat.
-func (s *Server) agentChatStream(ctx context.Context, model string, messages []providers.Message, onText func(string) error) error {
+// function, with shared-memory context injected like /v1 chat. It
+// returns the call's real usage (C16): the Engine already recorded
+// this call in usage_events / quota / budget, so Recorded is true
+// and the agent run must not record it a second time.
+func (s *Server) agentChatStream(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (agent.ChatResult, error) {
 	messages = s.memoryContextFor(ctx, messages)
-	_, err := s.Engine.ChatStream(ctx, model, providers.ChatRequest{
+	res, err := s.Engine.ChatStream(ctx, model, providers.ChatRequest{
 		Model: model, Messages: messages, Stream: true,
 	}, func(c providers.StreamChunk) error {
 		if c.Content == "" {
@@ -58,7 +61,27 @@ func (s *Server) agentChatStream(ctx context.Context, model string, messages []p
 		}
 		return onText(c.Content)
 	})
-	return err
+	if err != nil {
+		return agent.ChatResult{}, err
+	}
+	out := agent.ChatResult{
+		Usage: agent.Usage{
+			PromptTokens:     res.Response.Usage.PromptTokens,
+			CompletionTokens: res.Response.Usage.CompletionTokens,
+			TotalTokens:      res.Response.Usage.TotalTokens,
+			Calls:            1,
+		},
+		Provider: res.Response.Provider,
+		Model:    res.Response.Model,
+		Recorded: true,
+	}
+	for _, t := range res.Tries {
+		out.LatencyMs += t.Latency.Milliseconds()
+	}
+	if len(res.Tries) > 0 {
+		out.AccountID = res.Tries[len(res.Tries)-1].AccountID
+	}
+	return out, nil
 }
 
 func runToJSON(r *agent.Run) map[string]any {
@@ -86,6 +109,19 @@ func runToJSON(r *agent.Run) map[string]any {
 		"prompt": r.Prompt, "model": r.Model, "git_host": r.GitHost,
 		"auto_activated": r.AutoActivated, "suspicious": r.Suspicious,
 		"status": r.Status, "permission": r.Permission,
+		// C16: the run's real token/latency usage (zero when the
+		// model reported none — never estimated), plus how the
+		// model drove tools (C12) and the PR this run opened (C11).
+		"usage": map[string]any{
+			"prompt_tokens":     r.Usage.PromptTokens,
+			"completion_tokens": r.Usage.CompletionTokens,
+			"total_tokens":      r.Usage.TotalTokens,
+			"latency_ms":        r.Usage.LatencyMs,
+			"calls":             r.Usage.Calls,
+		},
+		"tool_mode":        r.ToolMode,
+		"tool_calls":       r.ToolCalls,
+		"pull_request_url": r.PRURL,
 		"plan": map[string]any{
 			"kind": r.Plan.Kind, "title": r.Plan.Title, "title_key": r.Plan.TitleKey, "steps": planSteps,
 			"gate_at": r.Plan.GateAt, "write_summary": r.Plan.WriteSummary,
@@ -391,4 +427,153 @@ func (s *Server) handleAgentTestIntegration(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"host": host, "ok": true, "account": login})
+}
+
+// --- Git pull requests + issues (C11) ---
+//
+// Handlers only: the routes are registered in Handler()
+// (internal/api/api.go). Until the two lines below are added
+// there, these handlers are reachable only through the agent run
+// itself (the push step opens the PR and returns its URL in the
+// run JSON):
+//
+//	mux.HandleFunc("GET /api/v3/agent/integrations/{host}/issues", s.handleAgentListIssues)
+//	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/pulls", s.handleAgentCreatePR)
+
+// handleAgentListIssues answers GET .../issues?owner=&repo= with
+// the repo's open issues from the connected account.
+func (s *Server) handleAgentListIssues(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireAgent(w)
+	if svc == nil {
+		return
+	}
+	host := r.PathValue("host")
+	owner := strings.TrimSpace(r.URL.Query().Get("owner"))
+	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+	if owner == "" || repo == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "owner and repo query parameters are required")
+		return
+	}
+	issues, err := svc.ListIssues(r.Context(), host, owner, repo)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	items := make([]any, 0, len(issues))
+	for _, it := range issues {
+		items = append(items, map[string]any{
+			"number": it.Number, "title": it.Title, "state": it.State,
+			"url": it.URL, "author": it.Author,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": host, "owner": owner, "repo": repo, "issues": items, "count": len(items)})
+}
+
+type agentCreatePRRequest struct {
+	Owner string `json:"owner"`
+	Repo  string `json:"repo"`
+	Title string `json:"title"`
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+	Body  string `json:"body"`
+}
+
+// handleAgentCreatePR answers POST .../pulls by opening a real
+// pull request on the connected account and returning its URL.
+func (s *Server) handleAgentCreatePR(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireAgent(w)
+	if svc == nil {
+		return
+	}
+	host := r.PathValue("host")
+	var req agentCreatePRRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Owner) == "" || strings.TrimSpace(req.Repo) == "" || strings.TrimSpace(req.Head) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "owner, repo and head are required")
+		return
+	}
+	prURL, err := svc.CreatePullRequest(r.Context(), host, req.Owner, req.Repo, agent.PullRequest{
+		Title: req.Title, Head: req.Head, Base: req.Base, Body: req.Body,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"host": host, "owner": req.Owner, "repo": req.Repo,
+		"head": req.Head, "url": prURL,
+	})
+}
+
+// --- Git OAuth (C15) ---
+//
+// Handlers only: the routes are registered in Handler()
+// (internal/api/api.go). Until the two lines below are added
+// there, the flow is available at the service layer only:
+//
+//	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/oauth/start", s.handleAgentGitOAuthStart)
+//	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/oauth/callback", s.handleAgentGitOAuthCallback)
+
+type agentGitOAuthStartRequest struct {
+	ClientID    string `json:"client_id"`
+	RedirectURI string `json:"redirect_uri"`
+}
+
+// handleAgentGitOAuthStart answers POST .../oauth/start with the
+// authorization URL the user opens in the browser.
+func (s *Server) handleAgentGitOAuthStart(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireAgent(w)
+	if svc == nil {
+		return
+	}
+	host := r.PathValue("host")
+	var req agentGitOAuthStartRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	authURL, state, err := svc.StartGitOAuth(host, req.ClientID, req.RedirectURI)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"host": host, "authorization_url": authURL, "state": state,
+	})
+}
+
+type agentGitOAuthCallbackRequest struct {
+	Code         string `json:"code"`
+	State        string `json:"state"`
+	ClientSecret string `json:"client_secret"`
+	RedirectURI  string `json:"redirect_uri"`
+}
+
+// handleAgentGitOAuthCallback answers POST .../oauth/callback by
+// exchanging the code for a token and storing the connection
+// (encrypted, auth_kind oauth_token). The token itself is never
+// returned.
+func (s *Server) handleAgentGitOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireAgent(w)
+	if svc == nil {
+		return
+	}
+	host := r.PathValue("host")
+	var req agentGitOAuthCallbackRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	integ, err := svc.CompleteGitOAuth(r.Context(), host, req.Code, req.State, req.ClientSecret, req.RedirectURI)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"host": integ.Host, "name": integ.Name, "account_name": integ.AccountName,
+		"auth_kind": integ.AuthKind, "connected": true,
+	})
 }

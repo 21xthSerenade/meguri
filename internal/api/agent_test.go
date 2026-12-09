@@ -28,8 +28,11 @@ func testAgentServer(t *testing.T) *Server {
 	svc := agent.NewService(database, t.TempDir(), key)
 	// Fake model draft: one HTML file, so the run can complete
 	// without any upstream account.
-	svc.ChatStream = func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) error {
-		return onText("```index.html\n<h1>hello agent</h1>\n```\nSelesai.\n")
+	svc.ChatStream = func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (agent.ChatResult, error) {
+		if err := onText("```index.html\n<h1>hello agent</h1>\n```\nSelesai.\n"); err != nil {
+			return agent.ChatResult{}, err
+		}
+		return agent.ChatResult{}, nil
 	}
 	srv.SetAgent(svc)
 	return srv
@@ -201,4 +204,73 @@ func TestAgentEndpointsNeedAgentService(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 when agent is not wired", code)
 	}
+}
+
+// --- C17: /v1 chat auto-detects Agent Mode ---
+
+func TestV1ChatDetectsAgentMode(t *testing.T) {
+	srv := testAgentServer(t)
+	code, body := agentDo(t, srv, "POST", "/v1/chat/completions", `{"model":"auto","messages":[{"role":"user","content":"buatkan mockup landing page"}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body %v", code, body)
+	}
+	meguri, _ := body["meguri"].(map[string]any)
+	if meguri == nil {
+		t.Fatalf("no meguri metadata in /v1 response: %v", body)
+	}
+	det, _ := meguri["agent"].(map[string]any)
+	if det == nil {
+		t.Fatalf("no agent detection in meguri metadata: %v", meguri)
+	}
+	if det["agent"] != true || det["kind"] != "build_page" {
+		t.Fatalf("detection = %v, want agent=true kind=build_page", det)
+	}
+	// Plain chat is not agent intent.
+	code, body = agentDo(t, srv, "POST", "/v1/chat/completions", `{"model":"auto","messages":[{"role":"user","content":"apa kabar hari ini?"}]}`)
+	if code != http.StatusOK {
+		t.Fatalf("plain status = %d, body %v", code, body)
+	}
+	meguri, _ = body["meguri"].(map[string]any)
+	det, _ = meguri["agent"].(map[string]any)
+	if det["agent"] != false {
+		t.Fatalf("plain chat detection = %v, want agent=false", det)
+	}
+}
+
+func TestV1ResponsesDetectsAgentMode(t *testing.T) {
+	srv := testAgentServer(t)
+	code, body := agentDo(t, srv, "POST", "/v1/responses", `{"model":"auto","input":"buatkan game ular"}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, body %v", code, body)
+	}
+	meguri, _ := body["meguri"].(map[string]any)
+	det, _ := meguri["agent"].(map[string]any)
+	if det == nil || det["agent"] != true || det["kind"] != "build_game" {
+		t.Fatalf("detection = %v, want agent=true kind=build_game", det)
+	}
+}
+
+// --- C16 (API surface): the run JSON carries usage + tool mode ---
+
+func TestAgentRunJSONCarriesUsageAndToolMode(t *testing.T) {
+	srv := testAgentServer(t)
+	code, body := agentDo(t, srv, "POST", "/api/v3/agent/runs", `{"prompt":"buatkan website hello","model":"auto","chat_id":"chat-1","agent_mode":"auto"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create status = %d, body %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	if _, ok := body["usage"]; !ok {
+		t.Fatalf("run JSON has no usage field: %v", body)
+	}
+	if _, ok := body["tool_mode"]; !ok {
+		t.Fatalf("run JSON has no tool_mode field: %v", body)
+	}
+	if _, ok := body["pull_request_url"]; !ok {
+		t.Fatalf("run JSON has no pull_request_url field: %v", body)
+	}
+	usage, _ := body["usage"].(map[string]any)
+	if usage["total_tokens"] != float64(0) {
+		t.Fatalf("fresh run usage = %v, want zero tokens (never estimated)", usage)
+	}
+	_ = id
 }

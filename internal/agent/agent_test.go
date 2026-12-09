@@ -139,8 +139,24 @@ func testService(t *testing.T) *Service {
 }
 
 func fakeDraft(content string) ChatStreamFunc {
-	return func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) error {
-		return onText(content)
+	return func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (ChatResult, error) {
+		if err := onText(content); err != nil {
+			return ChatResult{}, err
+		}
+		return ChatResult{}, nil
+	}
+}
+
+// fakeDraftWithUsage is a fake model draft that reports real usage
+// (C16 test helper): the usage is reported, not estimated.
+// Recorded=false means the run is the first record of the call;
+// Recorded=true means the transport already recorded it.
+func fakeDraftWithUsage(content string, usage Usage, recorded bool) ChatStreamFunc {
+	return func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (ChatResult, error) {
+		if err := onText(content); err != nil {
+			return ChatResult{}, err
+		}
+		return ChatResult{Usage: usage, LatencyMs: 120, Provider: "openai", AccountID: "acc-1", Model: "gpt-test", Recorded: recorded}, nil
 	}
 }
 

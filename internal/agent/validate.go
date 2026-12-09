@@ -115,8 +115,10 @@ func ValidateFileName(name string) error {
 // permission gate (see service.go).
 
 // AllowedCommand reports whether argv is an allowlisted command.
-// Supported: git status/log/clone/init/add/commit/push (push only via
-// the push gate), gofmt -l, go vet, go test, node --check, npm test.
+// Supported: git status/log/clone/init/add/commit/push/checkout/branch
+// (push only via the push gate; checkout only switches/creates
+// branches, never checks out a path), gofmt -l, go vet, go test,
+// node --check, npm test.
 func AllowedCommand(argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("agent: empty command")
@@ -137,12 +139,24 @@ func AllowedCommand(argv []string) error {
 			return fmt.Errorf("agent: git needs a subcommand")
 		}
 		for _, a := range argv {
-			if a == "--force" || a == "-f" {
-				return fmt.Errorf("agent: force flags are never allowed")
+			if a == "--force" || a == "-f" || a == "-d" || a == "-D" || a == "--delete" {
+				return fmt.Errorf("agent: force/delete flags are never allowed")
 			}
 		}
 		switch argv[1] {
 		case "status", "log", "clone", "init", "add", "commit", "push", "-C":
+			return nil
+		case "checkout":
+			// Only branch switches: `checkout -b <name>` or
+			// `checkout <branch>`. Checking out a path (which
+			// discards changes) and `--` are refused.
+			if len(argv) < 3 || argv[2] == "--" || strings.HasPrefix(argv[2], "-") && argv[2] != "-b" {
+				return fmt.Errorf("agent: git checkout needs a branch name (use -b to create one)")
+			}
+			return nil
+		case "branch":
+			// List, or create with a plain name. Deletion is
+			// refused above.
 			return nil
 		default:
 			return fmt.Errorf("agent: git subcommand %q is not allowed", argv[1])

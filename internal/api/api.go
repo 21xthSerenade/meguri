@@ -361,6 +361,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// AND the assistant's reply become unreviewed proposals (never
 	// applied silently).
 	s.extractMemoryProposals(ctx, userContent, res.Response.Content)
+	// C17: /v1 clients get the same Agent Mode auto-detect the UI
+	// chat has, so an agent prompt is flagged instead of being
+	// answered as plain chat.
+	meta := meguriMeta(s.Engine, res)
+	meta["agent"] = agentDetectionMeta(chatReq.Messages)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newRequestID(),
 		"object":  "chat.completion",
@@ -379,7 +384,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			"completion_tokens": res.Response.Usage.CompletionTokens,
 			"total_tokens":      res.Response.Usage.TotalTokens,
 		},
-		"meguri": meguriMeta(s.Engine, res),
+		"meguri": meta,
 	})
 }
 
@@ -457,8 +462,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 	// as on plain completions (which account/model answered, quota
 	// percent for the 80-90% warning label). It is sent as one final
 	// event before [DONE]; clients that ignore unknown events are
-	// unaffected.
-	flush(map[string]any{"meguri": meguriMeta(s.Engine, res)})
+	// unaffected. C17: the same event carries the Agent Mode
+	// auto-detect, so streaming /v1 clients see it too.
+	meta := meguriMeta(s.Engine, res)
+	meta["agent"] = agentDetectionMeta(chatReq.Messages)
+	flush(map[string]any{"meguri": meta})
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
@@ -528,6 +536,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			"completion_tokens": res.Response.Usage.CompletionTokens,
 			"total_tokens":      res.Response.Usage.TotalTokens,
 		},
+		// C17: Agent Mode auto-detect, same as chat completions.
+		"meguri": map[string]any{"agent": agentDetectionMeta(messages)},
 	})
 }
 
@@ -648,6 +658,21 @@ func (s *Server) writeRouterError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
+}
+
+// agentDetectionMeta classifies the last user turn for Agent Mode
+// (C17): /v1 and CLI clients get the same auto-detect the UI chat
+// has, so a prompt like "buatkan mockup" is flagged as agent
+// intent instead of being answered as plain chat. The flag is
+// advisory — the caller decides whether to open an agent run —
+// and suspicious prompts are not auto-activated (Detect handles
+// that), exactly like the UI.
+func agentDetectionMeta(msgs []providers.Message) map[string]any {
+	det := agent.Detect(lastUserContent(msgs), "auto")
+	return map[string]any{
+		"agent": det.Agent, "kind": det.Kind, "git_host": det.GitHost,
+		"auto": det.Auto, "suspicious": det.Suspicious, "reason": det.Reason,
+	}
 }
 
 // warningFor returns the serving account's quota warning, if any.
