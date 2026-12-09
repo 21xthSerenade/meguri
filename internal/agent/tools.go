@@ -207,8 +207,8 @@ func toolStringSliceArg(args map[string]any, key string) []string {
 
 // executeToolCall runs one tool call for real inside the run's
 // workspace and returns its result text. It is the single
-// dispatcher for the structured loop, the native hook and the MCP
-// server's future use: every path enforces the same allowlists.
+// dispatcher for the structured loop and the native hook: every path
+// enforces the same allowlists.
 // write_file records the file on the run; git push / PR creation
 // need the push permission (checked against the run).
 func (s *Service) executeToolCall(ctx context.Context, run *Run, call ToolCall) (string, error) {

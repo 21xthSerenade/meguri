@@ -44,7 +44,7 @@ CHANGELOG commit).
   (it runs on the `v0.3.0` tag push) and the package has not been
   published to npm.
 
-### Added (keeper, memory auto-write, backup, pairing, git hosts, MCP, Gap 6, v0.3.0)
+### Added (keeper, memory auto-write, backup, pairing, git hosts, Gap 6, v0.3.0)
 
 - Keeper rotation (`c24bb1a`, `internal/memory/keeper.go`,
   migration `0009_keeper_attempts.sql`, schema version 9): on a
@@ -79,13 +79,10 @@ CHANGELOG commit).
 - Repo creation implemented for Bitbucket (`POST /2.0/repositories/
   {workspace}`) and Gitea/Codeberg (`POST /api/v1/user/repos`),
   alongside GitHub/GitLab — `APICreate: true` for all five hosts.
-- Agent Mode browser tool + MCP server: `fetch_page` (HTTP GET,
+- Agent Mode browser tool: `fetch_page` (HTTP GET,
   text extraction, 1 MB cap, private IPs blocked) is a plan step
-  when a prompt links a web page, and `meguri mcp` serves a minimal
-  stdio JSON-RPC MCP server (`tools/list` + `tools/call` for
-  read_file, write_file, run_command, fetch_page) behind the same
-  permission gate (writes/commands need `--allow-write`). The MCP
-  server finished and tested in this release — no v0.3.1 remainder.
+  when a prompt links a web page. The `fetch_page` tool finished
+  and tested in this release — no v0.3.1 remainder.
 - Plan and step titles go through the i18n dictionary (EN/ID/JA)
   via `title_key`, with the stored Indonesian title as fallback.
 - Tests: `go test ./...` all 44 packages ok, `npm test` 11/11.
@@ -387,10 +384,6 @@ CHANGELOG commit).
   file for push. A prompt that links a web page gets a `fetch_page`
   step first (HTTP GET, text extraction, 1 MB cap, private IPs
   blocked); the fetched text feeds the write step as model context.
-  `meguri mcp` serves a minimal stdio JSON-RPC MCP server exposing
-  `tools/list` + `tools/call` for read_file, write_file,
-  run_command and fetch_page behind the same permission gate
-  (writes/commands need `--allow-write`).
 - Dashboard UI: Agent toggle in the composer + banner when Agent
   Mode is active in the chat, plan card with step states,
   permission boxes, result + preview link, and a real Settings >
@@ -400,9 +393,7 @@ CHANGELOG commit).
   EN/ID/JA.
 - Honest gaps in this slice: Agent Mode has no real browser (it
   cannot open a browser window); fetch_page only GETs public pages.
-  Since Gap 6 (`c24bb1a`) the fetch_page tool and the `meguri mcp`
-  stdio JSON-RPC server (read_file, write_file, run_command,
-  fetch_page behind the same permission gate) are in; see the Gap 6
+  Since Gap 6 (`c24bb1a`) the fetch_page tool is in; see the Gap 6
   section above.
 
 ### Added (Memory slice, v0.3.0-dev)
