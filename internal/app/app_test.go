@@ -80,7 +80,7 @@ func TestNewFileDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := a.DB.SchemaVersion(context.Background())
-	if err != nil || v != 5 {
+	if err != nil || v != 6 {
 		t.Fatalf("schema version = %d, err %v", v, err)
 	}
 }

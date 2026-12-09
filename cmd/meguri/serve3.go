@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/api"
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/budget"
@@ -234,6 +235,13 @@ func runServe3(configPath, listen, dataDir string) {
 			return res.Response.Content, nil
 		})
 	}
+	// Agent Mode (v0.3.0 Agent Mode slice): plan-and-execute runs
+	// with a permission gate, local workspace under the data dir,
+	// Git integrations encrypted with the device key. The model
+	// adapter is installed by SetAgent (Engine.ChatStream + shared
+	// memory injection, same as /v1 chat).
+	agentSvc := agent.NewService(a.DB, filepath.Join(paths.DataDir, "agent-workspace"), deviceKey)
+	srv.SetAgent(agentSvc)
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
 	// files only; the server still listens on loopback only.

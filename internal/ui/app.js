@@ -30,7 +30,7 @@
     chats: LS.get("meguri.chats.v1", []),
     activeChatId: LS.get("meguri.activeChat", null),
     health: null, providers: [], accounts: [], quota: null, budget: null,
-    pricing: {}, rotation: null, models: [],
+    pricing: {}, rotation: null, models: [], integrations: null,
     view: "chat", page: null, pageArg: null,
     provFilter: "all", provQuery: "", modelQuery: "",
     chatSearch: "", pinnedOnly: false,
@@ -65,7 +65,8 @@
         (r.providers || []).forEach(function (p) { S.pricing[p.provider_id] = p.models || {}; });
       }).catch(function () { S.pricing = {}; }),
       api("/api/v3/rotation").then(function (r) { S.rotation = r; }).catch(function () { S.rotation = null; }),
-      api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () { S.models = []; })
+      api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () { S.models = []; }),
+      api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; }).catch(function () { S.integrations = null; })
     ]);
   }
   function refreshLive() {
@@ -250,7 +251,7 @@
     return found;
   }
   function newChat(isTask) {
-    var c = { id: uid("chat-"), title: t("newChatTitle"), task: !!isTask, messages: [], created: Date.now() };
+    var c = { id: uid("chat-"), title: t("newChatTitle"), task: !!isTask, messages: [], created: Date.now(), agentMode: "auto" };
     S.chats.unshift(c); S.activeChatId = c.id; saveChats();
     showView("chat"); renderAll();
   }
@@ -422,6 +423,7 @@
     $("messages").classList.toggle("has-content", !empty);
     $("chatTools").hidden = empty;
     renderChips();
+    renderAgentChrome();
     renderMessages();
     $("sendError").hidden = true;
   }
@@ -454,9 +456,11 @@
     var shown = 0;
     chat.messages.forEach(function (m) {
       if (S.pinnedOnly && !m.pinned) return;
-      if (q && m.content.toLowerCase().indexOf(q.toLowerCase()) < 0) return;
+      if (q && (m.content || "").toLowerCase().indexOf(q.toLowerCase()) < 0) return;
       shown++;
-      if (m.role === "user") {
+      if (m.role === "agent") {
+        html += renderAgentCard(m);
+      } else if (m.role === "user") {
         html += '<div class="msg msg-user"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
       } else if (m.role === "error") {
         html += '<div class="msg msg-ai msg-err"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
@@ -495,6 +499,16 @@
         var m = null;
         chat.messages.forEach(function (x) { if (x.id === id) m = x; });
         if (m && navigator.clipboard) navigator.clipboard.writeText(m.content).then(function () { toast(t("copied")); });
+      });
+    });
+    box.querySelectorAll("[data-agent-perm]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-agent-msg");
+        var m = null;
+        chat.messages.forEach(function (x) { if (x.id === id) m = x; });
+        if (!m) return;
+        el.disabled = true;
+        agentPermission(m, el.getAttribute("data-agent-perm") === "allow", el.getAttribute("data-agent-scope") || "execute");
       });
     });
     box.querySelectorAll("[data-save-mem]").forEach(function (el) {
@@ -544,6 +558,13 @@
       return { role: m.role, content: m.content };
     });
     var done = function () { S.sending = false; saveChats(); renderMessages(); renderSidebar(); refreshLive(); };
+    var mode = agentModeOf(chat);
+    if (mode !== "off" && (mode === "on" || isAgentIntent(text))) {
+      aiMsg.role = "agent"; aiMsg.agentRun = null; aiMsg._done = done;
+      renderMessages(); renderAgentChrome();
+      startAgentRun(text, chat, aiMsg, mode);
+      return;
+    }
     if (S.apiMode === "responses") {
       apiPost("/v1/responses", { model: S.model, input: text }).then(function (res) {
         var out = "";
@@ -638,12 +659,177 @@
       aiMsg.role = "error"; aiMsg.content = t("errSend", { e: err.message }); done();
     });
   }
+
+  /* ---------------- agent mode ---------------- */
+  function agentModeOf(chat) { return (chat && chat.agentMode) || "auto"; }
+  function integConnectedCount() {
+    if (!S.integrations || !S.integrations.hosts) return 0;
+    return S.integrations.hosts.filter(function (h) { return h.connected; }).length;
+  }
+  function isAgentIntent(text) {
+    var t = " " + String(text || "").toLowerCase() + " ";
+    var keys = ["mockup", "website", "landing page", " game", "edit file", "ubah file", "tulis file",
+      "jalankan perintah", "jalanin perintah", "jalankan command", "run command", "perbaiki error",
+      "benerin error", "fix error", "perbaiki bug", "coding", "buatkan aplikasi", "bikin aplikasi",
+      "buatkan web", "bikin web", "buatkan halaman", "bikin halaman", "github", "gitlab",
+      "bitbucket", "gitea", "codeberg", "repo", "pull request", "clone", "branch",
+      "buatkan project", "bikin project", "buat project", "project baru",
+      "buatkan game", "bikin game", "buatkan ", "bikin ", "jalankan ", "jalanin ",
+      "モックアップ", "ウェブサイトを作", "ゲームを作", "エラーを修正", "ファイルを編集", "プロジェクトを作"];
+    for (var i = 0; i < keys.length; i++) if (t.indexOf(keys[i]) > -1) return true;
+    return false;
+  }
+  function renderAgentChrome() {
+    var chat = activeChat();
+    var btn = $("btnAgent");
+    if (!btn) return;
+    var mode = agentModeOf(chat);
+    btn.textContent = t("agentToggle") + " · " + t(mode === "on" ? "agentModeOn" : mode === "off" ? "agentModeOff" : "agentModeAuto");
+    btn.classList.toggle("on", mode === "on");
+    btn.setAttribute("aria-pressed", mode === "on" ? "true" : "false");
+    var active = false;
+    if (chat) {
+      if (mode === "on") active = true;
+      else chat.messages.forEach(function (m) {
+        if (m.role === "agent" && m.agentRun && ["awaiting_permission", "approved", "running", "awaiting_push"].indexOf(m.agentRun.status) > -1) active = true;
+      });
+    }
+    $("agentBanner").hidden = !active;
+    $("agentBannerText").textContent = t("agentBanner");
+    $("btnAgentOff").textContent = t("agentTurnOff");
+  }
+  function startAgentRun(text, chat, aiMsg, mode) {
+    apiPost("/api/v3/agent/runs", { prompt: text, model: S.model, chat_id: chat.id, agent_mode: mode }).then(function (run) {
+      aiMsg.agentRun = run; saveChats(); renderMessages(); renderAgentChrome();
+    }).catch(function (err) {
+      aiMsg.role = "error"; aiMsg.content = err.message;
+      if (aiMsg._done) aiMsg._done();
+    });
+  }
+  function agentPermission(msg, allow, scope) {
+    var run = msg.agentRun;
+    if (!run) return;
+    apiPost("/api/v3/agent/runs/" + run.id + "/permission", { allow: allow, scope: scope }).then(function (updated) {
+      msg.agentRun = updated; saveChats(); renderMessages(); renderAgentChrome();
+      if (allow) executeAgentRun(msg);
+      else if (msg._done) msg._done();
+    }).catch(function (err) {
+      msg.role = "error"; msg.content = err.message;
+      if (msg._done) msg._done();
+    });
+  }
+  function executeAgentRun(msg) {
+    var run = msg.agentRun;
+    if (!run) return;
+    fetch("/api/v3/agent/runs/" + run.id + "/execute", { method: "POST" }).then(function (res) {
+      if (!res.ok) throw new Error(res.statusText);
+      if (!res.body || !res.body.getReader) {
+        // No streaming support: fall back to polling the run once.
+        return api("/api/v3/agent/runs/" + run.id).then(function (fresh) { msg.agentRun = fresh; });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      var pump = function () {
+        return reader.read().then(function (r) {
+          if (r.done) return;
+          buf += decoder.decode(r.value, { stream: true });
+          var parts = buf.split("\n\n");
+          buf = parts.pop();
+          parts.forEach(function (part) {
+            part.split("\n").forEach(function (line) {
+              if (line.indexOf("data:") !== 0) return;
+              var data = line.slice(5).trim();
+              if (data === "[DONE]") return;
+              try {
+                var ev = JSON.parse(data);
+                if (ev.type === "run" && ev.run) { msg.agentRun = ev.run; }
+                else if (ev.type === "step" && msg.agentRun && msg.agentRun.steps[ev.step]) {
+                  msg.agentRun.steps[ev.step].status = ev.status || msg.agentRun.steps[ev.step].status;
+                  if (ev.note) msg.agentRun.steps[ev.step].note = ev.note;
+                } else if (ev.type === "file" && msg.agentRun && ev.file && ev.file.path) {
+                  var exists = false;
+                  msg.agentRun.files.forEach(function (f) { if (f.path === ev.file.path) exists = true; });
+                  if (!exists) msg.agentRun.files.push(ev.file);
+                } else if (ev.type === "result" && msg.agentRun) { msg.agentRun.result = ev.text; }
+                else if (ev.type === "awaiting_push" && msg.agentRun) { msg.agentRun.status = "awaiting_push"; }
+                else if (ev.type === "error" && msg.agentRun) { msg.agentRun.error = ev.text; }
+              } catch (e) { /* ignore a malformed chunk */ }
+            });
+          });
+          renderMessages(); renderAgentChrome();
+          return pump();
+        });
+      };
+      return pump().then(function () {
+        return api("/api/v3/agent/runs/" + run.id).then(function (fresh) { msg.agentRun = fresh; });
+      });
+    }).then(function () {
+      saveChats(); renderMessages(); renderAgentChrome();
+      if (msg._done) { var d = msg._done; msg._done = null; d(); }
+    }).catch(function (err) {
+      msg.role = "error"; msg.content = t("agentRunFailed", { e: err.message });
+      if (msg._done) { var d2 = msg._done; msg._done = null; d2(); }
+    });
+  }
+  function renderAgentCard(m) {
+    var run = m.agentRun;
+    if (!run) {
+      return '<div class="msg msg-ai"><div class="agent-card"><div class="agent-head">Agent Mode</div><p class="agent-done-txt">' + esc(t("agentRunning")) + "</p></div></div>";
+    }
+    var intro = run.auto_activated ? t("agentAutoOn") : t("agentManualOn");
+    var html = '<div class="msg msg-ai"><div class="msg-text">' + esc(intro) + "</div>";
+    html += '<div class="agent-card"><div class="agent-head">Agent Mode · ' + esc(run.title) +
+      '<span class="pill ' + (run.auto_activated ? "sub" : "ok") + '">' + esc(run.auto_activated ? t("agentModeAuto") : t("agentModeOn")) + "</span></div>";
+    if (run.suspicious) {
+      html += '<p class="notice" style="margin-top:10px">⚠ ' + esc(t("agentSuspicious")) + "</p>";
+    }
+    html += '<ol class="agent-steps">' + run.steps.map(function (st) {
+      var cls = st.status === "done" ? "done" : st.status === "running" ? "running" : (st.status === "failed" || st.status === "blocked") ? "failed" : st.status === "skipped" ? "skipped" : "pending";
+      var mark = st.status === "done" ? "✓" : st.status === "failed" ? "✕" : "";
+      return '<li class="' + cls + '"><span class="st-ic">' + esc(mark) + '</span><span class="st-txt"><b>' + esc(st.title) + "</b><span>" + esc(st.detail || st.note || "") + "</span></span></li>";
+    }).join("") + "</ol>";
+    if (run.status === "awaiting_permission") {
+      html += '<div class="agent-perm"><b>' + esc(t("agentPermTitle")) + "</b><p>" +
+        esc(t("agentPermText", { w: run.plan.write_summary || "", c: run.plan.cmd_summary || "" })) + "</p>" +
+        '<div class="agent-perm-btns"><button type="button" class="btn primary small" data-agent-perm="allow" data-agent-scope="execute" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentAllowRun")) + '</button>' +
+        '<button type="button" class="btn small" data-agent-perm="deny" data-agent-scope="execute" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentDeny")) + "</button></div></div>";
+    }
+    if (run.status === "awaiting_push") {
+      var hostName = run.git_host || "Git";
+      html += '<div class="agent-perm"><b>' + esc(t("agentPushTitle", { h: hostName })) + "</b><p>" + esc(t("agentPushText")) + "</p>" +
+        '<div class="agent-perm-btns"><button type="button" class="btn primary small" data-agent-perm="allow" data-agent-scope="push" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentAllowPush")) + '</button>' +
+        '<button type="button" class="btn small" data-agent-perm="deny" data-agent-scope="push" data-agent-msg="' + esc(m.id) + '">' + esc(t("agentDenyPush")) + "</button></div></div>";
+    }
+    if (run.status === "running" || run.status === "approved") {
+      html += '<p class="agent-done-txt">' + esc(t("agentRunning")) + "</p>";
+    }
+    if (run.status === "completed" || run.status === "denied" || run.status === "blocked" || run.status === "failed") {
+      var doneTxt = run.status === "denied" ? t("agentStopped") : (run.result || "");
+      html += '<div class="agent-result">' +
+        (run.files && run.files.length ? '<p class="agent-files">' + esc(t("agentFiles")) + ": " + run.files.map(function (f) { return esc(f.path); }).join(" · ") + "</p>" : "") +
+        (doneTxt ? '<p class="agent-done-txt">' + esc(doneTxt) + "</p>" : "") +
+        (run.error ? '<p class="agent-done-txt" style="color:var(--bad)">' + esc(run.error) + "</p>" : "");
+      var preview = null;
+      (run.files || []).forEach(function (f) { if (!preview && f.path.slice(-5) === ".html") preview = f.path; });
+      if (preview) {
+        html += '<div class="agent-perm-btns"><a class="btn primary small" href="/api/v3/agent/runs/' + esc(run.id) + "/preview?path=" + encodeURIComponent(preview) + '" target="_blank" rel="noopener">' + esc(t("agentPreview")) + "</a></div>";
+      }
+      html += "</div>";
+    }
+    html += "</div></div>";
+    return html;
+  }
+
   function exportChatMd() {
     var chat = activeChat();
     if (!chat) return;
     var lines = ["# " + chatTitle(chat), ""];
     chat.messages.forEach(function (m) {
-      if (m.role === "user") lines.push("## " + t("you"), "", m.content, "");
+      if (m.role === "agent") {
+        var run = m.agentRun;
+        lines.push("## Agent Mode" + (run ? " · " + run.title : ""), "", run ? (run.result || run.status) : "", "");
+      } else if (m.role === "user") lines.push("## " + t("you"), "", m.content, "");
       else if (m.role === "error") lines.push("## " + t("answeredBy") + " (error)", "", m.content, "");
       else {
         var who = m.accountName || m.provider || "";
@@ -730,7 +916,7 @@
       menuItem("🔄", t("secRotation"), t("secRotationSub", { n: S.providers.length }), "#/settings/rotation") +
       menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator") +
       '<p class="menu-group">' + esc(t("groupConnections")) + "</p>" +
-      menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: 4 }), "#/settings/integrations") +
+      menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations") +
       menuItem("🛡", t("secProxy"), t("secProxySub"), "#/settings/proxy") +
       '<p class="menu-group">' + esc(t("groupChat")) + "</p>" +
       menuItem("🧠", t("secMemory"), t("secMemorySub"), "#/settings/memory") +
@@ -1630,7 +1816,8 @@
     });
   }
   var CHANGELOG = [
-    ["v0.3.0", "vNext", ["UI slice — chat-first dashboard (Sakura / Yozakura), Settings full pages, provider detail pages.", "Custom providers (Ollama, LM Studio, own server) with automatic model detection.", "Monthly cost budget + automatic switch to free models.", "Model comparison, file attachments, and UI languages EN · ID · JA."]],
+    ["v0.3.0", "vNext", ["Agent Mode slice — automatic from prompt intent, plan before execution, permission before writes/commands/push, preview in chat; Git integrations in Settings › Integrations.",
+      "UI slice — chat-first dashboard (Sakura / Yozakura), Settings full pages, provider detail pages.", "Custom providers (Ollama, LM Studio, own server) with automatic model detection.", "Monthly cost budget + automatic switch to free models.", "Model comparison, file attachments, and UI languages EN · ID · JA."]],
     ["v0.2.1", "2026-12-01", ["Terminal Chat CLI: pinned status bar, splash, hanging-indent wrap, popup fix.", "Dashboard: provider status lines, empty states, Connections + Risk Notice.", "Provider: disabled models for OpenAI-compatible providers."]],
     ["v0.2.0", "2026-11-30", ["OpenAI-compatible /v1 proxy with failover and key round-robin.", "Providers: OpenAI, Gemini, Groq, Anthropic, Claude Code.", "YAML config, keys local only, localhost dashboard."]],
     ["v0.1.0", "2026-11-30", ["First working Meguri: Go single binary + vanilla-JS dashboard.", "/v1 proxy, aliases auto / fast / smart."]]
@@ -1679,11 +1866,69 @@
       '<div class="kv"><div class="kv-row"><span class="kv-label">−28%</span><span>19.020 → 13.720 ' + esc(t("tokens")) + "</span></div></div></div>";
   }
   function renderIntegrationsPage(body) {
-    body.innerHTML = '<div class="card"><p>' + esc(t("integSub")) + "</p><p class=\"notice info\">" + esc(t("integNotWired")) + "</p></div>" +
-      '<div class="card">' + ["GitHub", "GitLab", "Bitbucket", "Gitea", "Codeberg"].map(function (name) {
-        return '<div class="row between" style="padding:10px 0;border-top:1px solid var(--border)"><span><b>' + esc(name) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("integNotConnected")) + "</span></span>" +
-          '<button class="btn" type="button" disabled>' + esc(t("connect")) + "</button></div>";
-      }).join("") + "</div>";
+    var hosts = (S.integrations && S.integrations.hosts) || [];
+    var html = '<div class="card"><p>' + esc(t("integSub")) + '</p><p class="fld-note">' + esc(t("agentTokenNote")) + "</p></div>";
+    if (!S.integrations) {
+      html += '<div class="card"><p>' + esc(t("integNotConnected")) + '</p><div class="row"><button class="btn" type="button" id="integRefresh">' + esc(t("refresh")) + "</button></div></div>";
+      body.innerHTML = html;
+      $("integRefresh").addEventListener("click", function () {
+        api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; renderPage(); }).catch(function (err) { toast(err.message); });
+      });
+      return;
+    }
+    if (!hosts.length) {
+      html += '<div class="card"><p>' + esc(t("agentNoInteg")) + "</p></div>";
+    }
+    html += hosts.map(function (h) {
+      var card = '<div class="card"><h2>' + esc(h.name) + "</h2>";
+      if (h.connected) {
+        card += '<p><span class="pill ok">' + esc(t("integConnected")) + '</span> <b>' + esc(h.account_name || "") + '</b> <span style="font-size:12.5px;color:var(--muted)">· ' + esc(h.auth_kind || "") + "</span></p>" +
+          '<p id="integMsg-' + esc(h.host) + '" style="font-size:13px"></p>' +
+          '<div class="row"><button class="btn small" type="button" data-integ-test="' + esc(h.host) + '">' + esc(t("agentTest")) + "</button>" +
+          '<button class="btn small danger" type="button" data-integ-disconnect="' + esc(h.host) + '">' + esc(t("agentDisconnect")) + "</button></div>";
+      } else {
+        card += '<p><span class="pill mut">' + esc(t("integNotConnected")) + "</span></p>" +
+          '<label class="fld"><span>' + esc(t("agentAccountName")) + '</span><input class="input" type="text" id="integName-' + esc(h.host) + '" autocomplete="off"></label>' +
+          '<label class="fld" style="margin-top:10px"><span>' + esc(t("agentToken")) + '</span><input class="input" type="password" id="integToken-' + esc(h.host) + '" autocomplete="off"></label>' +
+          '<p id="integMsg-' + esc(h.host) + '" style="font-size:13px"></p>' +
+          '<div class="row" style="margin-top:10px"><button class="btn primary small" type="button" data-integ-connect="' + esc(h.host) + '">' + esc(t("agentConnect")) + "</button></div>";
+      }
+      return card + "</div>";
+    }).join("");
+    body.innerHTML = html;
+    body.querySelectorAll("[data-integ-connect]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var host = el.getAttribute("data-integ-connect");
+        var name = $("integName-" + host).value.trim();
+        var token = $("integToken-" + host).value;
+        if (!token) { $("integMsg-" + host).textContent = t("agentTestFail"); return; }
+        el.disabled = true;
+        apiPost("/api/v3/agent/integrations", { host: host, account_name: name, auth_kind: "pat", token: token }).then(function () {
+          return api("/api/v3/agent/integrations");
+        }).then(function (r) { S.integrations = r; renderPage(); renderAll(); }).catch(function (err) {
+          $("integMsg-" + host).textContent = err.message; el.disabled = false;
+        });
+      });
+    });
+    body.querySelectorAll("[data-integ-disconnect]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var host = el.getAttribute("data-integ-disconnect");
+        if (!window.confirm(t("agentDisconnect") + " " + host + "?")) return;
+        api("/api/v3/agent/integrations/" + encodeURIComponent(host), { method: "DELETE" }).then(function () {
+          return api("/api/v3/agent/integrations");
+        }).then(function (r) { S.integrations = r; renderPage(); renderAll(); }).catch(function (err) { toast(err.message); });
+      });
+    });
+    body.querySelectorAll("[data-integ-test]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var host = el.getAttribute("data-integ-test");
+        el.disabled = true;
+        apiPost("/api/v3/agent/integrations/" + encodeURIComponent(host) + "/test", {}).then(function (r) {
+          $("integMsg-" + host).textContent = r.ok ? t("agentTestOk", { a: r.account || host }) : t("agentTestFail");
+          el.disabled = false;
+        }).catch(function (err) { $("integMsg-" + host).textContent = err.message; el.disabled = false; });
+      });
+    });
   }
   function renderAccountPage(body) {
     body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountLocalSub")) + "</p>" +
@@ -1756,6 +2001,20 @@
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
     });
     $("btnSend").addEventListener("click", sendMessage);
+    $("btnAgent").addEventListener("click", function () {
+      var chat = activeChat();
+      if (!chat) { newChat(false); chat = activeChat(); }
+      var order = ["auto", "on", "off"];
+      var next = order[(order.indexOf(agentModeOf(chat)) + 1) % order.length];
+      chat.agentMode = next; saveChats(); renderAgentChrome();
+      toast(t("agentModeSet", { m: t(next === "on" ? "agentModeOn" : next === "off" ? "agentModeOff" : "agentModeAuto") }));
+    });
+    $("btnAgentOff").addEventListener("click", function () {
+      var chat = activeChat();
+      if (!chat) return;
+      chat.agentMode = "off"; saveChats(); renderAgentChrome();
+      toast(t("agentModeSet", { m: t("agentModeOff") }));
+    });
     $("btnAttach").addEventListener("click", function (e) {
       e.stopPropagation();
       var sheet = $("attachSheet");

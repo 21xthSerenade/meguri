@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
@@ -36,6 +37,10 @@ type Server struct {
 	// Nil means memory is not wired: chat works exactly as before
 	// and the /api/v3/memory/* endpoints answer 503.
 	Memory *memory.Service
+	// Agent is the Agent Mode service (v0.3.0 Agent Mode slice).
+	// Nil means agent mode is not wired: the /api/v3/agent/*
+	// endpoints answer 503 and chat works exactly as before.
+	Agent *agent.Service
 }
 
 // SetMemory wires the shared-memory service after construction.
@@ -97,6 +102,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v3/memory/keeper/runs", s.handleMemoryKeeperRuns)
 	mux.HandleFunc("GET /api/v3/memory/settings", s.handleMemorySettingsGet)
 	mux.HandleFunc("POST /api/v3/memory/settings", s.handleMemorySettingsPost)
+	// Agent Mode (v0.3.0 Agent Mode slice).
+	mux.HandleFunc("POST /api/v3/agent/detect", s.handleAgentDetect)
+	mux.HandleFunc("POST /api/v3/agent/runs", s.handleAgentCreateRun)
+	mux.HandleFunc("GET /api/v3/agent/runs", s.handleAgentListRuns)
+	mux.HandleFunc("GET /api/v3/agent/runs/{id}", s.handleAgentGetRun)
+	mux.HandleFunc("POST /api/v3/agent/runs/{id}/permission", s.handleAgentPermission)
+	mux.HandleFunc("POST /api/v3/agent/runs/{id}/execute", s.handleAgentExecute)
+	mux.HandleFunc("GET /api/v3/agent/runs/{id}/preview", s.handleAgentPreview)
+	mux.HandleFunc("GET /api/v3/agent/integrations", s.handleAgentListIntegrations)
+	mux.HandleFunc("POST /api/v3/agent/integrations", s.handleAgentConnect)
+	mux.HandleFunc("DELETE /api/v3/agent/integrations/{host}", s.handleAgentDisconnect)
+	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/test", s.handleAgentTestIntegration)
 	return localhostOnly(mux, s.Logger)
 }
 

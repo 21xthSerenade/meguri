@@ -10,6 +10,38 @@ Core Go revamp, from v0.2.1. Work in progress on branch
 `revamp/v0.3.0-core`. Nothing in this section is released yet, and no
 tag has been created for it.
 
+### Added (Agent Mode slice, v0.3.0-dev)
+
+- Agent Mode (`internal/agent/`, migration `0006_agent.sql`, schema
+  version 6): Plan-and-Execute — intent detection from the prompt
+  (ID/EN/JA keywords, mirroring the Meguri Mobile Mockup), a
+  deterministic plan per intent kind, a permission gate before any
+  write/command, and a second push gate before push/merge/publish.
+  Manual per-chat toggle (auto/on/off) overrides detection.
+  Suspicious prompts (direct-injection phrasing) never
+  auto-activate. Plans are templates, never model text; filenames
+  and commands pass allowlists; the workspace is local
+  (`<data>/agent-workspace/<run-id>/`); file contents come only
+  from fenced code blocks in the model draft.
+- Dashboard API (`/api/v3/agent/*`): detect, create/list/get runs,
+  permission (execute/push), SSE execute (model draft streams
+  through the normal router with shared-memory context injected),
+  preview of written files (traversal-blocked), and Git
+  integrations for GitHub/GitLab/Bitbucket/Gitea/Codeberg (token
+  encrypted with the device key, never returned; repo creation via
+  API for GitHub/GitLab only, clone/commit/push via git CLI with a
+  temporary 0600 credential file for push).
+- Dashboard UI: Agent toggle in the composer + banner when Agent
+  Mode is active in the chat, plan card with step states,
+  permission boxes, result + preview link, and a real Settings >
+  Integrasi page (connect/test/disconnect per host). All new
+  strings in EN/ID/JA.
+- Honest gaps in this slice: repo creation via API is not
+  implemented for Bitbucket/Gitea/Codeberg (create the repo in the
+  browser, then ask Agent Mode to clone it); Agent Mode has no
+  browser tool (it cannot open a browser) and no MCP server; the
+  plan titles are stored in Indonesian like the mockup.
+
 ### Added (Memory slice, v0.3.0-dev)
 
 - Shared memory owned by the app (`internal/memory/`, migration

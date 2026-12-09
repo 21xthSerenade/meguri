@@ -63,6 +63,10 @@
         <div class="chips" id="chips"></div>
       </div>
       <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="agentBanner" class="agent-banner" hidden>
+        <span id="agentBannerText"></span>
+        <button id="btnAgentOff" class="btn small" type="button"></button>
+      </div>
       <div id="chatTools" class="chat-tools" hidden>
         <input id="chatSearch" class="input" type="search" autocomplete="off">
         <label class="check"><input id="pinnedOnly" type="checkbox"> <span id="pinnedOnlyLabel"></span></label>
@@ -71,6 +75,7 @@
       <div id="sendError" class="send-error" hidden></div>
       <div class="composer">
         <button id="btnAttach" class="icon-btn" type="button" aria-label="Attach">＋</button>
+        <button id="btnAgent" class="btn small agent-toggle" type="button" aria-pressed="false">Agent</button>
         <textarea id="composerInput" rows="1" aria-label="Message"></textarea>
         <button id="btnSend" class="btn primary send-btn" type="button" aria-label="Send">➤</button>
       </div>

@@ -222,6 +222,39 @@ label.fld > span { user-select: none; }
 .msg-meta button { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 4px; font-size: 12px; }
 .msg-meta button:hover { color: var(--accent); }
 .msg-err .msg-text { border-color: var(--bad); color: var(--bad); background: var(--bubble-ai); }
+
+/* --- Agent Mode (mockup: agent-banner / agent-card / agent-steps / agent-perm) --- */
+.agent-banner {
+  max-width: 780px; margin: 0 auto; padding: 8px 14px; display: flex; gap: 10px; align-items: center;
+  background: var(--accent-soft); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: 13px; color: var(--text);
+}
+.agent-banner[hidden] { display: none; }
+.agent-banner span { flex: 1; }
+.agent-toggle.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.agent-card { border: 1px solid var(--border); background: var(--surface); border-radius: 18px; padding: 13px 14px; margin-top: 10px; }
+.agent-head { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+.agent-head .pill { margin-left: auto; }
+.agent-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 9px; }
+.agent-steps li { display: flex; gap: 10px; align-items: flex-start; }
+.agent-steps li.pending, .agent-steps li.skipped { opacity: .55; }
+.agent-steps li .st-ic {
+  flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.agent-steps li.running .st-ic { border-color: var(--accent); color: var(--accent); }
+.agent-steps li.done .st-ic { border-color: var(--ok); background: var(--ok); color: #fff; }
+.agent-steps li.failed .st-ic { border-color: var(--bad); background: var(--bad); color: #fff; }
+.agent-steps li .st-txt { flex: 1; min-width: 0; }
+.agent-steps li .st-txt b { display: block; font-size: 13.5px; font-weight: 600; }
+.agent-steps li .st-txt span { display: block; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.agent-perm { margin-top: 13px; background: rgba(168, 106, 0, .10); border: 1px solid rgba(168, 106, 0, .35); border-radius: 14px; padding: 12px 13px; }
+.agent-perm > b { font-size: 13.5px; }
+.agent-perm p { font-size: 12.5px; line-height: 1.55; color: var(--muted); margin-top: 3px; }
+.agent-perm-btns { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
+.agent-result { margin-top: 13px; }
+.agent-done-txt { font-size: 13.5px; line-height: 1.6; margin-top: 10px; }
+.agent-files { font-size: 12px; color: var(--muted); margin-top: 5px; }
 .msg pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 13px; }
 .msg code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; }
 .typing { color: var(--muted); font-size: 13px; padding: 0 18px 8px; max-width: 780px; margin: 0 auto; }
