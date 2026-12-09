@@ -4,11 +4,12 @@ All notable changes to Meguri are documented here, newest version on top.
 Releases are made step by step, one version one release/tag, following
 semantic versioning.
 
-## [Unreleased] — v0.3.0 (revamp, in progress)
+## [0.3.0] — 2026-12-09
 
-Core Go revamp, from v0.2.1. Work in progress on branch
-`revamp/v0.3.0-core`. Nothing in this section is released yet, and no
-tag has been created for it.
+Core Go revamp, from v0.2.1, on branch `revamp/v0.3.0-core`.
+Tag `v0.3.0` points at the final commit of this release (npm wrapper
+slice). Tags for the earlier versions were created at the same time,
+ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
 
 ### Added (npm wrapper slice, v0.3.0)
 
@@ -63,6 +64,32 @@ tag has been created for it.
   most Linux distros, `pkg install tar` on Termux). The GitHub Release
   workflow itself has not run yet (it only runs on a `v*.*.*` tag push,
   which the coordinator does after this slice).
+
+### Added (Provider expansion slice, v0.3.0)
+
+- All 65 providers from the Meguri Mobile Mockup are now registered
+  (`internal/providers/catalog/`): 29 LIVE OpenAI-compatible (chat +
+  streaming + model sync via `GET {baseURL}/models`, probed live
+  2026-12-09), 26 STUB (registered with correct metadata, but
+  Chat/Test/DiscoverModels refuse with the real reason: no public
+  chat API, SigV4, Azure deployment paths, media APIs, or model
+  families with no API of their own), 2 DISABLED (OctoAI, Anyscale —
+  services closed). OAuth 19 / API-key-only 46, verified live from
+  `/api/v3/providers`. Antigravity stays disabled with its warning,
+  OFF by default.
+- 51 real provider icons vendored to `internal/ui/icons/` (Simple
+  Icons CC0, LobeHub MIT, gilbarbara CC0, Tabler MIT); 6 providers
+  keep the neutral initial tile because no verified icon exists
+  (no invented logos). The dashboard icon list is no longer
+  hardcoded to the 10 Core providers.
+- OAuth login URL + Risk Warning added to gemini/openai/muse
+  metadata; the token flow itself is the Auth slice. Prices stay
+  UNKNOWN, never invented.
+- Honest note: the registry counts 67, not 65 — the mockup's 65
+  plus the pre-existing `anthropic` (API-key Claude, a second auth
+  path the mockup folds into one "Claude" tile) and `custom`
+  (user-defined provider). Neither was removed; the dashboard
+  counts registry IDs.
 
 ### Added (Auth/Sync slice, v0.3.0-dev)
 
@@ -281,14 +308,25 @@ tag has been created for it.
   SQLite; the Terminal Chat CLI keeps working as a thin client
   over the same local server.
 
-### Not yet in this slice (later slices)
+### Honest gaps remaining in v0.3.0
 
-- Shared MEMORY + Keeper AI — Memory slice, after UI.
-- Agent Mode + Git integrations — Agent slice.
-- Local auth (register / login / seed phrase / QR + 6-digit code),
-  encrypted backup + sync — Auth/Sync slice.
-- npm wrapper (`npm install -g meguri`) and multi-platform
-  releases — distribution, after everything is done.
+- 26 STUB providers cannot chat yet (Azure needs a deployment
+  path + api-version, Bedrock needs SigV4, Vertex needs
+  project/location + OAuth2, Replicate uses a predictions API,
+  media APIs need image/video/audio paths).
+- OAuth login flow (start/callback) is not wired; only
+  auto-refresh of already-connected accounts is in.
+- The server still binds loopback only, so sync between two
+  physical devices cannot reach it yet (no LAN pairing listener).
+- The Windows `.zip` extract path is untested and the macOS /
+  Windows / Android binaries were built but never run; only
+  linux/amd64 was executed end to end.
+- Not built in this release: model comparison, file attachments,
+  chat persistence in `/api/v3/chats` (chat still lives in browser
+  localStorage), Keeper rotation on token exhaustion, front-AI
+  auto-write of memories from chat.
+- The npm package has NOT been published yet; the GitHub Release
+  workflow has not run yet (it runs on a `v*.*.*` tag push).
 
 ## [0.2.1] — 2026-12-01
 
