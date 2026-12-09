@@ -15,6 +15,8 @@ type ComboMember struct {
 // (sticky round-robin) so repeated combo calls spread load across the
 // chain instead of always hammering the first member.
 type Combo struct {
+	// ID is the stored combo id ("" for an ad-hoc combo built in code).
+	ID      string
 	Name    string
 	Members []ComboMember
 

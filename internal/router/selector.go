@@ -37,6 +37,14 @@ type Selector struct {
 	Aliases map[string][]string
 	// RR holds the per-provider Round Robin state.
 	RR map[string]*RoundRobin
+	// RRConfigs holds the persisted per-provider RR configuration
+	// (B10: mode, on/off, order), loaded from the settings KV on
+	// startup. Absent = default (enabled, sequential).
+	RRConfigs map[string]RRConfig
+	// ProviderDefaults holds the per-provider default model (B04),
+	// loaded from the settings KV ("default_model:<provider_id>").
+	// An account-level default wins over this one.
+	ProviderDefaults map[string]string
 	// Budget is the monthly cap, nil when no cap is set.
 	Budget *budget.Budget
 	// Spent returns the known spend so far this month (budget ledger
@@ -45,6 +53,60 @@ type Selector struct {
 	// Quota is the live usage tracker, used to skip used-up accounts.
 	// Nil means no quota filtering.
 	Quota *quota.Tracker
+}
+
+// rrConfig returns the persisted RR config for a provider, or the
+// default (enabled, sequential) when none was stored.
+func (s *Selector) rrConfig(providerID string) RRConfig {
+	if cfg, ok := s.RRConfigs[providerID]; ok {
+		return cfg
+	}
+	return DefaultRRConfig(providerID)
+}
+
+// SetRRConfig installs a persisted RR config (B10) and (re)creates
+// the provider's RoundRobin in that mode, so the mode survives a
+// restart instead of resetting to sequential.
+func (s *Selector) SetRRConfig(cfg RRConfig) {
+	if s.RRConfigs == nil {
+		s.RRConfigs = make(map[string]RRConfig)
+	}
+	if cfg.Mode == "" {
+		cfg.Mode = RRSequential
+	}
+	s.RRConfigs[cfg.ProviderID] = cfg
+	if s.RR == nil {
+		s.RR = make(map[string]*RoundRobin)
+	}
+	s.RR[cfg.ProviderID] = NewRoundRobin(cfg.Mode)
+}
+
+// orderGroup applies one provider's RR config to its enabled
+// accounts: explicit order first, then Round Robin rotation —
+// unless RR is switched off, in which case the order is used
+// as-is with no rotation.
+func (s *Selector) orderGroup(providerID string, group []*accounts.Account) []*accounts.Account {
+	cfg := s.rrConfig(providerID)
+	if len(cfg.Order) > 0 {
+		pos := make(map[string]int, len(cfg.Order))
+		for i, id := range cfg.Order {
+			pos[id] = i
+		}
+		ordered := append([]*accounts.Account(nil), group...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			pi, oki := pos[ordered[i].ID]
+			pj, okj := pos[ordered[j].ID]
+			if oki && okj {
+				return pi < pj
+			}
+			return oki && !okj
+		})
+		group = ordered
+	}
+	if !cfg.Enabled {
+		return group
+	}
+	return s.rr(providerID).Order(group, s.Quota)
 }
 
 // rr returns the Round Robin state for a provider, creating it in
@@ -186,7 +248,7 @@ func (s *Selector) orderOwners(owners []*accounts.Account) []*accounts.Account {
 	})
 	var out []*accounts.Account
 	for _, id := range providerIDs {
-		out = append(out, s.rr(id).Order(groups[id], s.Quota)...)
+		out = append(out, s.orderGroup(id, groups[id])...)
 	}
 	return out
 }
@@ -199,8 +261,8 @@ func (s *Selector) resolveAlias(names []string, enabled []*accounts.Account, cap
 		if !ok {
 			continue
 		}
-		for _, a := range s.rr(providerID).Order(group, s.Quota) {
-			def, ok := DefaultModel(a.Provider)
+		for _, a := range s.orderGroup(providerID, group) {
+			def, ok := s.defaultModelFor(a)
 			if !ok || !a.ModelEnabled(def) || s.quotaUsedUp(a.ID) {
 				continue
 			}
@@ -228,8 +290,8 @@ func (s *Selector) resolveTierChain(enabled []*accounts.Account, capHit bool, ex
 	})
 	var out []Candidate
 	for _, providerID := range providerIDs {
-		for _, a := range s.rr(providerID).Order(byProvider[providerID], s.Quota) {
-			def, ok := DefaultModel(a.Provider)
+		for _, a := range s.orderGroup(providerID, byProvider[providerID]) {
+			def, ok := s.defaultModelFor(a)
 			if !ok || !a.ModelEnabled(def) || s.quotaUsedUp(a.ID) {
 				continue
 			}
@@ -248,4 +310,22 @@ func groupByProvider(accts []*accounts.Account) map[string][]*accounts.Account {
 		out[a.ProviderID] = append(out[a.ProviderID], a)
 	}
 	return out
+}
+
+// defaultModelFor returns the model a provider serves when the user
+// did not name one (B04): the account's stored default model when
+// set and still offered and switched on, else the provider-level
+// default when set, else the provider's first chat-capable,
+// non-deprecated, non-contributor model.
+func (s *Selector) defaultModelFor(a *accounts.Account) (string, bool) {
+	if a == nil || a.Provider == nil {
+		return "", false
+	}
+	if a.DefaultModel != "" && ServesModel(a.Provider, a.DefaultModel) && a.ModelEnabled(a.DefaultModel) {
+		return a.DefaultModel, true
+	}
+	if def, ok := s.ProviderDefaults[a.ProviderID]; ok && def != "" && ServesModel(a.Provider, def) && a.ModelEnabled(def) {
+		return def, true
+	}
+	return DefaultModel(a.Provider)
 }

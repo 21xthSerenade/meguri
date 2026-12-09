@@ -16,6 +16,11 @@ type chatBody struct {
 	Temperature *float64            `json:"temperature,omitempty"`
 	MaxTokens   *int                `json:"max_tokens,omitempty"`
 	Stream      bool                `json:"stream"`
+	// ReasoningEffort carries the Thinking level (B05) for providers
+	// whose chat-completions API accepts it (OpenAI and compatible
+	// routers). Omitted when unset; providers that reject the field
+	// surface their own error honestly.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // chatResponse is the wire format of a non-streaming completion.
@@ -57,6 +62,7 @@ func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers
 	body := chatBody{
 		Model: req.Model, Messages: req.Messages,
 		Temperature: req.Temperature, MaxTokens: req.MaxTokens, Stream: false,
+		ReasoningEffort: req.ThinkingLevel,
 	}
 	headers, err := c.authHeaders(ctx)
 	if err != nil {
@@ -99,6 +105,7 @@ func (c *Client) ChatStream(ctx context.Context, req providers.ChatRequest, fn f
 	body := chatBody{
 		Model: req.Model, Messages: req.Messages,
 		Temperature: req.Temperature, MaxTokens: req.MaxTokens, Stream: true,
+		ReasoningEffort: req.ThinkingLevel,
 	}
 	headers, err := c.authHeaders(ctx)
 	if err != nil {

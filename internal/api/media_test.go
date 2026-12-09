@@ -278,30 +278,46 @@ func TestHealthProviderCount(t *testing.T) {
 			ID     string `json:"id"`
 			Mockup bool   `json:"mockup"`
 		} `json:"providers"`
+		Extras []struct {
+			ID    string `json:"id"`
+			Extra bool   `json:"extra"`
+		} `json:"extras"`
 		Count struct {
 			Mockup        int `json:"mockup"`
 			RegistryTotal int `json:"registry_total"`
+			Extras        int `json:"extras"`
 		} `json:"count"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if list.Count.Mockup != 65 || list.Count.RegistryTotal != 67 {
-		t.Fatalf("providers count = %+v, want 65 / 67", list.Count)
+	if list.Count.Mockup != 65 || list.Count.RegistryTotal != 67 || list.Count.Extras != 2 {
+		t.Fatalf("providers count = %+v, want 65 / 67 / 2 extras", list.Count)
 	}
-	mockup := 0
+	// B01: the providers array holds exactly the 65 mockup rows;
+	// anthropic + custom live in the separate extras array.
+	if len(list.Providers) != 65 {
+		t.Fatalf("providers rows = %d, want exactly 65 mockup rows", len(list.Providers))
+	}
+	if len(list.Extras) != 2 {
+		t.Fatalf("extras rows = %d, want 2 (anthropic + custom)", len(list.Extras))
+	}
+	extraIDs := map[string]bool{}
+	for _, p := range list.Extras {
+		extraIDs[p.ID] = true
+		if !p.Extra {
+			t.Errorf("extra %q is not marked extra", p.ID)
+		}
+	}
+	if !extraIDs["anthropic"] || !extraIDs["custom"] {
+		t.Fatalf("extras = %v, want anthropic + custom", extraIDs)
+	}
 	for _, p := range list.Providers {
-		if p.Mockup {
-			mockup++
+		if !p.Mockup {
+			t.Errorf("provider %q in the mockup list is not mockup-flagged", p.ID)
 		}
-		if p.ID == "anthropic" && p.Mockup {
-			t.Error("anthropic is marked as a mockup provider")
+		if p.ID == "anthropic" || p.ID == "custom" {
+			t.Errorf("extra %q leaked into the mockup providers list", p.ID)
 		}
-		if p.ID == "custom" && p.Mockup {
-			t.Error("custom is marked as a mockup provider")
-		}
-	}
-	if mockup != 65 {
-		t.Fatalf("mockup-flagged providers = %d, want 65", mockup)
 	}
 }

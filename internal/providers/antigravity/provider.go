@@ -23,7 +23,6 @@ var Metadata = providers.Metadata{
 	Auth:           providers.AuthOAuth,
 	Capabilities:   []providers.Capability{providers.CapChat, providers.CapImage, providers.CapSearch},
 	Description:    "Google Antigravity AI IDE (Cloud Code Assist API). Shown for completeness; disabled by default.",
-	OAuthLoginURL:  "https://antigravity.google/",
 	Disabled:       true,
 	DisabledReason: "unofficial proxying violates Google ToS; accounts have been reported banned/shadow-banned",
 	RiskWarning:    RiskWarning,

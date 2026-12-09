@@ -36,8 +36,11 @@ type Provider struct {
 	CustomEndpoint string
 	CustomHeaders  string // JSON object, "{}" when none
 	Enabled        bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// ThinkingLevel is the provider-level Thinking level (B05):
+	// low|medium|high|"" (unset). Per-account level wins.
+	ThinkingLevel string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // CreateProvider inserts a provider. ID and Name are required.
@@ -47,9 +50,9 @@ func (d *DB) CreateProvider(ctx context.Context, p Provider) error {
 	}
 	now := nowUTC()
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO providers (id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Tier, p.AuthKind, p.BaseURL, p.CustomEndpoint, p.CustomHeaders, boolToInt(p.Enabled), now, now)
+		INSERT INTO providers (id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, thinking_level, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.Tier, p.AuthKind, p.BaseURL, p.CustomEndpoint, p.CustomHeaders, boolToInt(p.Enabled), p.ThinkingLevel, now, now)
 	if err != nil {
 		return fmt.Errorf("db: create provider %q: %w", p.ID, err)
 	}
@@ -62,9 +65,9 @@ func (d *DB) GetProvider(ctx context.Context, id string) (Provider, error) {
 	var enabled int
 	var created, updated string
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, created_at, updated_at
+		SELECT id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, thinking_level, created_at, updated_at
 		FROM providers WHERE id = ?`, id).Scan(
-		&p.ID, &p.Name, &p.Tier, &p.AuthKind, &p.BaseURL, &p.CustomEndpoint, &p.CustomHeaders, &enabled, &created, &updated)
+		&p.ID, &p.Name, &p.Tier, &p.AuthKind, &p.BaseURL, &p.CustomEndpoint, &p.CustomHeaders, &enabled, &p.ThinkingLevel, &created, &updated)
 	if err != nil {
 		return Provider{}, fmt.Errorf("db: get provider %q: %w", id, err)
 	}
@@ -76,7 +79,7 @@ func (d *DB) GetProvider(ctx context.Context, id string) (Provider, error) {
 // ListProviders returns all providers ordered by name.
 func (d *DB) ListProviders(ctx context.Context) ([]Provider, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, created_at, updated_at
+		SELECT id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, thinking_level, created_at, updated_at
 		FROM providers ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("db: list providers: %w", err)
@@ -87,7 +90,7 @@ func (d *DB) ListProviders(ctx context.Context) ([]Provider, error) {
 		var p Provider
 		var enabled int
 		var created, updated string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Tier, &p.AuthKind, &p.BaseURL, &p.CustomEndpoint, &p.CustomHeaders, &enabled, &created, &updated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Tier, &p.AuthKind, &p.BaseURL, &p.CustomEndpoint, &p.CustomHeaders, &enabled, &p.ThinkingLevel, &created, &updated); err != nil {
 			return nil, fmt.Errorf("db: scan provider: %w", err)
 		}
 		p.Enabled = enabled != 0
@@ -101,8 +104,8 @@ func (d *DB) ListProviders(ctx context.Context) ([]Provider, error) {
 func (d *DB) UpdateProvider(ctx context.Context, p Provider) error {
 	res, err := d.sql.ExecContext(ctx, `
 		UPDATE providers SET name = ?, tier = ?, auth_kind = ?, base_url = ?, custom_endpoint = ?,
-			custom_headers = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		p.Name, p.Tier, p.AuthKind, p.BaseURL, p.CustomEndpoint, p.CustomHeaders, boolToInt(p.Enabled), nowUTC(), p.ID)
+			custom_headers = ?, enabled = ?, thinking_level = ?, updated_at = ? WHERE id = ?`,
+		p.Name, p.Tier, p.AuthKind, p.BaseURL, p.CustomEndpoint, p.CustomHeaders, boolToInt(p.Enabled), p.ThinkingLevel, nowUTC(), p.ID)
 	if err != nil {
 		return fmt.Errorf("db: update provider %q: %w", p.ID, err)
 	}

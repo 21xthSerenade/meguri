@@ -45,6 +45,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := []any{}
+	extras := []any{}
 	for _, id := range reg.IDs() {
 		var p providers.Provider
 		var err error
@@ -55,25 +56,36 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			// and honest health (No key yet).
 			p, err = reg.BuildFresh(id, providers.Config{})
 			if err != nil {
-				out = append(out, map[string]any{
+				row := map[string]any{
 					"id":     id,
 					"health": string(providers.HealthNotConnected),
 					"detail": err.Error(),
-				})
+					"mockup": !catalog.IsExtraID(id),
+				}
+				if catalog.IsExtraID(id) {
+					extras = append(extras, row)
+				} else {
+					out = append(out, row)
+				}
 				continue
 			}
 		}
 		meta := p.Metadata()
 		accountCount := len(s.Accounts.ForProvider(id))
-		out = append(out, map[string]any{
-			"id":              meta.ID,
-			"name":            meta.Name,
-			"tier":            string(meta.Tier),
-			"auth":            string(meta.Auth),
-			"capabilities":    meta.Capabilities,
-			"description":     meta.Description,
-			"pricing_url":     meta.PricingURL,
-			"oauth_url":       meta.OAuthLoginURL,
+		row := map[string]any{
+			"id":           meta.ID,
+			"name":         meta.Name,
+			"tier":         string(meta.Tier),
+			"auth":         string(meta.Auth),
+			"capabilities": meta.Capabilities,
+			"description":  meta.Description,
+			"pricing_url":  meta.PricingURL,
+			"oauth_url":    meta.OAuthLoginURL,
+			// oauth_wired (B09): only the 5 providers with a real
+			// wired OAuth flow show an OAuth tab; every other
+			// provider is API Key only, so no Sign In button can
+			// lead to a guaranteed failure.
+			"oauth_wired":     oauthWired(id),
 			"disabled":        meta.Disabled,
 			"disabled_reason": meta.DisabledReason,
 			"risk_warning":    meta.RiskWarning,
@@ -81,15 +93,27 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			"accounts":        accountCount,
 			"models":          len(p.Models()),
 			"mockup":          !catalog.IsExtraID(id),
-		})
+		}
+		if catalog.IsExtraID(id) {
+			// B01: extras are NOT mockup tiles. They live in their
+			// own list so the 65 count stays honest: anthropic is
+			// a second Claude auth path folded into the Claude
+			// tile, custom is user-defined.
+			row["extra"] = true
+			extras = append(extras, row)
+			continue
+		}
+		out = append(out, row)
 	}
 	ids := reg.IDs()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers": out,
+		"extras":    extras,
 		"count": map[string]any{
 			"mockup":         len(catalog.MockupIDs(ids)),
 			"registry_total": len(ids),
-			"note":           "65 mockup providers + anthropic (second Claude auth path) + custom (user-defined)",
+			"extras":         len(extras),
+			"note":           "65 mockup providers + anthropic (second Claude auth path, extra) + custom (user-defined, extra)",
 		},
 	})
 }
@@ -107,32 +131,45 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		if a.BuildErr != nil {
 			buildErr = a.BuildErr.Error()
 		}
+		var lastUsed any
+		if s.Engine != nil && s.Engine.DB != nil {
+			if t, err := s.Engine.DB.LastUsed(r.Context(), a.ID); err == nil && !t.IsZero() {
+				lastUsed = t.Format(time.RFC3339)
+			}
+		}
 		out = append(out, map[string]any{
-			"id":              a.ID,
-			"provider_id":     a.ProviderID,
-			"name":            a.DisplayName(),
-			"email":           a.Email,
-			"nickname":        a.Nickname,
-			"auth_kind":       a.AuthKind,
-			"enabled":         a.Enabled,
-			"round_robin":     a.RoundRobinOrder,
-			"health":          health,
-			"build_error":     buildErr,
-			"disabled_models": sortedKeys(a.DisabledModels),
+			"id":                 a.ID,
+			"provider_id":        a.ProviderID,
+			"name":               a.DisplayName(),
+			"email":              a.Email,
+			"nickname":           a.Nickname,
+			"auth_kind":          a.AuthKind,
+			"enabled":            a.Enabled,
+			"round_robin":        a.RoundRobinOrder,
+			"health":             health,
+			"build_error":        buildErr,
+			"disabled_models":    sortedKeys(a.DisabledModels),
+			"default_model":      a.DefaultModel,
+			"thinking_level":     a.ThinkingLevel,
+			"manual_quota_limit": a.ManualQuotaLimit,
+			"last_used":          lastUsed,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
 }
 
 type addAccountRequest struct {
-	ID              string `json:"id"`
-	ProviderID      string `json:"provider_id"`
-	Name            string `json:"name"`
-	Email           string `json:"email"`
-	Nickname        string `json:"nickname"`
-	APIKey          string `json:"api_key"`
-	BaseURL         string `json:"base_url"`
-	RoundRobinOrder int    `json:"round_robin_order"`
+	ID               string `json:"id"`
+	ProviderID       string `json:"provider_id"`
+	Name             string `json:"name"`
+	Email            string `json:"email"`
+	Nickname         string `json:"nickname"`
+	APIKey           string `json:"api_key"`
+	BaseURL          string `json:"base_url"`
+	RoundRobinOrder  int    `json:"round_robin_order"`
+	DefaultModel     string `json:"default_model"`
+	ThinkingLevel    string `json:"thinking_level"`
+	ManualQuotaLimit int64  `json:"manual_quota_limit"`
 }
 
 func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +182,11 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "id and provider_id are required")
 		return
 	}
-	if req.APIKey == "" {
+	if req.APIKey == "" && req.ProviderID != "custom" {
+		// B08: only the custom provider (Ollama / LM Studio / own
+		// server) may be added without an API key. Every other
+		// provider still requires one; OAuth accounts are added
+		// from the auth slice.
 		writeError(w, http.StatusBadRequest, "invalid_request", "api_key is required (OAuth accounts are added from the auth slice)")
 		return
 	}
@@ -156,21 +197,28 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	acct, err := s.Accounts.Add(r.Context(), db.ProviderAccount{
-		ID:              req.ID,
-		ProviderID:      req.ProviderID,
-		Name:            req.Name,
-		Email:           req.Email,
-		Nickname:        req.Nickname,
-		RoundRobinOrder: req.RoundRobinOrder,
+		ID:               req.ID,
+		ProviderID:       req.ProviderID,
+		Name:             req.Name,
+		Email:            req.Email,
+		Nickname:         req.Nickname,
+		RoundRobinOrder:  req.RoundRobinOrder,
+		DefaultModel:     req.DefaultModel,
+		ThinkingLevel:    req.ThinkingLevel,
+		ManualQuotaLimit: req.ManualQuotaLimit,
 	}, req.APIKey)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	health := string(providers.HealthNotConnected)
+	if acct.Provider != nil {
+		health = string(acct.Provider.Health())
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":          acct.ID,
 		"provider_id": acct.ProviderID,
-		"health":      string(acct.Provider.Health()),
+		"health":      health,
 	})
 }
 
@@ -238,27 +286,25 @@ func (s *Server) handleAccountModel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
 	out := []any{}
 	var totalUsed, totalLimit int64
+	var knownLimits int
 	for _, a := range s.Accounts.All() {
 		q := s.Engine.Quota.Get(a.ID)
 		totalUsed += q.Used
 		if q.Limit > 0 {
 			totalLimit += q.Limit
+			knownLimits++
 		}
-		out = append(out, map[string]any{
-			"account_id":  a.ID,
-			"provider_id": a.ProviderID,
-			"used":        q.Used,
-			"limit":       q.Limit,
-			"remaining":   q.Remaining(),
-			"percent":     q.Percent(),
-			"warning":     q.WarningMessage(),
-			"level":       q.Level().String(),
-		})
+		out = append(out, quotaJSON(s, a))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"accounts":    out,
-		"total_used":  totalUsed,
-		"total_limit": totalLimit,
+		"accounts":     out,
+		"total_used":   totalUsed,
+		"total_limit":  totalLimit,
+		"known_limits": knownLimits,
+		// Honest note (B12): most providers expose no quota API, so
+		// a limit is known only from a live fetch (OpenRouter
+		// credits aside) or a manual limit. Unknown stays unknown.
+		"note": "limit_known=false means the provider reports no quota limit and no manual limit is set; percent is null, never a fake 0%",
 	})
 }
 
@@ -313,11 +359,16 @@ func (s *Server) handlePricing(w http.ResponseWriter, r *http.Request) {
 					"cached_input_per_1m": p.CachedInput,
 					"output_per_1m":       p.Output,
 					"known":               p.Known,
+					"manual":              p.Manual,
 					"source":              p.Source,
 					"updated_at":          p.UpdatedAt,
 				}
 			}
-			out = append(out, map[string]any{"provider_id": id, "models": models})
+			kind := "none"
+			if src, ok := s.Engine.Pricing.Sources()[id]; ok {
+				kind = src.Kind()
+			}
+			out = append(out, map[string]any{"provider_id": id, "source_kind": kind, "models": models})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
@@ -346,14 +397,33 @@ func (s *Server) handlePricingRefresh(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRotation(w http.ResponseWriter, r *http.Request) {
 	sel := s.Engine.Selector
 	rr := map[string]any{}
+	configs := map[string]any{}
 	if sel != nil {
 		for id, state := range sel.RR {
 			rr[id] = string(state.Mode)
+		}
+		for id, cfg := range sel.RRConfigs {
+			configs[id] = map[string]any{
+				"enabled": cfg.Enabled,
+				"mode":    string(cfg.Mode),
+				"order":   cfg.Order,
+			}
+		}
+		// Providers with no stored config still report the default
+		// (enabled, sequential) so the UI can show a real state
+		// instead of an absent one.
+		for _, a := range s.Accounts.All() {
+			if _, ok := configs[a.ProviderID]; !ok {
+				configs[a.ProviderID] = map[string]any{
+					"enabled": true, "mode": "sequential", "order": []string{},
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"aliases":     selAliases(sel),
 		"round_robin": rr,
+		"configs":     configs,
 		"tier_order":  []string{"Subscription", "Cheap", "Free", "Paid"},
 	})
 }

@@ -144,6 +144,22 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	var priceSources []pricing.Source
 	for _, id := range providers.DefaultRegistry().IDs() {
+		// B13/A17: OpenRouter has a real machine-readable pricing
+		// API (GET /api/v1/models, pricing.prompt/completion per
+		// token) — verified live 2026-12-09 — so it gets a JSON
+		// source instead of the page source that can never yield a
+		// price. Muse has no verified pricing API/page, so its
+		// GOAL.md-documented price ($1.25/$0.15/$4.25 per 1M for
+		// muse-spark-1.3) is wired as a labelled manual/default
+		// source, never as a live fetch.
+		if id == "openrouter" {
+			priceSources = append(priceSources, pricing.NewOpenRouterSource(id))
+			continue
+		}
+		if id == "muse" {
+			priceSources = append(priceSources, pricing.MuseDefaultSource())
+			continue
+		}
 		inst, err := providers.DefaultRegistry().BuildFresh(id, providers.Config{})
 		if err != nil {
 			continue
@@ -188,26 +204,25 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	engine.Pricing = priceSvc
 	engine.ModelSync = modelSync
 	engine.FX = fxSvc
+	engine.Registry = providers.DefaultRegistry()
 	if err := engine.HydrateQuota(ctx); err != nil {
 		a.Logger.Warn("hydrate quota failed", observability.F("err", err))
 	}
+	// B04/B05/B10/B12/B13: load persisted provider settings from
+	// SQLite so a restart keeps them (rotation mode/order, provider
+	// default models, manual quota limits, manual price overrides).
+	loadPersistedProviderSettings(ctx, a, engine, accts, tracker, priceSvc)
 
-	// 9. Best-effort background syncs on start (never block startup).
+	// 9. Best-effort background syncs on start (never block startup),
+	// then periodically every 6h (B15): model sync + price refresh +
+	// live quota refresh, so new models/prices appear without a
+	// restart and providers without accounts get synced too.
 	go func() {
-		syncCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		for providerID, res := range engine.SyncModels(syncCtx) {
-			if res.Err != nil {
-				a.Logger.Warn("model sync failed", observability.F("provider", providerID), observability.F("err", res.Err))
-			} else {
-				a.Logger.Info("model sync ok", observability.F("provider", providerID),
-					observability.F("added", len(res.Diff.Added)), observability.F("removed", len(res.Diff.Removed)))
-			}
-		}
-		for _, res := range engine.RefreshPrices(syncCtx) {
-			if res.Err != nil {
-				a.Logger.Warn("price refresh failed", observability.F("provider", res.ProviderID), observability.F("err", res.Err))
-			}
+		runBackgroundSyncs(a, engine, accts, tracker)
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			runBackgroundSyncs(a, engine, accts, tracker)
 		}
 	}()
 

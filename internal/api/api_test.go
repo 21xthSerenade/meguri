@@ -20,6 +20,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/db"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
+	"github.com/21xthSerenade/meguri/internal/pricing"
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/quota"
 	"github.com/21xthSerenade/meguri/internal/router"
@@ -120,6 +121,8 @@ func testServerOnDB(t *testing.T, database *db.DB) (*Server, *accounts.Service) 
 		t.Fatal(err)
 	}
 	eng.DB = database
+	eng.Registry = reg
+	eng.Pricing = pricing.NewService(pricing.NewMemoryStore())
 	sel.Spent = func() float64 { return ledger.Total() }
 	srv, err := NewServer(eng, svc, &app.App{}, logger)
 	if err != nil {

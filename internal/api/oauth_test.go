@@ -368,28 +368,19 @@ func TestOAuthStartHonestErrors(t *testing.T) {
 	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "api_key_only" {
 		t.Fatalf("deepseek error code = %v, want api_key_only", errObj["code"])
 	}
-	// OAuth-labelled provider with a login URL but no wired flow:
-	// honest oauth_not_configured (OpenAI's ChatGPT/Codex lane,
-	// Azure's portal login).
-	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"openai"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("openai start: status = %d, want 400", rec.Code)
-	}
-	body = nil
-	_ = json.NewDecoder(rec.Body).Decode(&body)
-	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "oauth_not_configured" {
-		t.Fatalf("openai error code = %v, want oauth_not_configured", errObj["code"])
-	}
-	// OAuth-labelled provider with no wired flow: honest
-	// oauth_not_configured (Azure has a login URL, no flow yet).
-	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"azure"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("azure start: status = %d, want 400", rec.Code)
-	}
-	body = nil
-	_ = json.NewDecoder(rec.Body).Decode(&body)
-	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "oauth_not_configured" {
-		t.Fatalf("azure error code = %v, want oauth_not_configured", errObj["code"])
+	// B09: OpenAI and Azure are API-key only now (their login-URL
+	// labels were removed because no flow is wired, so no Sign In
+	// button can lead to a guaranteed failure): honest api_key_only.
+	for _, provider := range []string{"openai", "azure"} {
+		rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"`+provider+`"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s start: status = %d, want 400", provider, rec.Code)
+		}
+		body = nil
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if errObj, _ := body["error"].(map[string]any); errObj["code"] != "api_key_only" {
+			t.Fatalf("%s error code = %v, want api_key_only", provider, errObj["code"])
+		}
 	}
 	// Unknown provider id.
 	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"nosuch-provider"}`)

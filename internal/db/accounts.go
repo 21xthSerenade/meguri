@@ -21,8 +21,19 @@ type ProviderAccount struct {
 	APIKeyEncrypted []byte // nil when the account uses OAuth
 	Enabled         bool
 	RoundRobinOrder int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// DefaultModel is the per-account default model (B04). Empty
+	// means "use the provider's first chat model".
+	DefaultModel string
+	// ThinkingLevel is low|medium|high|"" (B05). Empty means unset.
+	ThinkingLevel string
+	// ManualQuotaLimit is a user-entered token limit for providers
+	// with no quota API (B12). 0 means no manual limit.
+	ManualQuotaLimit int64
+	// ManualQuotaReset is the RFC3339 reset time for the manual
+	// limit, "" when unknown.
+	ManualQuotaReset string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // CreateAccount inserts an account. ID and ProviderID are required.
@@ -32,9 +43,9 @@ func (d *DB) CreateAccount(ctx context.Context, a ProviderAccount) error {
 	}
 	now := nowUTC()
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO provider_accounts (id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.ProviderID, a.Name, a.Email, a.Nickname, a.AuthKind, a.APIKeyEncrypted, boolToInt(a.Enabled), a.RoundRobinOrder, now, now)
+		INSERT INTO provider_accounts (id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, default_model, thinking_level, manual_quota_limit, manual_quota_reset, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.ProviderID, a.Name, a.Email, a.Nickname, a.AuthKind, a.APIKeyEncrypted, boolToInt(a.Enabled), a.RoundRobinOrder, a.DefaultModel, a.ThinkingLevel, a.ManualQuotaLimit, a.ManualQuotaReset, now, now)
 	if err != nil {
 		return fmt.Errorf("db: create account %q: %w", a.ID, err)
 	}
@@ -47,9 +58,9 @@ func (d *DB) GetAccount(ctx context.Context, id string) (ProviderAccount, error)
 	var enabled int
 	var created, updated string
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, created_at, updated_at
+		SELECT id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, default_model, thinking_level, manual_quota_limit, manual_quota_reset, created_at, updated_at
 		FROM provider_accounts WHERE id = ?`, id).Scan(
-		&a.ID, &a.ProviderID, &a.Name, &a.Email, &a.Nickname, &a.AuthKind, &a.APIKeyEncrypted, &enabled, &a.RoundRobinOrder, &created, &updated)
+		&a.ID, &a.ProviderID, &a.Name, &a.Email, &a.Nickname, &a.AuthKind, &a.APIKeyEncrypted, &enabled, &a.RoundRobinOrder, &a.DefaultModel, &a.ThinkingLevel, &a.ManualQuotaLimit, &a.ManualQuotaReset, &created, &updated)
 	if err != nil {
 		return ProviderAccount{}, fmt.Errorf("db: get account %q: %w", id, err)
 	}
@@ -61,7 +72,7 @@ func (d *DB) GetAccount(ctx context.Context, id string) (ProviderAccount, error)
 // ListAccounts returns all accounts for a provider, in round-robin order.
 func (d *DB) ListAccounts(ctx context.Context, providerID string) ([]ProviderAccount, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, created_at, updated_at
+		SELECT id, provider_id, name, email, nickname, auth_kind, api_key_encrypted, enabled, round_robin_order, default_model, thinking_level, manual_quota_limit, manual_quota_reset, created_at, updated_at
 		FROM provider_accounts WHERE provider_id = ? ORDER BY round_robin_order, id`, providerID)
 	if err != nil {
 		return nil, fmt.Errorf("db: list accounts: %w", err)
@@ -72,7 +83,7 @@ func (d *DB) ListAccounts(ctx context.Context, providerID string) ([]ProviderAcc
 		var a ProviderAccount
 		var enabled int
 		var created, updated string
-		if err := rows.Scan(&a.ID, &a.ProviderID, &a.Name, &a.Email, &a.Nickname, &a.AuthKind, &a.APIKeyEncrypted, &enabled, &a.RoundRobinOrder, &created, &updated); err != nil {
+		if err := rows.Scan(&a.ID, &a.ProviderID, &a.Name, &a.Email, &a.Nickname, &a.AuthKind, &a.APIKeyEncrypted, &enabled, &a.RoundRobinOrder, &a.DefaultModel, &a.ThinkingLevel, &a.ManualQuotaLimit, &a.ManualQuotaReset, &created, &updated); err != nil {
 			return nil, fmt.Errorf("db: scan account: %w", err)
 		}
 		a.Enabled = enabled != 0
@@ -86,8 +97,9 @@ func (d *DB) ListAccounts(ctx context.Context, providerID string) ([]ProviderAcc
 func (d *DB) UpdateAccount(ctx context.Context, a ProviderAccount) error {
 	res, err := d.sql.ExecContext(ctx, `
 		UPDATE provider_accounts SET provider_id = ?, name = ?, email = ?, nickname = ?, auth_kind = ?,
-			api_key_encrypted = ?, enabled = ?, round_robin_order = ?, updated_at = ? WHERE id = ?`,
-		a.ProviderID, a.Name, a.Email, a.Nickname, a.AuthKind, a.APIKeyEncrypted, boolToInt(a.Enabled), a.RoundRobinOrder, nowUTC(), a.ID)
+			api_key_encrypted = ?, enabled = ?, round_robin_order = ?, default_model = ?, thinking_level = ?,
+			manual_quota_limit = ?, manual_quota_reset = ?, updated_at = ? WHERE id = ?`,
+		a.ProviderID, a.Name, a.Email, a.Nickname, a.AuthKind, a.APIKeyEncrypted, boolToInt(a.Enabled), a.RoundRobinOrder, a.DefaultModel, a.ThinkingLevel, a.ManualQuotaLimit, a.ManualQuotaReset, nowUTC(), a.ID)
 	if err != nil {
 		return fmt.Errorf("db: update account %q: %w", a.ID, err)
 	}

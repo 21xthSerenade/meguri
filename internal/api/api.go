@@ -113,14 +113,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v3/providers", s.handleProviders)
 	mux.HandleFunc("GET /api/v3/accounts", s.handleAccounts)
 	mux.HandleFunc("POST /api/v3/accounts", s.handleAddAccount)
+	mux.HandleFunc("PATCH /api/v3/accounts/{id}", s.handlePatchAccount)
+	mux.HandleFunc("PATCH /api/v3/providers/{id}", s.handlePatchProvider)
+	mux.HandleFunc("PATCH /api/v3/providers/{id}/advanced", s.handlePatchProvider)
+	mux.HandleFunc("GET /api/v3/activity", s.handleActivity)
+	mux.HandleFunc("GET /api/v3/models", s.handleModelsV3)
 	mux.HandleFunc("DELETE /api/v3/accounts/{id}", s.handleDeleteAccount)
 	mux.HandleFunc("POST /api/v3/accounts/{id}/test", s.handleTestAccount)
 	mux.HandleFunc("POST /api/v3/accounts/{id}/models", s.handleAccountModel)
 	mux.HandleFunc("GET /api/v3/quota", s.handleQuota)
+	mux.HandleFunc("POST /api/v3/quota/manual", s.handleQuotaManual)
+	mux.HandleFunc("POST /api/v3/quota/refresh", s.handleQuotaRefresh)
 	mux.HandleFunc("GET /api/v3/budget", s.handleBudget)
+	mux.HandleFunc("POST /api/v3/budget", s.handleBudgetPost)
 	mux.HandleFunc("GET /api/v3/pricing", s.handlePricing)
 	mux.HandleFunc("POST /api/v3/pricing/refresh", s.handlePricingRefresh)
+	mux.HandleFunc("POST /api/v3/pricing/manual", s.handlePricingManual)
 	mux.HandleFunc("GET /api/v3/rotation", s.handleRotation)
+	mux.HandleFunc("POST /api/v3/rotation", s.handleRotationPost)
+	mux.HandleFunc("GET /api/v3/combos", s.handleCombos)
+	mux.HandleFunc("POST /api/v3/combos", s.handleCombos)
+	mux.HandleFunc("DELETE /api/v3/combos/{id}", s.handleComboDelete)
+	mux.HandleFunc("POST /api/v3/combos/{id}/use", s.handleComboUse)
 	mux.HandleFunc("POST /api/v3/models/sync", s.handleModelSync)
 	// Shared memory (v0.3.0 Memory slice).
 	mux.HandleFunc("GET /api/v3/memory", s.handleMemoryList)
@@ -574,20 +588,24 @@ func stringifyContent(v any) string {
 // --- /v1: models ---
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	// B15: dedup is per provider+model, not global model id — the
+	// same model id on two providers is two different rows.
 	seen := make(map[string]bool)
 	data := []any{}
 	for _, m := range s.Engine.Models() {
-		if seen[m.Model.ID] {
+		key := m.ProviderID + "\x00" + m.Model.ID
+		if seen[key] {
 			continue
 		}
-		seen[m.Model.ID] = true
+		seen[key] = true
 		data = append(data, map[string]any{
-			"id":       m.Model.ID,
-			"object":   "model",
-			"owned_by": m.ProviderID,
-			"tier":     string(m.Tier),
-			"free":     m.Model.Free,
-			"enabled":  m.Enabled,
+			"id":         m.Model.ID,
+			"object":     "model",
+			"owned_by":   m.ProviderID,
+			"tier":       string(m.Tier),
+			"free":       m.Model.Free,
+			"free_known": m.Model.FreeKnown,
+			"enabled":    m.Enabled,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})

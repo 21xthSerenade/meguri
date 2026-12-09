@@ -228,12 +228,34 @@ func (s *Service) ensureProviderRow(ctx context.Context, providerID string) erro
 
 // Add stores a new API-key account (key encrypted at rest) and builds
 // its provider. plaintextKey is used only for this call.
+// B08: the custom provider (Ollama / LM Studio / own server) may be
+// added WITHOUT an API key: a keyless local endpoint is its main use
+// case, and the shared client already allows credential-less requests
+// (OptionalAuth). Such an account is stored with AuthKind "none".
 func (s *Service) Add(ctx context.Context, row db.ProviderAccount, plaintextKey string) (*Account, error) {
 	if row.ID == "" || row.ProviderID == "" {
 		return nil, errors.New("accounts: account id and provider_id are required")
 	}
-	if plaintextKey == "" {
+	if plaintextKey == "" && row.ProviderID != "custom" {
 		return nil, errors.New("accounts: api key is required")
+	}
+	if plaintextKey == "" {
+		// Keyless custom account.
+		row.APIKeyEncrypted = nil
+		row.AuthKind = "none"
+		row.Enabled = true
+		if err := s.ensureProviderRow(ctx, row.ProviderID); err != nil {
+			return nil, err
+		}
+		if err := s.database.CreateAccount(ctx, row); err != nil {
+			return nil, err
+		}
+		acct := &Account{ProviderAccount: row, DisabledModels: map[string]bool{}}
+		acct.Provider, acct.BuildErr = s.build(ctx, row)
+		s.mu.Lock()
+		s.accounts[row.ID] = acct
+		s.mu.Unlock()
+		return acct, nil
 	}
 	enc, err := crypto.Encrypt(s.key, []byte(plaintextKey))
 	if err != nil {
@@ -330,6 +352,162 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error
 	}
 	acct.Enabled = enabled
 	return s.database.UpdateAccount(ctx, acct.ProviderAccount)
+}
+
+// ValidThinkingLevels are the Thinking levels (B05).
+var ValidThinkingLevels = map[string]bool{"": true, "low": true, "medium": true, "high": true}
+
+// ValidateThinkingLevel reports whether level is a legal Thinking level.
+func ValidateThinkingLevel(level string) bool { return ValidThinkingLevels[level] }
+
+// SetNickname renames an account (B03: edit nickname).
+func (s *Service) SetNickname(ctx context.Context, id, nickname string) error {
+	acct := s.Get(id)
+	if acct == nil {
+		return fmt.Errorf("accounts: unknown account %q", id)
+	}
+	acct.Nickname = nickname
+	return s.database.UpdateAccount(ctx, acct.ProviderAccount)
+}
+
+// SetDefaultModel stores the per-account default model (B04). Empty
+// clears it (back to the provider's first chat model). The model must
+// be one the account's provider lists, when the provider is built.
+func (s *Service) SetDefaultModel(ctx context.Context, id, model string) error {
+	acct := s.Get(id)
+	if acct == nil {
+		return fmt.Errorf("accounts: unknown account %q", id)
+	}
+	if model != "" && acct.Provider != nil {
+		found := false
+		for _, m := range acct.Provider.Models() {
+			if m.ID == model {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("accounts: model %q is not offered by provider %q", model, acct.ProviderID)
+		}
+	}
+	acct.DefaultModel = model
+	return s.database.UpdateAccount(ctx, acct.ProviderAccount)
+}
+
+// SetThinkingLevel stores the per-account Thinking level (B05).
+func (s *Service) SetThinkingLevel(ctx context.Context, id, level string) error {
+	if !ValidateThinkingLevel(level) {
+		return fmt.Errorf("accounts: thinking level %q must be low, medium, high or empty", level)
+	}
+	acct := s.Get(id)
+	if acct == nil {
+		return fmt.Errorf("accounts: unknown account %q", id)
+	}
+	acct.ThinkingLevel = level
+	return s.database.UpdateAccount(ctx, acct.ProviderAccount)
+}
+
+// SetManualQuota stores a user-entered token limit for an account
+// (B12: providers with no quota API). limit <= 0 clears it. resetAt
+// is the RFC3339 reset time, "" when unknown.
+func (s *Service) SetManualQuota(ctx context.Context, id string, limit int64, resetAt string) error {
+	if limit < 0 {
+		return fmt.Errorf("accounts: manual quota limit must be >= 0")
+	}
+	acct := s.Get(id)
+	if acct == nil {
+		return fmt.Errorf("accounts: unknown account %q", id)
+	}
+	acct.ManualQuotaLimit = limit
+	acct.ManualQuotaReset = resetAt
+	return s.database.UpdateAccount(ctx, acct.ProviderAccount)
+}
+
+// ThinkingFor returns the Thinking level that applies to an account:
+// the per-account level first, then the provider-level level (B05).
+// Empty means unset (no Thinking sent upstream).
+func (s *Service) ThinkingFor(ctx context.Context, accountID string) string {
+	acct := s.Get(accountID)
+	if acct == nil {
+		return ""
+	}
+	if acct.ThinkingLevel != "" {
+		return acct.ThinkingLevel
+	}
+	if row, err := s.database.GetProvider(ctx, acct.ProviderID); err == nil {
+		return row.ThinkingLevel
+	}
+	return ""
+}
+
+// SetProviderAdvanced saves the provider Advanced settings (B05):
+// custom endpoint, custom headers and the provider-level Thinking
+// level. Empty endpoint/headers clear them. The next build of any
+// account on this provider uses the new endpoint/headers.
+func (s *Service) SetProviderAdvanced(ctx context.Context, providerID, endpoint string, headers map[string]string, thinking string) error {
+	if !ValidateThinkingLevel(thinking) {
+		return fmt.Errorf("accounts: thinking level %q must be low, medium, high or empty", thinking)
+	}
+	if err := s.ensureProviderRow(ctx, providerID); err != nil {
+		return err
+	}
+	row, err := s.database.GetProvider(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	row.CustomEndpoint = endpoint
+	if endpoint != "" {
+		row.BaseURL = endpoint
+	}
+	raw := "{}"
+	if len(headers) > 0 {
+		b, err := json.Marshal(headers)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	row.CustomHeaders = raw
+	row.ThinkingLevel = thinking
+	return s.database.UpdateProvider(ctx, row)
+}
+
+// SetProviderDisabled implements Advanced > Disable All (B05): it
+// switches the provider row off AND every account on it off, so
+// nothing on that provider can serve. Re-enabling the provider via
+// SetProviderDisabled(false) restores the provider row only;
+// accounts stay off until individually re-enabled, so Disable All
+// can never silently re-enable an account the user switched off.
+func (s *Service) SetProviderDisabled(ctx context.Context, providerID string, disabled bool) error {
+	if err := s.ensureProviderRow(ctx, providerID); err != nil {
+		return err
+	}
+	row, err := s.database.GetProvider(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	row.Enabled = !disabled
+	if err := s.database.UpdateProvider(ctx, row); err != nil {
+		return err
+	}
+	if disabled {
+		for _, a := range s.ForProvider(providerID) {
+			if a.Enabled {
+				a.Enabled = false
+				_ = s.database.UpdateAccount(ctx, a.ProviderAccount)
+			}
+		}
+	}
+	return nil
+}
+
+// ProviderDisabled reports whether a provider row is switched off.
+func (s *Service) ProviderDisabled(ctx context.Context, providerID string) bool {
+	row, err := s.database.GetProvider(ctx, providerID)
+	if err != nil {
+		return false
+	}
+	return !row.Enabled
 }
 
 // SetModelEnabled switches one model on/off for one account and
@@ -542,4 +720,33 @@ func (s *Service) refreshLockFor(accountID string) *sync.Mutex {
 		s.refreshing[accountID] = mu
 	}
 	return mu
+}
+
+// APIKey returns the decrypted API key for an API-key account, for
+// callers that must talk to the provider's own quota/usage endpoint
+// on the account's behalf (B12 live quota fetch). The plaintext is
+// used only for that call and is never logged or returned to the API.
+// OAuth and keyless accounts have no API key: ErrNoAPIKey.
+var ErrNoAPIKey = errors.New("accounts: account has no api key")
+
+// APIKeyFor returns the decrypted API key for one account.
+func (s *Service) APIKeyFor(ctx context.Context, id string) (string, error) {
+	acct := s.Get(id)
+	if acct == nil {
+		return "", fmt.Errorf("accounts: unknown account %q", id)
+	}
+	if len(acct.APIKeyEncrypted) == 0 {
+		return "", ErrNoAPIKey
+	}
+	plain, err := crypto.Decrypt(s.key, acct.APIKeyEncrypted)
+	if err != nil {
+		return "", fmt.Errorf("decrypt api key: %w", err)
+	}
+	return string(plain), nil
+}
+
+// ProviderRow returns the stored provider row (endpoint, headers,
+// Thinking level, enabled flag) for a provider id.
+func (s *Service) ProviderRow(ctx context.Context, providerID string) (db.Provider, error) {
+	return s.database.GetProvider(ctx, providerID)
 }

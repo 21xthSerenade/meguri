@@ -26,8 +26,16 @@
 //     start response).
 //
 // Every other provider answers with an honest error: API-key-only
-// providers say so, and OAuth-labelled providers without a wired
-// flow point at their login URL instead of pretending to log in.
+// providers say so (B09: providers without a wired flow have no
+// OAuthLoginURL at all, so the UI shows no OAuth tab for them and
+// the label is API Key only). OpenAI/Codex was deliberately NOT
+// wired: the Codex public client (app_EMoamEEZ73f0CkXaXp7hrann)
+// only allow-lists localhost:1455/auth/callback and its tokens
+// target chatgpt.com/backend-api/codex, neither of which Meguri's
+// generic /oauth/callback + api.openai.com backend can serve.
+// Muse/Meta was not wired either: Meta publishes no public OAuth
+// flow for third-party routers. The 5 wired flows are the only
+// OAuth in Meguri; everything else is API Key only.
 // The PKCE verifier and device code never leave the server; the
 // state in the URL guards the callback against CSRF; both stores
 // expire after 10 minutes (or the provider's own expiry).
@@ -182,6 +190,15 @@ func oauthFlowFor(providerID string) (*oauthFlow, bool) {
 		return &oauthFlow{kind: oauthDevice, deviceCodeURL: oauth.SSOOIDCBase(oauth.SSORegion) + "/device_authorization", tokenURL: oauth.SSOOIDCBase(oauth.SSORegion) + "/token", sso: true, refreshable: false}, true
 	}
 	return nil, false
+}
+
+// oauthWired reports whether a provider has a real wired OAuth flow
+// (B09): the 5 flows in oauthFlowFor. The providers list exposes
+// this so the UI shows an OAuth tab only where a login can actually
+// start; every other provider is API Key only.
+func oauthWired(providerID string) bool {
+	_, ok := oauthFlowFor(providerID)
+	return ok
 }
 
 // oauthClientID resolves the flow's client id: fixed public id, or

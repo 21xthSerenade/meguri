@@ -23,6 +23,10 @@ type Price struct {
 	Source string
 	// UpdatedAt is when the price was last fetched live.
 	UpdatedAt time.Time
+	// Manual is true when the price came from a user-entered manual
+	// override or a documented manual/default source (B13), never
+	// from a live pricing API. The dashboard must show it as manual.
+	Manual bool
 }
 
 // Unknown returns a Price that openly carries no price.

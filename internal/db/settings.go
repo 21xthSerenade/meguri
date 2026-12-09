@@ -43,3 +43,21 @@ func (d *DB) DeleteSetting(ctx context.Context, key string) error {
 	}
 	return nil
 }
+
+// ListSettings returns all settings whose key starts with prefix.
+func (d *DB) ListSettings(ctx context.Context, prefix string) (map[string]string, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT key, value FROM settings WHERE key LIKE ? ORDER BY key`, prefix+"%")
+	if err != nil {
+		return nil, fmt.Errorf("db: list settings: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, fmt.Errorf("db: scan setting: %w", err)
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}

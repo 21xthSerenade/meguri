@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -80,6 +81,62 @@ func (d *DB) queryUsage(ctx context.Context, accountID string, since time.Time) 
 		out = append(out, e)
 	}
 	return out, rs.Err()
+}
+
+// RecentUsage returns the most recent usage events, newest first,
+// optionally filtered by account and/or provider (B06: Recent
+// activity). limit <= 0 means 100.
+func (d *DB) RecentUsage(ctx context.Context, accountID, providerID string, limit int) ([]UsageEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := `
+		SELECT id, account_id, provider_id, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error, created_at
+		FROM usage_events WHERE 1 = 1`
+	args := []any{}
+	if accountID != "" {
+		q += ` AND account_id = ?`
+		args = append(args, accountID)
+	}
+	if providerID != "" {
+		q += ` AND provider_id = ?`
+		args = append(args, providerID)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rs, err := d.sql.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("db: recent usage: %w", err)
+	}
+	defer rs.Close()
+	out := []UsageEvent{}
+	for rs.Next() {
+		var e UsageEvent
+		var success int
+		var created string
+		if err := rs.Scan(&e.ID, &e.AccountID, &e.ProviderID, &e.Model, &e.PromptTokens, &e.CompletionTokens, &e.TotalTokens, &e.LatencyMs, &success, &e.Error, &created); err != nil {
+			return nil, fmt.Errorf("db: scan usage: %w", err)
+		}
+		e.Success = success != 0
+		e.CreatedAt = parseTime(created)
+		out = append(out, e)
+	}
+	return out, rs.Err()
+}
+
+// LastUsed returns when an account last made a request, or the zero
+// time when it never has (B06: last-used per account).
+func (d *DB) LastUsed(ctx context.Context, accountID string) (time.Time, error) {
+	var created string
+	err := d.sql.QueryRowContext(ctx,
+		`SELECT created_at FROM usage_events WHERE account_id = ? ORDER BY id DESC LIMIT 1`, accountID).Scan(&created)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, fmt.Errorf("db: last used for %q: %w", accountID, err)
+	}
+	return parseTime(created), nil
 }
 
 // RestoreUsageEvent inserts one usage_events row exactly as stored

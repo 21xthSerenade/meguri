@@ -61,7 +61,14 @@ type ModelInfo struct {
 	// ContextTokens is the context window in tokens, 0 when unknown.
 	ContextTokens int
 	// Free is true when the model costs nothing to use.
-	Free         bool
+	Free bool
+	// FreeKnown is false when nobody has said whether the model is
+	// free or paid yet (B15): a new model the static list does not
+	// know defaults to Free UNKNOWN, not Free=false. Callers must
+	// not present an unknown model as paid; the dashboard shows it
+	// as "free: unknown" until the static list or a price source
+	// says otherwise.
+	FreeKnown    bool
 	Capabilities []Capability
 	// Deprecated is true when the provider removed the model (or the
 	// sync marked it so); it stays listed so existing chats can show
@@ -142,6 +149,13 @@ type ChatRequest struct {
 	Temperature *float64
 	MaxTokens   *int
 	Stream      bool
+	// ThinkingLevel is the Thinking level for this request: "low",
+	// "medium", "high", or "" (unset). It is passed through only to
+	// providers that support it (B05): the OpenAI-compatible client
+	// sends it as reasoning_effort; Anthropic/Gemini/native backends
+	// that have no equivalent wire field ignore it honestly instead
+	// of inventing a mapping.
+	ThinkingLevel string
 }
 
 // Usage counts tokens reported by the upstream, when it reports any.

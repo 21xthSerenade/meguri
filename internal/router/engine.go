@@ -62,6 +62,10 @@ type Engine struct {
 	Logger    *observability.Logger
 	Metrics   *observability.Metrics
 	DB        *db.DB // usage_events persistence; nil disables it
+	// Registry is the provider registry, used by AllModels and by
+	// SyncModels for providers with no account yet (B07/B15). Nil
+	// means "accounts only" (the old behaviour).
+	Registry *providers.Registry
 }
 
 // NewEngine builds an Engine. accounts, quota, ledger, selector and
@@ -209,6 +213,13 @@ func (e *Engine) run(ctx context.Context, candidates []Candidate, req providers.
 		callReq := req
 		callReq.Model = cand.Model
 		callReq.Stream = streaming
+		// Thinking level (B05): per-account first, then the
+		// provider-level level. Only backends that support it use
+		// it (OpenAI-compatible sends reasoning_effort); the rest
+		// ignore it honestly.
+		if lvl := e.Accounts.ThinkingFor(ctx, cand.Account.ID); lvl != "" {
+			callReq.ThinkingLevel = lvl
+		}
 		start := time.Now()
 		var resp providers.ChatResponse
 		var err error
@@ -400,9 +411,65 @@ func (e *Engine) Models() []ListedModel {
 	return out
 }
 
+// AllModels lists every model from every provider in the registry,
+// not just providers with an enabled account (B07): a provider with
+// no account yet still shows its static fallback list (and its last
+// synced cached list when one exists), with Enabled=false, so the
+// model grid is never empty for a provider the user has not
+// connected yet. Per-account toggles are reported per account via
+// the accounts API; here Enabled is true when at least one enabled
+// account has the model switched on.
+func (e *Engine) AllModels(ctx context.Context) []ListedModel {
+	out := e.Models()
+	if e.Registry == nil {
+		return out
+	}
+	seen := make(map[string]bool, len(out))
+	for _, m := range out {
+		seen[m.ProviderID+"\x00"+m.Model.ID] = true
+	}
+	for _, providerID := range e.Registry.IDs() {
+		p, err := e.Registry.BuildFresh(providerID, providers.Config{})
+		if err != nil {
+			continue
+		}
+		models := p.Models()
+		if e.ModelSync != nil {
+			if cached, ok, err := e.ModelSync.Cached(ctx, providerID); err == nil && ok && len(cached.Models) > 0 {
+				models = cached.Models
+			}
+		}
+		for _, m := range models {
+			key := providerID + "\x00" + m.ID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, ListedModel{
+				ProviderID:   providerID,
+				ProviderName: p.Name(),
+				Tier:         p.Tier(),
+				Model:        m,
+				Enabled:      false,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProviderID != out[j].ProviderID {
+			return out[i].ProviderID < out[j].ProviderID
+		}
+		return out[i].Model.ID < out[j].Model.ID
+	})
+	return out
+}
+
 // SyncModels refreshes every provider's model list from its own API
 // (modelsync) and applies the result to ALL instances of that provider
-// (every account shares the provider's list).
+// (every account shares the provider's list). Providers with no
+// enabled account are synced too (B15): from their registry static
+// list, so their model grid fills in even before an account is
+// connected; the synced list lands in the modelsync cache, which
+// AllModels reads.
 func (e *Engine) SyncModels(ctx context.Context) map[string]modelsync.Result {
 	results := make(map[string]modelsync.Result)
 	if e.ModelSync == nil {
@@ -420,6 +487,22 @@ func (e *Engine) SyncModels(ctx context.Context) map[string]modelsync.Result {
 		results[providerID] = res
 		if res.Err != nil {
 			e.Logger.Warn("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+		}
+	}
+	if e.Registry != nil {
+		for _, providerID := range e.Registry.IDs() {
+			if _, ok := byProvider[providerID]; ok {
+				continue
+			}
+			p, err := e.Registry.BuildFresh(providerID, providers.Config{})
+			if err != nil {
+				continue
+			}
+			res := e.ModelSync.Sync(ctx, p, p.Models())
+			results[providerID] = res
+			if res.Err != nil {
+				e.Logger.Warn("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+			}
 		}
 	}
 	return results
