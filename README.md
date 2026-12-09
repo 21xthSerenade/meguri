@@ -56,7 +56,62 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
 - **Boring on purpose** — small packages, one job each, no framework
   magic. See [Architecture](#architecture).
 
+## Install
+
+Pick one — all three install the same Go binary, no Go toolchain and no
+compile step on your machine, and no Node runtime runs while Meguri runs.
+
+**npm** (easiest if you already have Node 18+):
+
+```sh
+npm install -g meguri
+meguri -version   # prints: meguri 0.3.0
+```
+
+The npm package is a thin wrapper: it downloads the prebuilt binary for
+your platform (Linux, macOS, Windows, Android arm64) from
+[GitHub Releases](https://github.com/21xthSerenade/meguri/releases) and
+verifies its SHA-256 checksum first. If your npm setup blocks postinstall
+scripts, the download simply happens on the first `meguri` run instead.
+On Termux the wrapper picks the Android arm64 binary automatically; set
+`MEGURI_PLATFORM=linux` to use the Linux arm64 binary instead.
+
+**Go** (if you have a Go toolchain):
+
+```sh
+go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0
+```
+
+**Direct download:** grab the `meguri_0.3.0_<os>_<arch>.tar.gz`
+(`.zip` on Windows) and `SHA256SUMS.txt` from
+[GitHub Releases](https://github.com/21xthSerenade/meguri/releases),
+verify the checksum (`sha256sum -c SHA256SUMS.txt`), unpack it, and put
+the `meguri` binary on your `PATH`.
+
+Then start it — v0.3.0 runs with `serve3`:
+
+```sh
+meguri serve3
+```
+
+Two phones, one account (pairing/sync): by default the server is
+localhost-only, so a second physical phone cannot reach it. On the
+first phone, start it on the LAN only for the pairing step, then turn
+LAN off again:
+
+```sh
+meguri serve3 --listen 0.0.0.0:8080 --allow-lan
+# second phone: open http://<first-phone-LAN-IP>:8080/ and redeem the
+# 6-digit code from Settings > Account & Sync (the dashboard API still
+# needs a session once a local account exists). Without --allow-lan
+# the same --listen address refuses to start, and public IPs are
+# never accepted even with the flag. No SSH tunnel is needed; if you
+# prefer no LAN at all, use ssh -L 8080:127.0.0.1:8080 <host> instead.
+```
+
 ## Quickstart
+
+Build from source instead:
 
 ```sh
 git clone https://github.com/21xthSerenade/meguri
@@ -329,6 +384,18 @@ go build ./...   # build everything
 go vet ./...     # static checks
 go test ./...    # unit + integration tests (mock upstreams only, no keys)
 ```
+
+## Credits
+
+Meguri's router design — multi-provider routing, Smart 3-tier fallback
+(Subscription → Cheap → Free), Smart Combos, multi-account Round Robin,
+the Format Translator, real-time quota tracking, and the RTK Token
+Saver — is adapted from [9Router](https://github.com/decolua/9router)
+by decolua, MIT-licensed. Meguri is original Go code written from
+scratch; it does not copy 9Router's code, UI, name, or logo. The full
+attribution and licence text live in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Provider brand logos
+come from [Simple Icons](https://simpleicons.org/) (CC0).
 
 ## License
 

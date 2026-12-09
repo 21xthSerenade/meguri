@@ -1,0 +1,397 @@
+// Command meguri serve3: the v0.3.0 server (Core Go slice).
+//
+// Wiring order: config -> App (SQLite + migrations) -> device key ->
+// accounts -> quota/budget -> pricing/FX -> modelsync -> selector ->
+// Engine -> API handler -> localhost-only HTTP server.
+//
+// The v0.2.1 paths (serve, chat, menu) are untouched; serve3 is a new
+// subcommand, and the old server keeps working exactly as before.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/21xthSerenade/meguri/internal/accounts"
+	"github.com/21xthSerenade/meguri/internal/agent"
+	"github.com/21xthSerenade/meguri/internal/api"
+	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/auth"
+	"github.com/21xthSerenade/meguri/internal/budget"
+	"github.com/21xthSerenade/meguri/internal/chat"
+	"github.com/21xthSerenade/meguri/internal/config"
+	"github.com/21xthSerenade/meguri/internal/crypto"
+	"github.com/21xthSerenade/meguri/internal/memory"
+	"github.com/21xthSerenade/meguri/internal/modelsync"
+	"github.com/21xthSerenade/meguri/internal/oauth"
+	"github.com/21xthSerenade/meguri/internal/observability"
+	"github.com/21xthSerenade/meguri/internal/pricing"
+	"github.com/21xthSerenade/meguri/internal/pricing/fx"
+	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/quota"
+	"github.com/21xthSerenade/meguri/internal/router"
+	"github.com/21xthSerenade/meguri/internal/ui"
+)
+
+func runServe3(configPath, listen, dataDir string, allowLAN bool) {
+	log.Printf("meguri %s — localhost AI router, Core Go", app.Version)
+	ctx := context.Background()
+
+	// 1. Config (v0.2.1 YAML: listen + aliases). Missing file is fine:
+	// v0.3.0 keeps its state in SQLite and starts with sane defaults.
+	// The default keeps one dormant provider entry so the shared
+	// validation passes; real providers come from SQLite, not YAML.
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		// NOTE (UI slice smoke test, 2026-12-09): config.Load wraps the
+		// os.ReadFile error with fmt.Errorf %w, and os.IsNotExist does
+		// NOT unwrap fmt.wrapError, so a missing meguri.yaml used to
+		// kill serve3 here instead of falling back to defaults.
+		// errors.Is unwraps %w chains, so use it.
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Fatalf("load config: %v", err)
+		}
+		cfg = &config.Config{
+			Version: 1,
+			Listen:  "127.0.0.1:8080",
+			Providers: []config.ProviderConfig{
+				{Name: "openai", Type: "openai", Kind: config.KindAPIKey},
+			},
+		}
+	}
+	if listen != "" {
+		cfg.Listen = listen
+	}
+	if err := config.ValidateConfig(cfg); err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if err := requireLoopbackListen(cfg.Listen, allowLAN); err != nil {
+		log.Fatalf("v0.3.0 serves localhost only: %v", err)
+	}
+	if allowLAN {
+		log.Printf("WARNING: --allow-lan is on: the dashboard is reachable from your local network (%s). Anyone on the same Wi-Fi can reach the login page; the dashboard API still requires a session once a local account exists, and /v1 stays reachable from the LAN too. Turn it off (drop --allow-lan) when pairing is done.", cfg.Listen)
+	}
+
+	// 2. App: data dirs + SQLite + migrations.
+	if dataDir == "" {
+		dataDir, err = config.DefaultDataDir()
+		if err != nil {
+			log.Fatalf("data dir: %v", err)
+		}
+	}
+	paths := config.PathsForDir(dataDir)
+	a, err := app.New(app.Options{Config: cfg, Paths: paths, LogLevel: observability.LevelInfo})
+	if err != nil {
+		log.Fatalf("app: %v", err)
+	}
+	defer a.Shutdown(ctx)
+	if err := a.Start(ctx); err != nil {
+		log.Fatalf("app start: %v", err)
+	}
+
+	// 3. Device key (encrypts API keys / OAuth tokens at rest).
+	deviceKey, err := crypto.LoadOrCreateDeviceKey(filepath.Join(paths.DataDir, "device.key"))
+	if err != nil {
+		log.Fatalf("device key: %v", err)
+	}
+
+	// 4. Accounts (one provider instance per account).
+	accts, err := accounts.New(a.DB, providers.DefaultRegistry(), deviceKey)
+	if err != nil {
+		log.Fatalf("accounts: %v", err)
+	}
+	if err := accts.Load(ctx); err != nil {
+		log.Fatalf("accounts load: %v", err)
+	}
+	log.Printf("loaded %d account(s) across %d provider(s)", len(accts.All()), len(providers.DefaultRegistry().IDs()))
+
+	// 5. Quota tracker + budget (monthly cap + per-provider sub-budgets
+	// from the budgets table; none stored means no cap).
+	tracker := quota.NewTracker()
+	ledger := budget.NewLedger()
+	var monthly *budget.Budget
+	subBudgets := budget.NewSubBudgets()
+	if rows, err := a.DB.ListBudgets(ctx); err == nil {
+		for _, row := range rows {
+			switch row.Scope {
+			case "monthly":
+				b := budget.NewBudget(row.Amount, row.Currency)
+				monthly = &b
+			case "provider":
+				subBudgets.Set(row.ProviderID, row.Amount)
+			}
+		}
+	} else {
+		a.Logger.Warn("list budgets failed, running without caps", observability.F("err", err))
+	}
+
+	// 6. Live pricing (official sources only; unknown stays unknown)
+	// and live FX (cached in SQLite, stale-marked when offline).
+	priceStore, err := pricing.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("pricing store: %v", err)
+	}
+	var priceSources []pricing.Source
+	for _, id := range providers.DefaultRegistry().IDs() {
+		inst, err := providers.DefaultRegistry().BuildFresh(id, providers.Config{})
+		if err != nil {
+			continue
+		}
+		meta := inst.Metadata()
+		if meta.PricingURL == "" {
+			continue
+		}
+		if meta.PricingAPI {
+			priceSources = append(priceSources, pricing.NewJSONSource(id, meta.PricingURL))
+		} else {
+			priceSources = append(priceSources, pricing.NewPageSource(id, meta.PricingURL))
+		}
+	}
+	priceSvc := pricing.NewService(priceStore, priceSources...)
+	fxStore, err := fx.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("fx store: %v", err)
+	}
+	fxSvc := fx.DefaultService(fxStore)
+
+	// 7. Model sync (SQLite cache).
+	modelStore, err := modelsync.NewSQLiteStore(a.DB)
+	if err != nil {
+		log.Fatalf("modelsync store: %v", err)
+	}
+	modelSync := modelsync.NewService(modelStore)
+
+	// 8. Selector + Engine.
+	sel := &router.Selector{
+		Aliases: cfg.Router.Aliases,
+		Quota:   tracker,
+		Budget:  monthly,
+		Spent:   func() float64 { return ledger.Total() },
+	}
+	engine, err := router.NewEngine(accts, tracker, ledger, sel, a.Logger)
+	if err != nil {
+		log.Fatalf("engine: %v", err)
+	}
+	engine.DB = a.DB
+	engine.Budget = monthly
+	engine.Pricing = priceSvc
+	engine.ModelSync = modelSync
+	engine.FX = fxSvc
+	if err := engine.HydrateQuota(ctx); err != nil {
+		a.Logger.Warn("hydrate quota failed", observability.F("err", err))
+	}
+
+	// 9. Best-effort background syncs on start (never block startup).
+	go func() {
+		syncCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		for providerID, res := range engine.SyncModels(syncCtx) {
+			if res.Err != nil {
+				a.Logger.Warn("model sync failed", observability.F("provider", providerID), observability.F("err", res.Err))
+			} else {
+				a.Logger.Info("model sync ok", observability.F("provider", providerID),
+					observability.F("added", len(res.Diff.Added)), observability.F("removed", len(res.Diff.Removed)))
+			}
+		}
+		for _, res := range engine.RefreshPrices(syncCtx) {
+			if res.Err != nil {
+				a.Logger.Warn("price refresh failed", observability.F("provider", res.ProviderID), observability.F("err", res.Err))
+			}
+		}
+	}()
+
+	// 10. HTTP server (localhost-only middleware inside the handler).
+	srv, err := api.NewServer(engine, accts, a, a.Logger)
+	if err != nil {
+		log.Fatalf("api: %v", err)
+	}
+	// --allow-lan (Gap 3): the API middleware must accept private-LAN
+	// remotes too, or a second phone could bind the port but never get
+	// a reply. Public (non-private) remotes are still rejected.
+	srv.SetAllowLAN(allowLAN)
+	// Shared memory (v0.3.0 Memory slice): the app starts empty, no
+	// sample memories. The keeper LLM is wired only when the user
+	// enabled it in memory settings; otherwise the keeper runs in
+	// rules mode only and LLM runs fail honestly.
+	memSvc := memory.NewService(a.DB)
+	srv.SetMemory(memSvc)
+	if st, err := memSvc.Settings(ctx); err == nil && st.KeeperLLMEnabled {
+		keeperModel := strings.TrimSpace(st.KeeperModel)
+		if keeperModel == "" {
+			keeperModel = "auto"
+		}
+		memSvc.SetChatFunc(func(chatCtx context.Context, model, prompt string) (string, error) {
+			if strings.TrimSpace(model) == "" {
+				model = keeperModel
+			}
+			res, err := engine.Chat(chatCtx, model, providers.ChatRequest{
+				Model:    model,
+				Messages: []providers.Message{{Role: "user", Content: prompt}},
+			})
+			if err != nil {
+				return "", err
+			}
+			return res.Response.Content, nil
+		})
+	}
+	// Agent Mode (v0.3.0 Agent Mode slice): plan-and-execute runs
+	// with a permission gate, local workspace under the data dir,
+	// Git integrations encrypted with the device key. The model
+	// adapter is installed by SetAgent (Engine.ChatStream + shared
+	// memory injection, same as /v1 chat).
+	agentSvc := agent.NewService(a.DB, filepath.Join(paths.DataDir, "agent-workspace"), deviceKey)
+	srv.SetAgent(agentSvc)
+	// Chat persistence, model comparison, attachments (v0.3.0,
+	// Gap 5): the server is the source of truth for chat history;
+	// attachment files live under <data>/attachments/<chat-id>/.
+	srv.SetChat(chat.NewService(a.DB, filepath.Join(paths.DataDir, "attachments")))
+	// Local auth + sync (v0.3.0 Auth/Sync slice): register/login with
+	// a password hashed in SQLite, seed-phrase recovery, manual
+	// pairing tokens, encrypted backup/restore. Login stays optional:
+	// with no local account the dashboard gate stays open.
+	authSvc, err := auth.New(a.DB, deviceKey)
+	if err != nil {
+		log.Fatalf("auth: %v", err)
+	}
+	// OAuth auto-refresh: expired provider tokens refresh where the
+	// provider supports it (Claude Code + Gemini + Qwen have known
+	// token endpoints and public clients); every other provider
+	// reports an honest "log in again" through
+	// accounts.ErrReauthRequired. The provider id here is the
+	// registry id ("claudecode", not the config name "claude-code").
+	accts.SetRefresher(func(ctx context.Context, providerID string) (*oauth.TokenClient, error) {
+		switch providerID {
+		case "claudecode":
+			return &oauth.TokenClient{TokenURL: oauth.ClaudeCodeTokenURL, ClientID: oauth.ClaudeCodeClientID}, nil
+		case "gemini":
+			pc := cfg.ProviderByName("gemini")
+			if pc == nil || strings.TrimSpace(pc.OAuthClientID) == "" {
+				return nil, fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (see README)")
+			}
+			return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: pc.OAuthClientID}, nil
+		case "qwen":
+			return &oauth.TokenClient{TokenURL: oauth.QwenTokenURL, ClientID: oauth.QwenClientID, UserAgent: "node"}, nil
+		default:
+			return nil, fmt.Errorf("provider %q has no known token endpoint for automatic refresh", providerID)
+		}
+	})
+	// OAuth login flows (v0.3.0, Gap 2): the dashboard's Add Account
+	// > OAuth tab starts browser/device logins through the API.
+	// The redirect base is this server's own localhost address, so
+	// the provider returns the browser to /oauth/callback here.
+	_, listenPort, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || listenPort == "" {
+		listenPort = "8080"
+	}
+	oauthCfg := &api.OAuthFlowConfig{RedirectBase: "http://localhost:" + listenPort}
+	if pc := cfg.ProviderByName("gemini"); pc != nil {
+		oauthCfg.GoogleClientID = pc.OAuthClientID
+	}
+	// "github-models" is the meguri.yaml provider name; the
+	// registry id the API uses is "githubmodels".
+	if pc := cfg.ProviderByName("github-models"); pc != nil {
+		oauthCfg.GitHubClientID = pc.OAuthClientID
+	}
+	srv.SetOAuthFlowConfig(oauthCfg)
+	srv.SetAuth(authSvc)
+	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
+	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
+	// files only; the server still listens on loopback only.
+	root := http.NewServeMux()
+	root.Handle("/v1/", srv.Handler())
+	root.Handle("/api/v3/", srv.Handler())
+	root.Handle("/oauth/callback", srv.OAuthCallbackHandler())
+	root.Handle("/", http.FileServer(http.FS(ui.FS)))
+	httpServer := &http.Server{
+		Addr:         cfg.Listen,
+		Handler:      root,
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 0, // streaming responses must not be cut off
+	}
+	go func() {
+		log.Printf("meguri v0.3.0 listening on http://%s/ (dashboard) and http://%s/v1 (localhost only)", displayListen(cfg.Listen), displayListen(cfg.Listen))
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve: %v", err)
+		}
+	}()
+
+	// 11. Graceful shutdown on SIGINT/SIGTERM.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	log.Println("shutting down…")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+	a.Shutdown(ctx)
+}
+
+// requireLoopbackListen refuses any listen address that is not
+// localhost, unless allowLAN is set: with --allow-lan a LAN address
+// (0.0.0.0 or a private IP) is accepted so a second physical phone
+// can reach the server for pairing/sync. Without the flag the old
+// loopback-only refusal stays exactly as before.
+func requireLoopbackListen(listen string, allowLAN bool) error {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", listen, err)
+	}
+	if host == "" {
+		// ":8080" binds all interfaces.
+		if allowLAN {
+			return nil
+		}
+		return fmt.Errorf("listen %q binds all interfaces; use 127.0.0.1:PORT, or pass --allow-lan to bind the LAN", listen)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		return fmt.Errorf("listen host %q is not a loopback address", host)
+	}
+	if ip.IsLoopback() {
+		return nil
+	}
+	if allowLAN && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+		return nil
+	}
+	if allowLAN {
+		return fmt.Errorf("listen host %q is not a loopback or private-LAN address; --allow-lan only opens the local network, never the public internet", host)
+	}
+	return fmt.Errorf("listen host %q is not a loopback address; pass --allow-lan to bind the LAN", host)
+}
+
+func displayListen(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// serve3Flags parses `meguri serve3` flags.
+func serve3Flags(args []string) (configPath, listen, dataDir string, allowLAN, showVersion bool) {
+	fs := flag.NewFlagSet("serve3", flag.ExitOnError)
+	configPathPtr := fs.String("config", "meguri.yaml", "path to the YAML config file")
+	listenPtr := fs.String("listen", "", "listen address (localhost by default; a LAN address needs --allow-lan, overrides config)")
+	dataDirPtr := fs.String("data-dir", "", "data directory (default per-OS app data dir)")
+	allowLANPtr := fs.Bool("allow-lan", false, "allow the server to bind a LAN address and accept requests from private-LAN devices (for pairing/sync with a second phone); off by default, localhost-only")
+	showVersionPtr := fs.Bool("version", false, "print the version and exit")
+	_ = fs.Parse(args)
+	return *configPathPtr, *listenPtr, *dataDirPtr, *allowLANPtr, *showVersionPtr
+}

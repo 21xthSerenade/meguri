@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/cli"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/oauth"
@@ -36,7 +37,7 @@ import (
 )
 
 // version is the Meguri release this binary belongs to.
-const version = "0.2.1"
+const version = "0.3.0"
 
 func main() {
 	log.SetFlags(0)
@@ -64,6 +65,16 @@ func main() {
 			os.Exit(0)
 		}
 		runServe(*configPath, *listen)
+	case "serve3":
+		configPath, listen, dataDir, allowLAN, showVersion := serve3Flags(args[1:])
+		if showVersion {
+			fmt.Printf("meguri %s\n", app.Version)
+			os.Exit(0)
+		}
+		runServe3(configPath, listen, dataDir, allowLAN)
+	case "mcp":
+		dataDir, allowWrite := mcpFlags(args[1:])
+		runMCP(dataDir, allowWrite)
 	case "chat":
 		fs := flag.NewFlagSet("chat", flag.ExitOnError)
 		configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")
@@ -116,6 +127,8 @@ func printUsage() {
 
   meguri                     chooser menu (Web UI / Terminal Chat / …)
   meguri serve               run the server (default config meguri.yaml)
+  meguri serve3              run the v0.3.0 server (SQLite accounts, router, /v1)
+  meguri mcp                 run the MCP server on stdio (agent tools; --allow-write enables writes/commands)
   meguri chat                terminal chat (interactive)
   meguri chat -m auto "hi"   one-shot: one prompt, one answer
   meguri -version            print the version and exit

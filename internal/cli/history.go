@@ -57,7 +57,7 @@ type Session struct {
 // start must not reuse the id, or the old messages would come back on
 // resume (LastSession groups by id).
 func NewSessionID(now time.Time) string {
-	var b [2]byte
+	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return now.Format("20060102-150405") + fmt.Sprintf("-%d", now.Nanosecond())
 	}
