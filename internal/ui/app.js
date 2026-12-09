@@ -1,908 +1,1473 @@
-// Meguri dashboard — vanilla JS, no dependencies.
-//
-// Pages, hash-routed: #/overview, #/providers, #/providers/<name>,
-// #/models, #/keys, #/combos, #/quota, #/requests, #/playground,
-// #/connect. Data is refreshed from the API every 5s; only the
-// visible page is re-rendered. (#/routing is kept as a legacy alias
-// for #/combos, renamed in v4.)
-const $ = (id) => document.getElementById(id);
+/* Meguri v0.3.0 UI — vanilla JS, no dependencies.
+   Chat-first SPA over the Core /api/v3 dashboard API and /v1 chat API.
+   Chats live in browser localStorage in this slice (no /api/v3/chats in
+   Core yet); accounts, quota, budget, pricing and models come from the
+   server. Nothing is faked: a feature with no backend renders disabled
+   with an honest note, never as working. */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var t = window.MEGURI_T;
+  var esc = function (s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  };
+  var LS = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full/blocked: prefs just don't persist */ } }
+  };
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error?.message || res.statusText);
+  /* ---------------- state ---------------- */
+  var S = {
+    lang: LS.get("meguri.lang", "en"),
+    theme: LS.get("meguri.theme", "system"),       // sakura | yozakura | system | custom:<name>
+    palette: LS.get("meguri.palette", null),       // hex accent or null = theme default
+    glass: LS.get("meguri.glass", false),
+    customThemes: LS.get("meguri.themes.custom.v1", []),
+    model: LS.get("meguri.model", "auto"),
+    apiMode: LS.get("meguri.apiMode", "chat"),     // chat | responses
+    chats: LS.get("meguri.chats.v1", []),
+    activeChatId: LS.get("meguri.activeChat", null),
+    health: null, providers: [], accounts: [], quota: null, budget: null,
+    pricing: {}, rotation: null, models: [],
+    view: "chat", page: null, pageArg: null,
+    provFilter: "all", provQuery: "", modelQuery: "",
+    chatSearch: "", pinnedOnly: false,
+    sending: false, loaded: false, loadError: false,
+    lastAcctTest: null, lastProvTest: null
+  };
+  window.MEGURI_LANG = S.lang;
+  document.documentElement.lang = S.lang;
+
+  /* ---------------- API client ---------------- */
+  function api(path, opts) {
+    return fetch(path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) throw new Error((body && body.error && body.error.message) || res.statusText);
+        return body;
+      });
+    });
   }
-  return res.json();
-}
-
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
-}
-
-const ROUTES = {
-  overview: "Overview",
-  providers: "Providers",
-  models: "Models",
-  keys: "API Keys",
-  combos: "Combos",
-  quota: "Quota",
-  requests: "Requests",
-  playground: "Playground",
-  connect: "Connect",
-};
-
-let providers = [];
-let oauthState = []; // /api/oauth: connections, round-robin, disabled models
-let modelList = []; // /v1/models: live models with their provider
-let usage = {}; // selected range
-let usageToday = {}; // today, for provider cards / detail / models
-let modelUsage = { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
-let modelUsageToday = { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
-let logs = [];
-let cfg = { listen: "", order: [], aliases: {} };
-let range = "today";
-let quotaAuto = true;
-let currentPage = "overview";
-
-function route() {
-  const parts = (location.hash.replace(/^#\/?/, "") || "overview").split("/");
-  let name = parts[0] || "overview";
-  if (name === "routing") name = "combos"; // renamed in v4
-  document.querySelectorAll(".page").forEach((el) => el.classList.remove("active"));
-  if (name === "providers" && parts[1]) {
-    // Provider detail page: #/providers/<name>.
-    $("page-provider-detail").classList.add("active");
-    document.querySelectorAll(".nav-item").forEach((el) =>
-      el.classList.toggle("active", el.dataset.route === "providers"));
-    $("page-title").textContent = decodeURIComponent(parts[1]);
-    currentPage = "provider-detail";
-    return currentPage;
+  function apiPost(path, data) {
+    return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}) });
   }
-  const page = ROUTES[name] ? name : "overview";
-  $("page-" + page).classList.add("active");
-  document.querySelectorAll(".nav-item").forEach((el) =>
-    el.classList.toggle("active", el.dataset.route === page));
-  $("page-title").textContent = ROUTES[page];
-  currentPage = page;
-  return page;
-}
-
-function fmt(n) {
-  return (n ?? 0).toLocaleString();
-}
-
-// fmtCost renders an estimated cost in USD, or "—" when the model has
-// no price entry in the config (never a guessed number).
-function fmtCost(c) {
-  if (c == null) return "—";
-  return "$" + Number(c.toFixed(6)).toString();
-}
-
-// fmtCountdown renders seconds until the daily reset as "5h 12m".
-function fmtCountdown(sec) {
-  if (sec == null) return "";
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
-  if (h > 0) return "reset in " + h + "h " + m + "m";
-  if (m > 0) return "reset in " + m + "m";
-  return "reset in " + sec + "s";
-}
-
-// segBar renders a segmented token bar: n segments, green = remaining,
-// transparent = used. Without a limit there is nothing to segment.
-function segBar(used, limit, n, mini) {
-  if (limit == null || limit <= 0) return "";
-  const segs = n || 20;
-  const usedFrac = Math.min(1, (used || 0) / limit);
-  const off = Math.round(usedFrac * segs);
-  let html = '<span class="segbar' + (mini ? " mini" : "") + '">';
-  for (let i = 0; i < segs; i++) html += '<i class="' + (i < off ? "off" : "") + '"></i>';
-  return html + "</span>";
-}
-
-// --- Official brand icons (v4) ---
-// The SVGs are vendored in internal/ui/icons/ and served from
-// /icons/<type>.svg. They are inlined (not <img>) so they inherit the
-// tile colour. Provider types without an icon fall back to the monogram
-// tile below.
-const ICON_TYPES = ["groq", "gemini", "openai", "anthropic"];
-const ICONS = {};
-// The Groq file is the full wordmark; crop the viewBox to the "G"
-// letterform so it reads as an icon.
-const ICON_VIEWBOX = { groq: "0 32.25 36 56" };
-
-async function loadIcons() {
-  await Promise.all(ICON_TYPES.map(async (type) => {
-    try {
-      const res = await fetch("/icons/" + type + ".svg");
-      if (!res.ok) return;
-      let svg = await res.text();
-      if (ICON_VIEWBOX[type]) svg = svg.replace(/viewBox="[^"]*"/, 'viewBox="' + ICON_VIEWBOX[type] + '"');
-      ICONS[type] = svg;
-    } catch (_) { /* monogram fallback */ }
-  }));
-  render();
-}
-
-function brandTile(type, name, small) {
-  if (type && ICONS[type]) {
-    return '<span class="brand-tile tile-' + esc(type) + (small ? " small" : "") + '">' + ICONS[type] + "</span>";
-  }
-  return tile(name);
-}
-
-function tileForProvider(name) {
-  const p = providers.find((x) => x.name === name);
-  return brandTile(p ? p.type : "", name);
-}
-
-// tileColor picks a stable background for a provider's monogram tile
-// from its name — fallback for provider types without an official icon.
-const TILE_COLORS = ["#7c5cff", "#2f9e6e", "#c2703d", "#3d7ec2", "#b04a6e", "#5b8c5a"];
-function tileColor(name) {
-  let h = 0;
-  for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return TILE_COLORS[h % TILE_COLORS.length];
-}
-
-function tile(name) {
-  return '<span class="icon-box" style="--tile:' + tileColor(name) + '">' +
-    esc(String(name).charAt(0).toUpperCase()) + "</span>";
-}
-
-function endpointBase() {
-  const listen = cfg.listen || ":8080";
-  const port = listen.includes(":") ? listen.slice(listen.lastIndexOf(":")) : "";
-  return "http://localhost" + port;
-}
-
-function tokenSub(u) {
-  return '<div class="sub-num">in ' + fmt(u.prompt_tokens) + ' · out ' + fmt(u.completion_tokens) + "</div>";
-}
-
-function logRow(l) {
-  return '<tr><td class="mono" data-label="Time">' + esc(new Date(l.Time).toLocaleTimeString()) + "</td>" +
-    '<td data-label="Provider">' + esc(l.Provider) + '</td><td class="mono" data-label="Model">' + esc(l.Model) + "</td>" +
-    '<td class="' + (l.Status === "ok" ? "ok" : "err") + '" data-label="Status">' + esc(l.Status) +
-    (l.StatusCode ? " " + l.StatusCode : "") + "</td>" +
-    '<td data-label="Latency">' + l.LatencyMs + " ms</td><td class=\"muted mono\" data-label=\"Error\">" + esc(l.Error || "") + "</td></tr>";
-}
-
-function render() {
-  const page = route();
-
-  document.querySelectorAll(".range-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.range === range));
-  $("status").textContent = "listening on " + (cfg.listen || "…") + " · " + providers.length + " providers";
-  $("listen-pill").textContent = cfg.listen || "";
-
-  if (page === "overview") {
-    const base = endpointBase();
-    $("endpoint-chat").textContent = "POST " + base + "/v1/chat/completions";
-    $("endpoint-models").textContent = "GET " + base + "/v1/models";
-    $("endpoint-status").textContent = "listening on " + (cfg.listen || "…") + " · " + providers.length + " providers";
-
-    const total = Object.values(usage).reduce((acc, u) => ({
-      requests: acc.requests + (u.requests || 0),
-      errors: acc.errors + (u.errors || 0),
-      tokens: acc.tokens + (u.tokens || 0),
-    }), { requests: 0, errors: 0, tokens: 0 });
-    $("stat-providers").textContent = providers.length;
-    $("stat-providers-sub").textContent = providers.map((p) => p.name).join(", ") || "none configured";
-    $("stat-requests").textContent = total.requests;
-    $("stat-errors").textContent = total.errors;
-    $("stat-tokens").textContent = total.tokens.toLocaleString();
-    $("stat-cost").textContent = fmtCost(modelUsage.cost);
-
-    const provRows = (modelUsage.providers || []).length ? modelUsage.providers :
-      providers.map((p) => ({ name: p.name, ...(usage[p.name] || { requests: 0, errors: 0, tokens: 0 }), remaining: null, cost: null }));
-    $("overview-providers").innerHTML = provRows.map((p) =>
-      '<tr><td data-label="Name"><strong>' + esc(p.name) + "</strong></td>" +
-      '<td data-label="Requests">' + p.requests + "</td><td data-label=\"Errors\">" + p.errors + "</td>" +
-      '<td data-label="Tokens used">' + fmt(p.tokens) + tokenSub(p) + "</td>" +
-      '<td data-label="Est. cost">' + fmtCost(p.cost) + "</td>" +
-      '<td data-label="Tokens remaining">' + (p.remaining == null ? '<span class="muted">—</span>' : fmt(p.remaining)) + "</td></tr>"
-    ).join("") || '<tr><td colspan="6" class="muted">no providers configured</td></tr>';
-    const usedModels = (modelUsage.models || []).filter((m) => m.requests > 0)
-      .sort((a, b) => (b.tokens || 0) - (a.tokens || 0));
-    $("overview-models").innerHTML = usedModels.length === 0
-      ? '<tr><td colspan="6" class="muted">no requests yet in this range</td></tr>'
-      : usedModels.map((m) =>
-        '<tr><td class="mono" data-label="Model">' + esc(m.model) + '</td><td data-label="Provider">' + esc(m.provider) + "</td>" +
-        '<td data-label="Requests">' + m.requests + "</td>" +
-        '<td data-label="Tokens used">' + fmt(m.tokens) + tokenSub(m) + "</td>" +
-        '<td data-label="Est. cost">' + fmtCost(m.cost) + "</td><td data-label=\"Remaining\">" +
-        (m.limit == null ? '<span class="muted">no limit set</span>' :
-          segBar(m.tokens, m.limit, 10, true) + " " + fmt(m.remaining) + " left") + "</td></tr>"
-      ).join("");
-    const latest = logs.slice(-5).reverse();
-    $("overview-logs").innerHTML = latest.length === 0
-      ? '<tr><td colspan="6" class="muted">no requests yet</td></tr>'
-      : latest.map(logRow).join("");
-  }
-
-  if (page === "providers") {
-    const labels = { "api-key": "API Key Providers", "oauth": "OAuth Providers", "free-tier": "Free Tier Providers" };
-    const order = ["api-key", "oauth", "free-tier"];
-    const groups = {};
-    for (const p of providers) {
-      const kind = p.kind || "api-key";
-      (groups[kind] = groups[kind] || []).push(p);
-    }
-    $("provider-groups").innerHTML = order.filter((k) => groups[k]).map((k) =>
-      '<h3 class="group-title">' + labels[k] + ' <span>· ' + groups[k].length + " provider" +
-      (groups[k].length === 1 ? "" : "s") + "</span></h3>" +
-      '<div class="provider-grid">' + groups[k].map((p) => {
-        const u = usageToday[p.name] || { requests: 0, errors: 0, tokens: 0 };
-        const pr = (modelUsageToday.providers || []).find((x) => x.name === p.name);
-        let bar = "";
-        if (pr && pr.limit != null) {
-          const usedToday = pr.limit - (pr.remaining ?? 0);
-          bar = '<div class="pc-bar">' + segBar(usedToday, pr.limit, 20, true) +
-            '<div class="bar-nums">' + fmt(pr.remaining) + " tokens left today</div></div>";
-        }
-        return '<div class="provider-card" data-provider="' + esc(p.name) + '" tabindex="0" role="link">' +
-          '<div class="pc-head">' + brandTile(p.type, p.name, true) +
-          '<div><div class="pc-name">' + esc(p.name) + '</div><div class="pc-status">' + p.keys + " key" +
-          (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</div>" + statusLine(p) +
-          (p.placeholder_keys ? '<div class="status-line warn">Sample key — replace it with your real key</div>' : "") +
-          "</div></div>" +
-          '<div class="pc-usage">' + u.requests + " req · " + u.errors + " err · " + fmt(u.tokens) + " tok today</div>" +
-          bar + "</div>";
-      }).join("") + "</div>"
-    ).join("") || '<p class="muted">no providers configured</p>';
-  }
-
-  if (page === "provider-detail") {
-    const name = decodeURIComponent((location.hash.replace(/^#\/?/, "").split("/")[1] || ""));
-    const p = providers.find((x) => x.name === name);
-    if (!p) {
-      $("detail-head").innerHTML = '<p class="muted">unknown provider</p>';
-      $("detail-usage").innerHTML = "";
-      $("detail-keys").innerHTML = "";
-      $("detail-models").innerHTML = "";
-      $("detail-connections-panel").hidden = true;
-      $("detail-risk").hidden = true;
-    } else {
-      $("detail-head").innerHTML = brandTile(p.type, p.name) +
-        "<div><h2>" + esc(p.name) + "</h2><p>" + esc(p.kind || "api-key") + " · " + esc(p.type) + " · " +
-        p.keys + " key" + (p.keys === 1 ? "" : "s") + "</p>" + statusLine(p) + "</div>";
-      const u = usageToday[p.name] || { requests: 0, errors: 0, tokens: 0, prompt_tokens: 0, completion_tokens: 0 };
-      const pr = (modelUsageToday.providers || []).find((x) => x.name === p.name);
-      let usageHtml = "<p>" + u.requests + " requests · " + u.errors + " errors · " + fmt(u.tokens) +
-        " tokens today (in " + fmt(u.prompt_tokens) + " · out " + fmt(u.completion_tokens) + ")</p>";
-      if (pr && pr.limit != null) {
-        const usedToday = pr.limit - (pr.remaining ?? 0);
-        usageHtml += segBar(usedToday, pr.limit, 20, false) +
-          '<p class="hint">' + fmt(usedToday) + " / " + fmt(pr.limit) + " used · " + fmt(pr.remaining) + " remaining today</p>";
-      } else {
-        usageHtml += '<p class="hint">No token pool for this provider — add a token_pool in meguri.yaml to track what is left.</p>';
-      }
-      $("detail-usage").innerHTML = usageHtml;
-      // Keys: claude-code has none — it logs in instead. Everyone else
-      // gets the list (or an empty state when there are no keys yet).
-      if (p.name === "claude-code") {
-        $("detail-keys").innerHTML = '<p class="muted">Claude Code has no API keys — it logs in with your claude.ai account. See Connections below.</p>';
-        $("detail-add-key").style.display = "none";
-      } else {
-        $("detail-add-key").style.display = "";
-        $("detail-keys").innerHTML = (p.key_previews || []).map((k) =>
-          '<div class="modal-key-row"><span class="mono">' + esc(k.preview) + "</span>" +
-          '<button type="button" class="danger" data-index="' + k.index + '">Remove</button></div>'
-        ).join("") || '<div class="empty-state"><b>No keys yet</b>Add your first API key to start chatting.</div>';
-      }
-      // Connections (v0.2.1): the Anthropic page shows the Claude Code
-      // connections (one family); gemini and claude-code show their own.
-      const oaName = oauthProviderFor(p.name);
-      const showConnections = p.name === "anthropic" || p.name === "claude-code" || p.name === "gemini";
-      $("detail-risk").hidden = !(p.name === "anthropic" || p.name === "claude-code");
-      $("detail-connections-panel").hidden = !showConnections;
-      if (showConnections) {
-        const oa = oauthFor(oaName);
-        if (p.name === "anthropic") {
-          $("detail-connections-desc").textContent = "Claude Code is the OAuth side of the Anthropic family — keys live above, connections live here. Signing in uses your Claude subscription.";
-        } else if (p.name === "gemini") {
-          $("detail-connections-desc").textContent = "Sign in with Google to use the Developer API with your account — with or without API keys (requests cycle through both). Needs oauth_client_id in meguri.yaml.";
-        } else {
-          $("detail-connections-desc").textContent = "Sign in at claude.ai to use your subscription models (cc/…). Read the Risk Notice above first.";
-        }
-        const conns = oa.connections || [];
-        let connHtml = conns.map((c) =>
-          '<div class="conn-row"><div class="who"><b>' + esc(c.account) + "</b><span>" +
-          (c.refresh_error ? '<span class="err">Disconnected — sign in again</span>' : '<span class="ok">Connected</span>') +
-          "</span></div>" +
-          '<button type="button" class="danger" data-oauth-disconnect data-provider="' + esc(oaName) + '" data-account="' + esc(c.account) + '">Disconnect</button></div>'
-        ).join("");
-        if (conns.length > 1) {
-          connHtml += '<label class="rr-toggle"><input type="checkbox" data-oauth-rr data-provider="' + esc(oaName) + '"' +
-            (oa.round_robin ? " checked" : "") + "> Round robin between accounts</label>";
-        }
-        connHtml += '<div style="margin-top:12px"><button type="button" data-oauth-connect data-provider="' + esc(oaName) + '">Connect ' +
-          (oaName === "claude-code" ? "with claude.ai" : "with Google") + "</button></div>";
-        // Model toggles: which of this provider's models are enabled.
-        const live = modelList.filter((m) => m.owned_by === oaName).map((m) => m.id);
-        const allModels = live.length ? live : (p.models || []);
-        if (allModels.length) {
-          const disabled = new Set(oa.disabled_models || []);
-          connHtml += '<h3 style="margin:18px 0 6px;font-size:14px">Models</h3>' +
-            allModels.map((m) =>
-              '<label class="model-toggle"><input type="checkbox" data-oauth-model data-provider="' + esc(oaName) + '" data-model="' + esc(m) + '"' +
-              (disabled.has(m) ? "" : " checked") + '> <span class="mono">' + esc(m) + "</span></label>"
-            ).join("");
-        }
-        $("detail-connections").innerHTML = connHtml;
-      }
-      const rows = (modelUsageToday.models || []).filter((m) => m.provider === p.name);
-      $("detail-models").innerHTML = rows.map((m) =>
-        '<div class="model-chip"><span class="mono">' + esc(m.model) + "</span>" +
-        '<span class="muted">' + fmt(m.tokens) + " tokens today" +
-        (m.pool ? " · pool " + esc(m.pool) : "") + "</span>" +
-        '<button type="button" class="ghost" data-copy-text="' + esc(m.model) + '">Copy model id</button></div>'
-      ).join("") || '<p class="muted">' + noModelsText(p) + "</p>";
-    }
-  }
-
-  if (page === "models") {
-    const rows = modelUsageToday.models || [];
-    if (rows.length === 0) {
-      $("models-list").innerHTML = '<div class="panel"><p class="muted">no models configured</p></div>';
-    } else {
-      // Group by provider, keeping the router's order.
-      const groups = [];
-      for (const m of rows) {
-        let g = groups.find((x) => x.name === m.provider);
-        if (!g) { g = { name: m.provider, models: [] }; groups.push(g); }
-        g.models.push(m);
-      }
-      $("models-list").innerHTML = groups.map((g) =>
-        '<h3 class="provider-group">' + esc(g.name) + ' <span>· ' + g.models.length + ' model' +
-        (g.models.length === 1 ? "" : "s") + "</span></h3>" +
-        g.models.map((m) => {
-          let nums, poolLine;
-          if (m.limit == null) {
-            nums = fmt(m.tokens) + " tokens used · no limit set";
-            poolLine = "Add this model to a <span class=\"mono\">token_pool</span> in meguri.yaml to track what is left.";
-          } else {
-            const over = (m.tokens || 0) - m.limit;
-            nums = fmt(m.tokens) + " / " + fmt(m.limit) + " used · " + fmt(m.remaining) + " remaining" +
-              (over > 0 ? ' · <span class="err">over by ' + fmt(over) + "</span>" : "");
-            poolLine = "Pool " + esc(m.pool) +
-              (m.shared_with && m.shared_with.length
-                ? " · shared with " + m.shared_with.map((s) => '<span class="mono">' + esc(s) + "</span>").join(", ")
-                : " · this model alone");
-          }
-          if (m.tokens > 0) nums += ' <span class="muted">(in ' + fmt(m.prompt_tokens) + ' · out ' + fmt(m.completion_tokens) + ")</span>";
-          if (m.cost != null) nums += ' · <span class="muted">est. ' + fmtCost(m.cost) + "</span>";
-          return '<div class="model-card"><div class="model-left">' + tileForProvider(m.provider) +
-            '<div class="model-title">' + esc(m.model) + "</div></div>" +
-            '<div class="model-right">' + segBar(m.tokens, m.limit, 20, false) +
-            '<div class="model-nums">' + nums + '</div><div class="model-pool">' + poolLine + "</div></div></div>";
-        }).join("")
-      ).join("");
-    }
-  }
-
-  if (page === "keys") {
-    $("key-grid").innerHTML = providers.map((p) =>
-      '<button type="button" class="key-card" data-provider="' + esc(p.name) + '">' +
-      tileForProvider(p.name) + "<b>" + esc(p.name) + "</b><span class=\"key-sub\">" + p.keys + " key" +
-      (p.keys === 1 ? "" : "s") + " · " + esc(p.type) + "</span>" + statusLine(p) + "</button>"
-    ).join("") || '<p class="muted">no providers configured</p>';
-    const totalKeys = providers.reduce((n, p) => n + (p.keys || 0), 0);
-    $("key-empty").hidden = totalKeys > 0 || providers.length === 0;
-    if (modalProvider) fillModalKeys();
-  }
-
-  if (page === "combos") {
-    const firstModel = (provName) => {
-      const p = providers.find((x) => x.name === provName);
-      return p && p.models && p.models.length ? p.models[0] : null;
-    };
-    const chain = (names) => (names || []).map((n) => {
-      const m = firstModel(n);
-      return '<span class="step">' + esc(n) + (m ? ' <span class="muted mono">· ' + esc(m) + "</span>" : "") + "</span>";
-    }).join('<span class="arrow">→</span>');
-    const cards = Object.entries(cfg.aliases || {}).map(([a, ps]) =>
-      '<div class="combo-card"><div class="combo-head"><b>' + esc(a) + '</b><span class="badge">Fallback</span></div>' +
-      '<div class="flow">' + chain(ps) + "</div></div>").join("");
-    const def = '<div class="combo-card"><div class="combo-head"><b>Default</b><span class="badge">Fallback</span></div>' +
-      '<div class="flow">' + chain(cfg.order || []) + '</div><p class="hint">The fallback chain for models without an alias.</p></div>';
-    $("combos-list").innerHTML = (cards + def) || '<p class="muted">no aliases configured</p>';
-  }
-
-  if (page === "quota") {
-    const rows = modelUsage.models || [];
-    const pools = {};
-    for (const m of rows) {
-      if (!m.pool) continue;
-      if (!pools[m.pool]) pools[m.pool] = { name: m.pool, limit: m.limit, models: [], usedRange: 0, remaining: m.remaining };
-      pools[m.pool].models.push(m.model);
-      pools[m.pool].usedRange += m.tokens;
-    }
-    const list = Object.values(pools);
-    $("quota-countdown").textContent = "Pools reset daily — " + fmtCountdown(modelUsage.reset_in_seconds) + " (server time).";
-    $("quota-note").textContent = range === "today"
-      ? "Used, remaining and the bar are all today's."
-      : "Remaining and the bar are today's (pools reset daily); the Used column follows the selected range.";
-    $("quota-list").innerHTML = list.length === 0
-      ? '<tr><td colspan="5" class="muted">no token pools configured — add token_pools to meguri.yaml</td></tr>'
-      : list.map((pl) => {
-        const usedToday = pl.limit - (pl.remaining ?? 0);
-        return '<tr><td data-label="Pool"><strong>' + esc(pl.name) + "</strong></td>" +
-          '<td class="mono" data-label="Models">' + pl.models.map(esc).join(", ") + "</td>" +
-          '<td data-label="Limit / day">' + fmt(pl.limit) + "</td>" +
-          '<td data-label="Used">' + fmt(pl.usedRange) + (range === "today" ? "" : ' <span class="muted">(' + range + ")</span>") + "</td>" +
-          '<td data-label="Remaining">' + segBar(usedToday, pl.limit, 10, true) + " " + fmt(pl.remaining) + " left</td></tr>";
-      }).join("");
-  }
-
-  if (page === "requests") {
-    $("logs").innerHTML = logs.length === 0
-      ? '<tr><td colspan="6" class="muted">no requests yet</td></tr>'
-      : logs.slice().reverse().map(logRow).join("");
-  }
-
-  if (page === "playground") {
-    const opts = Object.keys(cfg.aliases || {}).map((a) =>
-      '<option value="' + esc(a) + '">' + esc(a) + " (alias)</option>").join("") +
-      providers.flatMap((p) => p.models).map((m) =>
-        '<option value="' + esc(m) + '">' + esc(m) + "</option>").join("");
-    if ($("playground-model").innerHTML !== opts) $("playground-model").innerHTML = opts;
-  }
-
-  if (page === "connect") {
-    const base = endpointBase();
-    const aliases = Object.keys(cfg.aliases || {});
-    const model = aliases.includes("auto") ? "auto" : (aliases[0] || "auto");
-    $("connect-claude").textContent =
-      'export ANTHROPIC_BASE_URL="' + base + '/v1"\n' +
-      'export ANTHROPIC_AUTH_TOKEN="meguri-local"\n' +
-      'export ANTHROPIC_MODEL="' + model + '"\n' +
-      "claude";
-    $("connect-opencode").textContent = JSON.stringify({
-      $schema: "https://opencode.ai/config.json",
-      provider: {
-        meguri: {
-          npm: "@ai-sdk/openai-compatible",
-          name: "Meguri",
-          options: { baseURL: base + "/v1", apiKey: "meguri-local" },
-          models: { [model]: { name: "Meguri (" + model + ")" } },
-        },
-      },
-    }, null, 2);
-    $("connect-curl").textContent =
-      "curl " + base + "/v1/chat/completions \\\n" +
-      "  -H 'Content-Type: application/json' \\\n" +
-      "  -d '{\"model\": \"" + model + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello!\"}]}'";
-    const allModels = providers.flatMap((p) => p.models);
-    $("connect-models").textContent = "Aliases: " + (aliases.join(", ") || "none") +
-      " · Models: " + (allModels.slice(0, 8).join(", ") || "none") +
-      (allModels.length > 8 ? " …" : "");
-  }
-}
-
-async function refresh() {
-  try {
-    const [prov, use, useToday, mu, muToday, lg, c, oa, ml] = await Promise.all([
-      api("/api/providers"),
-      api("/api/usage?range=" + range),
-      api("/api/usage"),
-      api("/api/model-usage?range=" + range),
-      api("/api/model-usage"),
-      api("/api/logs"),
-      api("/api/config"),
-      api("/api/oauth").catch(() => []),
-      api("/v1/models").catch(() => ({ data: [] })),
+  function refreshAll() {
+    return Promise.all([
+      api("/api/v3/health").then(function (r) { S.health = r; }).catch(function () { S.health = null; }),
+      api("/api/v3/providers").then(function (r) { S.providers = r.providers || []; }).catch(function () { S.providers = []; }),
+      api("/api/v3/accounts").then(function (r) { S.accounts = r.accounts || []; }).catch(function () { S.accounts = []; }),
+      api("/api/v3/quota").then(function (r) { S.quota = r; }).catch(function () { S.quota = null; }),
+      api("/api/v3/budget").then(function (r) { S.budget = r; }).catch(function () { S.budget = null; }),
+      api("/api/v3/pricing").then(function (r) {
+        S.pricing = {};
+        (r.providers || []).forEach(function (p) { S.pricing[p.provider_id] = p.models || {}; });
+      }).catch(function () { S.pricing = {}; }),
+      api("/api/v3/rotation").then(function (r) { S.rotation = r; }).catch(function () { S.rotation = null; }),
+      api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () { S.models = []; })
     ]);
-    providers = prov || [];
-    usage = use || {};
-    usageToday = useToday || {};
-    modelUsage = mu || { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
-    modelUsageToday = muToday || { day: "", models: [], providers: [], cost: null, reset_in_seconds: 0 };
-    logs = lg || [];
-    cfg = c || { listen: "", order: [], aliases: {} };
-    oauthState = oa || [];
-    modelList = (ml && ml.data) || [];
-    render();
-  } catch (err) {
-    $("status").textContent = "error: " + err.message;
   }
-}
-
-// statusLine renders one provider's honest status (v0.2.1): a provider
-// with a rejected key says so instead of showing an empty model list,
-// and a provider with no keys says it needs one.
-function statusLine(p) {
-  const err = p.discovery_error ? esc(String(p.discovery_error).slice(0, 80)) : "";
-  switch (p.status) {
-    case "ready": return '<div class="status-line ok">Ready</div>';
-    case "no-key": return '<div class="status-line warn">No key yet — add a key to load models</div>';
-    case "key-rejected": return '<div class="status-line err">Key rejected — check your key</div>';
-    case "no-connection": return '<div class="status-line warn">Not connected — sign in to load models</div>';
-    case "discovery-failed": return '<div class="status-line err">Discovery failed' + (err ? " — " + err : "") + "</div>";
-    case "no-models": return '<div class="status-line warn">No models yet</div>';
-    default: return "";
+  function refreshLive() {
+    return Promise.all([
+      api("/api/v3/quota").then(function (r) { S.quota = r; }).catch(function () {}),
+      api("/api/v3/budget").then(function (r) { S.budget = r; }).catch(function () {}),
+      api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () {})
+    ]).then(function () { renderTopbar(); if (S.view === "page") renderPage(); });
   }
-}
 
-// noModelsText explains an empty model list in plain words, from the
-// provider's status, instead of a bare "no models".
-function noModelsText(p) {
-  switch (p.status) {
-    case "no-key": return "No models — add a key first, then Meguri will discover them.";
-    case "key-rejected": return "The key was rejected (401). Check the key and try again — the model list stays empty until discovery succeeds.";
-    case "no-connection": return "Not connected — sign in with your account below to load models.";
-    case "discovery-failed": return "Model discovery failed. The provider keeps its previous list, if any.";
-    default: return "no models";
+  /* ---------------- money: ONE nominal, converted to the active language currency ---------------- */
+  function fx() { return (S.budget && S.budget.fx) || null; }
+  function money(usd) {
+    if (usd == null || isNaN(usd)) return t("priceUnknown");
+    var cur = window.MEGURI_CURRENCY[S.lang] || "USD";
+    var loc = window.MEGURI_LOCALES[S.lang] || "en-US";
+    var val = usd, rate = fx();
+    if (cur === "IDR" && rate && rate.usd_idr) val = usd * rate.usd_idr;
+    else if (cur === "JPY" && rate && rate.usd_jpy) val = usd * rate.usd_jpy;
+    else if (cur !== "USD") { cur = "USD"; val = usd; }
+    try {
+      return new Intl.NumberFormat(loc, { style: "currency", currency: cur, maximumFractionDigits: cur === "IDR" || cur === "JPY" ? 0 : 2 }).format(val);
+    } catch (e) { return "$" + usd.toFixed(2); }
   }
-}
-
-// oauthFor returns the /api/oauth entry for a provider name.
-function oauthFor(name) {
-  return oauthState.find((x) => x.provider === name) || { provider: name, connections: [], round_robin: false, disabled_models: [] };
-}
-
-// oauthProviderFor maps a detail page to the OAuth provider whose
-// connections it shows: the Anthropic page shows the Claude Code
-// connections (one family), the others show their own.
-function oauthProviderFor(name) {
-  return name === "anthropic" ? "claude-code" : name;
-}
-
-// --- Copy buttons, range filter, provider cards, drawer ---
-async function copyText(text, btn) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch (_) {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand("copy"); } catch (_) {}
-    ta.remove();
+  function fmtNum(n) {
+    try { return new Intl.NumberFormat(window.MEGURI_LOCALES[S.lang] || "en-US").format(n); }
+    catch (e) { return String(n); }
   }
-  if (btn) {
-    const old = btn.textContent;
-    btn.textContent = "Copied";
-    setTimeout(() => { btn.textContent = old; }, 1200);
+  function fmtDate(d) {
+    if (!d) return "—";
+    try { return new Date(d).toLocaleString(window.MEGURI_LOCALES[S.lang] || "en-US"); }
+    catch (e) { return String(d); }
   }
-}
-
-document.addEventListener("click", async (e) => {
-  const copyFor = e.target.closest("[data-copy-for]");
-  if (copyFor) {
-    const el = $(copyFor.dataset.copyFor);
-    if (el) await copyText(el.textContent, copyFor);
-    return;
+  function priceOf(providerId, modelId) {
+    var p = (S.pricing[providerId] || {})[modelId];
+    if (!p || !p.known) return null;
+    return p;
   }
-  const copyTextBtn = e.target.closest("[data-copy-text]");
-  if (copyTextBtn) {
-    await copyText(copyTextBtn.dataset.copyText, copyTextBtn);
-    return;
+  function priceText(providerId, modelId) {
+    var p = priceOf(providerId, modelId);
+    if (!p) return t("priceUnknown");
+    var inp = p.input_per_1m, out = p.output_per_1m;
+    if (inp == null || out == null) return t("priceUnknown");
+    return t("pricePer1M", { p: money(inp) + " in · " + money(out) + " out" });
   }
-  const rb = e.target.closest(".range-btn");
-  if (rb) {
-    range = rb.dataset.range;
-    await refresh();
-    return;
+
+  /* ---------------- themes ---------------- */
+  var PALETTES = [
+    { id: "sakura", color: "#b8326a" }, { id: "matcha", color: "#4a7c59" },
+    { id: "sora", color: "#2f6fb2" }, { id: "fuji", color: "#7c5cbf" },
+    { id: "yuzu", color: "#a87400" }
+  ];
+  var BUILTIN_THEMES = {
+    sakura: { bg: "#fff8f6", surface: "#ffffff", accent: "#b8326a", text: "#331c26" },
+    yozakura: { bg: "#17101a", surface: "#221826", accent: "#ff8fb3", text: "#f7e8ee" }
+  };
+  function hexToRgba(hex, a) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return "rgba(184,50,106," + a + ")";
+    var n = parseInt(m[1], 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
   }
-  const card = e.target.closest(".provider-card");
-  if (card) {
-    location.hash = "#/providers/" + encodeURIComponent(card.dataset.provider);
-    return;
+  function effectiveTheme() {
+    if (S.theme === "system") {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "yozakura" : "sakura";
+    }
+    if (S.theme.indexOf("custom:") === 0) {
+      var name = S.theme.slice(7);
+      var th = null;
+      S.customThemes.forEach(function (x) { if (x.name === name) th = x; });
+      if (!th) return "sakura";
+      var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      return th.base === "dark" ? "yozakura" : "sakura";
+    }
+    return S.theme;
   }
-  if (e.target.closest(".nav-item")) {
-    document.body.classList.remove("nav-open");
-  }
-});
-
-$("nav-toggle").addEventListener("click", () => document.body.classList.toggle("nav-open"));
-$("nav-backdrop").addEventListener("click", () => document.body.classList.remove("nav-open"));
-
-// --- API Keys grid + modal ---
-let modalProvider = null;
-
-$("key-grid").addEventListener("click", (e) => {
-  const card = e.target.closest(".key-card");
-  if (!card) return;
-  openKeyModal(card.dataset.provider);
-});
-
-function openKeyModal(name) {
-  modalProvider = name;
-  const p = providers.find((x) => x.name === name);
-  $("modal-tile").innerHTML = tileForProvider(name);
-  $("modal-title").textContent = name;
-  $("modal-sub").textContent = p ? p.type + " · " + p.keys + " key" + (p.keys === 1 ? "" : "s") : "";
-  fillModalKeys();
-  $("key-modal").hidden = false;
-}
-
-function fillModalKeys() {
-  const p = providers.find((x) => x.name === modalProvider);
-  $("modal-keys").innerHTML = (p ? p.key_previews : []).map((k) =>
-    '<div class="modal-key-row"><span class="mono">' + esc(k.preview) + "</span>" +
-    '<button type="button" class="danger" data-index="' + k.index + '">Remove</button></div>'
-  ).join("") || '<p class="muted">no keys</p>';
-}
-
-function closeKeyModal() {
-  modalProvider = null;
-  $("key-modal").hidden = true;
-}
-
-$("modal-close").addEventListener("click", closeKeyModal);
-$("key-modal").addEventListener("click", (e) => {
-  if (e.target === $("key-modal")) closeKeyModal();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && modalProvider) closeKeyModal();
-  if (e.key === "Escape" && oauthModalProvider) closeOAuthModal();
-  if (e.key === "Escape") document.body.classList.remove("nav-open");
-});
-
-async function removeKey(provider, index) {
-  if (!confirm("Remove this key?")) return;
-  try {
-    await api("/api/keys", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, index: parseInt(index, 10) }),
+  function applyTheme() {
+    var root = document.documentElement;
+    var eff = effectiveTheme();
+    root.setAttribute("data-theme", eff);
+    var vars = null;
+    if (S.theme.indexOf("custom:") === 0) {
+      var name = S.theme.slice(7);
+      S.customThemes.forEach(function (x) { if (x.name === name) vars = x; });
+    }
+    ["--mg-bg", "--mg-surface", "--mg-accent", "--mg-text"].forEach(function (v) { root.style.removeProperty(v); });
+    ["--bg", "--surface", "--accent", "--accent-soft", "--accent-text", "--text"].forEach(function (v) { root.style.removeProperty(v); });
+    if (vars) {
+      var v = vars.base === "dark" ? vars.dark : vars.light;
+      root.style.setProperty("--bg", v.bg);
+      root.style.setProperty("--surface", v.surface);
+      root.style.setProperty("--accent", v.accent);
+      root.style.setProperty("--accent-soft", hexToRgba(v.accent, 0.12));
+      root.style.setProperty("--text", v.text);
+      root.style.setProperty("--accent-text", eff === "yozakura" ? "#2b0a1a" : "#ffffff");
+    } else if (S.palette) {
+      root.style.setProperty("--accent", S.palette);
+      root.style.setProperty("--accent-soft", hexToRgba(S.palette, 0.12));
+      root.style.setProperty("--accent-text", eff === "yozakura" ? "#2b0a1a" : "#ffffff");
+    }
+    document.body.classList.toggle("glass", !!S.glass);
+    document.querySelectorAll("[data-logo-light]").forEach(function (img) {
+      img.src = eff === "yozakura" ? img.getAttribute("data-logo-dark") : img.getAttribute("data-logo-light");
     });
-    await refresh();
-  } catch (err) {
-    alert("remove key failed: " + err.message);
+    LS.set("meguri.theme", S.theme); LS.set("meguri.palette", S.palette); LS.set("meguri.glass", S.glass);
   }
-}
+  function setLang(lang) {
+    if (!window.MEGURI_STR[lang]) lang = "en";
+    S.lang = lang; window.MEGURI_LANG = lang;
+    document.documentElement.lang = lang;
+    LS.set("meguri.lang", lang);
+    renderChrome(); renderView();
+  }
+  function cycleLang() {
+    var order = ["en", "id", "ja"];
+    setLang(order[(order.indexOf(S.lang) + 1) % order.length]);
+    toast({ en: "Language: English", id: "Bahasa: Indonesia", ja: "言語：日本語" }[S.lang]);
+  }
+  function cycleTheme() {
+    var order = ["sakura", "yozakura", "system"];
+    var next = order[(order.indexOf(S.theme) + 1) % order.length];
+    S.theme = next; applyTheme(); renderChrome(); if (S.view === "page") renderPage();
+  }
 
-$("modal-keys").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-index]");
-  if (!btn || !modalProvider) return;
-  await removeKey(modalProvider, btn.dataset.index);
-});
+  /* ---------------- helpers ---------------- */
+  function toast(msg) {
+    var el = $("toast"); el.textContent = msg; el.hidden = false;
+    clearTimeout(toast._t); toast._t = setTimeout(function () { el.hidden = true; }, 2600);
+  }
+  function uid(prefix) { return prefix + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
+  function providerById(id) {
+    var found = null;
+    S.providers.forEach(function (p) { if (p.id === id) found = p; });
+    return found;
+  }
+  function accountsFor(providerId) { return S.accounts.filter(function (a) { return a.provider_id === providerId; }); }
+  function quotaFor(accountId) {
+    if (!S.quota) return null;
+    var found = null;
+    (S.quota.accounts || []).forEach(function (q) { if (q.account_id === accountId) found = q; });
+    return found;
+  }
+  function modelProvider(modelId) {
+    var found = null;
+    S.models.forEach(function (m) { if (m.id === modelId) found = m; });
+    return found ? found.owned_by : null;
+  }
+  function modelInfo(modelId) {
+    var found = null;
+    S.models.forEach(function (m) { if (m.id === modelId) found = m; });
+    return found;
+  }
+  function logoHtml(providerId, cls) {
+    var has = ["openai", "anthropic", "gemini", "groq", "deepseek", "mistral", "muse", "antigravity", "claudecode"].indexOf(providerId) >= 0;
+    var c = "logo-tile" + (cls ? " " + cls : "");
+    if (has) return '<span class="' + c + '"><img src="icons/' + providerId + '.svg" alt="" loading="lazy"></span>';
+    var p = providerById(providerId);
+    var initial = esc(((p && p.name) || providerId || "?").trim().charAt(0).toUpperCase());
+    return '<span class="' + c + '"><span class="init">' + initial + "</span></span>";
+  }
+  function healthPill(p) {
+    var h = p.health || "not_connected";
+    var map = { ready: ["ok", t("healthReady")], no_key: ["mut", t("healthNoKey")], key_rejected: ["bad", t("healthRejected")], not_connected: ["mut", t("healthNotConnected")], disabled: ["mut", t("healthDisabled")] };
+    var m = map[h] || ["mut", h];
+    return '<span class="pill ' + m[0] + '">' + esc(m[1]) + "</span>";
+  }
+  function tierPill(tier) {
+    var cls = tier === "FREE" ? "free" : tier === "Subscription" ? "sub" : tier === "Cheap" ? "free" : "paid";
+    return '<span class="pill ' + cls + '">' + esc(tier || "?") + "</span>";
+  }
+  function download(filename, text, mime) {
+    var blob = new Blob([text], { type: mime || "text/plain" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
 
-$("modal-add-key").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!modalProvider) return;
-  try {
-    await api("/api/keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: modalProvider, key: $("modal-key-value").value }),
+  /* ---------------- chats (local-only in this slice) ---------------- */
+  function activeChat() {
+    var found = null;
+    S.chats.forEach(function (c) { if (c.id === S.activeChatId) found = c; });
+    return found;
+  }
+  function newChat(isTask) {
+    var c = { id: uid("chat-"), title: t("newChatTitle"), task: !!isTask, messages: [], created: Date.now() };
+    S.chats.unshift(c); S.activeChatId = c.id; saveChats();
+    showView("chat"); renderAll();
+  }
+  function saveChats() { LS.set("meguri.chats.v1", S.chats); LS.set("meguri.activeChat", S.activeChatId); }
+  function deleteChat(id) {
+    S.chats = S.chats.filter(function (c) { return c.id !== id; });
+    if (S.activeChatId === id) S.activeChatId = S.chats.length ? S.chats[0].id : null;
+    saveChats(); renderAll(); toast(t("msgDeleted"));
+  }
+  function chatTitle(chat) {
+    if (chat.messages.length) {
+      var first = chat.messages[0];
+      return first.content.length > 42 ? first.content.slice(0, 42) + "…" : first.content;
+    }
+    return chat.title;
+  }
+
+  /* ---------------- chrome: sidebar, topbar, model menu ---------------- */
+  function renderChrome() {
+    document.title = "Meguri";
+    $("btnNewChat").textContent = "＋ " + t("newChat");
+    $("btnNewTask").textContent = "✓ " + t("newTask");
+    $("btnSettings").textContent = "⚙ " + t("settings");
+    $("btnThemeQuick").textContent = "◐ " + t("theme");
+    $("btnLangQuick").textContent = "🌐 " + t("language");
+    $("sideVersion").textContent = "Meguri " + (S.health ? S.health.version || "v0.3.0-dev" : "v0.3.0-dev");
+    $("greetTitle").textContent = t("greetTitle");
+    $("greetSub").textContent = t("greetSub");
+    $("greetStart").textContent = t("startWith");
+    $("composerInput").placeholder = t("composerPh");
+    $("btnSend").setAttribute("aria-label", t("send"));
+    $("btnAttach").setAttribute("aria-label", t("attach"));
+    $("fineprint").textContent = t("fineprint");
+    $("chatSearch").placeholder = t("searchChat");
+    $("pinnedOnlyLabel").textContent = t("pinnedOnly");
+    $("btnExportMd").textContent = t("exportMd");
+    $("backLabel").textContent = t("back");
+    renderSidebar(); renderTopbar();
+  }
+  function renderSidebar() {
+    var list = $("chatList");
+    var html = "";
+    var pinned = S.chats.filter(function (c) { return c.pinned; });
+    var rest = S.chats.filter(function (c) { return !c.pinned; });
+    if (!S.chats.length) {
+      html += '<p class="empty">' + esc(t("chatEmpty")) + "</p>";
+    } else {
+      if (pinned.length) {
+        html += '<div class="group">📌 ' + esc(t("pinned")) + "</div>";
+        pinned.forEach(function (c) { html += chatItemHtml(c); });
+      }
+      html += '<div class="group">' + esc(t("recentChats")) + "</div>";
+      rest.forEach(function (c) { html += chatItemHtml(c); });
+    }
+    list.innerHTML = html;
+    list.querySelectorAll("[data-chat]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        S.activeChatId = el.getAttribute("data-chat"); saveChats();
+        showView("chat"); renderAll(); closeDrawer();
+      });
     });
-    $("modal-key-value").value = "";
-    await refresh();
-  } catch (err) {
-    alert("add key failed: " + err.message);
-  }
-});
-
-// Provider detail page: keys add/remove (same endpoints as the modal).
-$("detail-keys").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-index]");
-  if (!btn) return;
-  const name = decodeURIComponent((location.hash.replace(/^#\/?/, "").split("/")[1] || ""));
-  await removeKey(name, btn.dataset.index);
-});
-
-$("detail-add-key").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const name = decodeURIComponent((location.hash.replace(/^#\/?/, "").split("/")[1] || ""));
-  try {
-    await api("/api/keys", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: name, key: $("detail-key-value").value }),
+    list.querySelectorAll("[data-del]").forEach(function (el) {
+      el.addEventListener("click", function (ev) { ev.stopPropagation(); deleteChat(el.getAttribute("data-del")); });
     });
-    $("detail-key-value").value = "";
-    await refresh();
-  } catch (err) {
-    alert("add key failed: " + err.message);
   }
-});
-
-// --- OAuth Connections modal (v0.2.1) ---
-let oauthModalProvider = null;
-let oauthModalAuthURL = "";
-let oauthModalPoll = null;
-let oauthModalConnCount = 0;
-
-function openOAuthModal(name) {
-  oauthModalProvider = name;
-  oauthModalConnCount = (oauthFor(name).connections || []).length;
-  const p = providers.find((x) => x.name === name);
-  $("oauth-modal-tile").innerHTML = tileForProvider(name);
-  $("oauth-modal-title").textContent = "Connect " + (name === "claude-code" ? "Claude Code" : "Gemini");
-  $("oauth-modal-sub").textContent = name === "claude-code"
-    ? "Sign in at claude.ai — your subscription models (cc/…) appear after you approve. Read the Risk Notice on the provider page first."
-    : "Sign in with Google — the Developer API is used with your account. Needs oauth_client_id in meguri.yaml.";
-  $("oauth-modal-body").innerHTML = '<p class="muted">Starting the login…</p>';
-  $("oauth-modal").hidden = false;
-  api("/api/oauth/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider: name }),
-  }).then((out) => {
-    oauthModalAuthURL = out.auth_url;
-    $("oauth-modal-body").innerHTML =
-      '<p><b>1.</b> Open this link in your browser and log in:</p>' +
-      '<div class="code-block"><pre id="oauth-auth-url">' + esc(out.auth_url) + '</pre>' +
-      '<button type="button" class="ghost copy-btn" data-oauth-copy>Copy</button></div>' +
-      '<p><b>2.</b> Approve the login — you will come back to Meguri automatically.</p>' +
-      '<p class="hint" id="oauth-waiting">Waiting for authorization…</p>' +
-      '<h3 style="margin:18px 0 6px;font-size:14px">Or paste the callback URL</h3>' +
-      '<p class="hint" style="margin:0 0 8px">If the browser does not return to Meguri by itself, copy the URL from its address bar after logging in and paste it here.</p>' +
-      '<form id="oauth-paste-form"><input id="oauth-paste-value" type="text" placeholder="http://localhost:8080/callback?code=…&state=…" autocomplete="off" required>' +
-      '<button type="submit">Connect</button></form>' +
-      '<p class="hint err" id="oauth-error" hidden></p>';
-    $("oauth-paste-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const errEl = $("oauth-error");
-      try {
-        await api("/api/oauth/exchange", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ callback_url: $("oauth-paste-value").value }),
+  function chatItemHtml(c) {
+    var active = c.id === S.activeChatId ? " active" : "";
+    var badge = c.task ? ' <span class="badge">' + esc(t("taskBadge")) + "</span>" : "";
+    return '<button class="chat-item' + active + '" type="button" data-chat="' + esc(c.id) + '">' +
+      '<span class="t">' + esc(chatTitle(c)) + badge + "</span>" +
+      '<span class="x" data-del="' + esc(c.id) + '" role="button" tabindex="0" aria-label="Delete">✕</span></button>';
+  }
+  function quotaChipText() {
+    if (!S.accounts.length) return { text: t("quotaChipNone"), cls: "" };
+    var model = S.model, providerId = null;
+    if (model === "auto" || model === "fast" || model === "smart") {
+      var aliases = (S.rotation && S.rotation.aliases) || {};
+      var list = aliases[model] || [];
+      providerId = list.length ? list[0] : null;
+      if (!providerId && S.quota) return { text: t("quotaChipTokens", { n: fmtNum(S.quota.total_used || 0) }), cls: "" };
+    } else {
+      providerId = modelProvider(model);
+    }
+    if (!providerId) return { text: t("quotaChipNone"), cls: "" };
+    var accts = accountsFor(providerId);
+    if (!accts.length) return { text: t("quotaChipNone"), cls: "" };
+    var worst = 0, used = 0;
+    accts.forEach(function (a) {
+      var q = quotaFor(a.id);
+      if (q) { used += q.used || 0; if (q.percent > worst) worst = q.percent; }
+    });
+    if (worst > 0) {
+      var cls = worst >= 90 ? "bad" : worst >= 80 ? "warn" : "";
+      return { text: t("quotaChipUsed", { n: Math.round(worst) }), cls: cls };
+    }
+    return { text: t("quotaChipTokens", { n: fmtNum(used) }), cls: "" };
+  }
+  function renderTopbar() {
+    $("modelBtnName").textContent = S.model;
+    var chip = quotaChipText();
+    var chipEl = $("quotaChip");
+    chipEl.textContent = chip.text; chipEl.className = "quota-chip" + (chip.cls ? " " + chip.cls : "");
+    chipEl.hidden = false;
+    $("btnLangTop").textContent = "🌐";
+    $("btnThemeTop").textContent = "◐";
+  }
+  function renderModelMenu() {
+    var menu = $("modelMenu");
+    var html = "";
+    var aliases = (S.rotation && S.rotation.aliases) || {};
+    var aliasNames = ["auto", "fast", "smart"];
+    var aliasSub = { auto: t("aliasAuto"), fast: t("aliasFast"), smart: t("aliasSmart") };
+    html += '<div class="mm-group">' + esc(t("aliasesTitle")) + "</div>";
+    aliasNames.forEach(function (a) {
+      var on = S.model === a ? " active" : "";
+      html += '<button class="mm-item' + on + '" type="button" data-model="' + esc(a) + '">' +
+        '<span class="nm"><b>' + esc(a) + "</b><span>" + esc(aliasSub[a]) + "</span></span></button>";
+    });
+    html += '<div class="mm-group">' + esc(t("modelsTitle")) + "</div>";
+    if (!S.models.length) {
+      html += '<div class="empty">' + esc(t("provModelsEmpty")) + "</div>";
+    } else {
+      var byProv = {};
+      S.models.forEach(function (m) { (byProv[m.owned_by] = byProv[m.owned_by] || []).push(m); });
+      Object.keys(byProv).sort().forEach(function (pid) {
+        var p = providerById(pid);
+        html += '<div class="mm-group">' + esc(p ? p.name : pid) + "</div>";
+        byProv[pid].forEach(function (m) {
+          if (m.enabled === false) return;
+          var on = S.model === m.id ? " active" : "";
+          html += '<button class="mm-item' + on + '" type="button" data-model="' + esc(m.id) + '">' +
+            logoHtml(pid, "sm") +
+            '<span class="nm"><b>' + esc(m.id) + "</b><span>" + esc(m.free ? t("free") : t("paid")) + " · " + esc(m.tier || "") + "</span></span></button>";
         });
-        closeOAuthModal();
-        await refresh();
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.hidden = false;
+      });
+    }
+    html += '<div class="mm-group">' + esc(t("apiMode")) + "</div>";
+    html += '<div class="row" style="padding:6px 10px 10px"><div class="seg" role="group">' +
+      '<button type="button" data-apimode="chat"' + (S.apiMode === "chat" ? ' class="on"' : "") + ">" + esc(t("apiModeChat")) + "</button>" +
+      '<button type="button" data-apimode="responses"' + (S.apiMode === "responses" ? ' class="on"' : "") + ">" + esc(t("apiModeResponses")) + "</button></div></div>";
+    menu.innerHTML = html;
+    menu.querySelectorAll("[data-model]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        S.model = el.getAttribute("data-model"); LS.set("meguri.model", S.model);
+        menu.hidden = true; $("modelBtn").setAttribute("aria-expanded", "false");
+        renderTopbar();
+      });
+    });
+    menu.querySelectorAll("[data-apimode]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        S.apiMode = el.getAttribute("data-apimode"); LS.set("meguri.apiMode", S.apiMode);
+        renderModelMenu();
+      });
+    });
+  }
+
+  /* ---------------- chat view ---------------- */
+  function showView(view) {
+    S.view = view;
+    $("viewChat").hidden = view !== "chat";
+    $("viewPage").hidden = view !== "page";
+    if (view === "chat") renderChat();
+  }
+  function renderChat() {
+    var chat = activeChat();
+    var msgs = chat ? chat.messages : [];
+    var empty = !msgs.length;
+    $("greeting").hidden = !empty;
+    $("messages").classList.toggle("has-content", !empty);
+    $("chatTools").hidden = empty;
+    renderChips();
+    renderMessages();
+    $("sendError").hidden = true;
+  }
+  function renderChips() {
+    var chips = $("chips");
+    if (!chips) return;
+    var defs = [["chipImage", "Buat gambar"], ["chipStory", "Tulis cerita"], ["chipStudy", "Bantu belajar"], ["chipPlan", "Buat rencana"], ["chipMockup", "Buatkan mockup"], ["chipBrainstorm", "Brainstorm ide"]];
+    chips.innerHTML = defs.map(function (d) {
+      return '<button class="chip" type="button" data-chip="' + esc(d[1]) + '">' + esc(t(d[0])) + "</button>";
+    }).join("");
+    chips.querySelectorAll("[data-chip]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        $("composerInput").value = el.getAttribute("data-chip");
+        sendMessage();
+      });
+    });
+  }
+  function highlight(text, q) {
+    var e = esc(text);
+    if (!q) return e;
+    var qe = esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    try { return e.replace(new RegExp("(" + qe + ")", "gi"), "<mark>$1</mark>"); } catch (err) { return e; }
+  }
+  function renderMessages() {
+    var chat = activeChat();
+    var box = $("messages");
+    if (!chat || !chat.messages.length) { box.innerHTML = ""; return; }
+    var q = (S.chatSearch || "").trim();
+    var html = "";
+    var shown = 0;
+    chat.messages.forEach(function (m) {
+      if (S.pinnedOnly && !m.pinned) return;
+      if (q && m.content.toLowerCase().indexOf(q.toLowerCase()) < 0) return;
+      shown++;
+      if (m.role === "user") {
+        html += '<div class="msg msg-user"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
+      } else if (m.role === "error") {
+        html += '<div class="msg msg-ai msg-err"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
+      } else {
+        var label = "";
+        if (m.provider || m.model) {
+          var who = m.accountName || m.provider || "";
+          label = '<div class="msg-label"><span class="who">' + esc(t("answeredBy") + " " + who) + "</span>" +
+            (m.model ? "<span>· " + esc(m.model) + "</span>" : "") +
+            (m.fallback ? "<span>· fallback</span>" : "") + "</div>";
+        }
+        var warn = "";
+        if (m.quotaPercent != null && m.quotaPercent >= 80) {
+          warn = '<div class="msg-warn">' + esc(m.quotaPercent >= 100 ? t("quotaGone") : t("quotaLeft", { n: Math.round(100 - m.quotaPercent) })) + "</div>";
+        }
+        var meta = "";
+        if (m.usage) {
+          meta = '<div class="msg-meta"><span>' + esc(t("usageTokens", { p: fmtNum(m.usage.prompt_tokens || 0), c: fmtNum(m.usage.completion_tokens || 0), t: fmtNum(m.usage.total_tokens || 0) })) + "</span>" +
+            '<button type="button" data-pin="' + esc(m.id) + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
+            '<button type="button" data-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button></div>";
+        }
+        html += '<div class="msg msg-ai">' + warn + label + '<div class="msg-text">' + highlight(m.content, q) + "</div>" + meta + "</div>";
       }
     });
-    // Poll: when a new connection appears, the login finished.
-    clearInterval(oauthModalPoll);
-    oauthModalPoll = setInterval(async () => {
-      try {
-        const list = await api("/api/oauth");
-        const entry = (list || []).find((x) => x.provider === name);
-        const count = (entry && entry.connections || []).length;
-        if (count > oauthModalConnCount) {
-          closeOAuthModal();
-          await refresh();
+    if (q && !shown) html = '<p class="empty">' + esc(t("searchNoMatch", { q: q })) + "</p>";
+    box.innerHTML = html;
+    box.querySelectorAll("[data-pin]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-pin");
+        chat.messages.forEach(function (m) { if (m.id === id) m.pinned = !m.pinned; });
+        saveChats(); renderMessages();
+      });
+    });
+    box.querySelectorAll("[data-copy]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-copy");
+        var m = null;
+        chat.messages.forEach(function (x) { if (x.id === id) m = x; });
+        if (m && navigator.clipboard) navigator.clipboard.writeText(m.content).then(function () { toast(t("copied")); });
+      });
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+  function accountNameFor(id) {
+    var found = null;
+    S.accounts.forEach(function (a) { if (a.id === id) found = a; });
+    return found ? (found.nickname || found.name || found.email || found.id) : null;
+  }
+  function sendMessage() {
+    var input = $("composerInput");
+    var text = input.value.trim();
+    if (!text || S.sending) return;
+    if (!S.accounts.length) {
+      var err = $("sendError");
+      err.innerHTML = "<b>" + esc(t("noAccountTitle")) + "</b><br>" + esc(t("noAccountBody")) +
+        ' <button class="btn small" type="button" id="errGoProv">' + esc(t("goProviders")) + "</button>";
+      err.hidden = false;
+      $("errGoProv").addEventListener("click", function () { location.hash = "#/settings/providers"; });
+      return;
+    }
+    var chat = activeChat();
+    if (!chat) { newChat(false); chat = activeChat(); }
+    $("sendError").hidden = true;
+    chat.messages.push({ id: uid("m-"), role: "user", content: text, ts: Date.now() });
+    input.value = ""; input.style.height = "auto";
+    var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: S.model, ts: Date.now() };
+    chat.messages.push(aiMsg);
+    saveChats(); renderChat();
+    S.sending = true;
+    var history = chat.messages.filter(function (m) { return m.role !== "error"; }).slice(0, -1).map(function (m) {
+      return { role: m.role, content: m.content };
+    });
+    var done = function () { S.sending = false; saveChats(); renderMessages(); renderSidebar(); refreshLive(); };
+    if (S.apiMode === "responses") {
+      apiPost("/v1/responses", { model: S.model, input: text }).then(function (res) {
+        var out = "";
+        try { out = res.output[0].content[0].text || ""; } catch (e) { out = ""; }
+        aiMsg.content = out || "(empty response)";
+        aiMsg.model = res.model || S.model;
+        aiMsg.provider = modelProvider(aiMsg.model);
+        aiMsg.usage = res.usage || null;
+        // Quota warning for /v1/responses: the server returns no account
+        // id here, so only attribute it when the provider has exactly one
+        // enabled account (otherwise it would be a guess).
+        var pid = aiMsg.provider;
+        if (pid) {
+          var accts = accountsFor(pid).filter(function (a) { return a.enabled; });
+          if (accts.length === 1) {
+            var q = quotaFor(accts[0].id);
+            if (q) { aiMsg.accountName = accountNameFor(accts[0].id); aiMsg.quotaPercent = q.percent; }
+          }
         }
-      } catch (_) { /* keep waiting */ }
-    }, 2000);
-  }).catch((err) => {
-    $("oauth-modal-body").innerHTML = '<p class="err">Could not start the login: ' + esc(err.message) + "</p>";
-  });
-}
-
-function closeOAuthModal() {
-  oauthModalProvider = null;
-  oauthModalAuthURL = "";
-  clearInterval(oauthModalPoll);
-  oauthModalPoll = null;
-  $("oauth-modal").hidden = true;
-}
-
-$("oauth-modal-close").addEventListener("click", closeOAuthModal);
-$("oauth-modal").addEventListener("click", (e) => {
-  if (e.target === $("oauth-modal")) closeOAuthModal();
-});
-
-async function disconnectOAuth(provider, account) {
-  if (!confirm("Disconnect " + account + " from " + provider + "? Its tokens are deleted.")) return;
-  try {
-    await api("/api/oauth/disconnect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, account }),
-    });
-    await refresh();
-  } catch (err) {
-    alert("disconnect failed: " + err.message);
-  }
-}
-
-document.addEventListener("click", async (e) => {
-  const connectBtn = e.target.closest("[data-oauth-connect]");
-  if (connectBtn) {
-    openOAuthModal(connectBtn.dataset.provider);
-    return;
-  }
-  const disconnectBtn = e.target.closest("[data-oauth-disconnect]");
-  if (disconnectBtn) {
-    await disconnectOAuth(disconnectBtn.dataset.provider, disconnectBtn.dataset.account);
-    return;
-  }
-  const copyBtn = e.target.closest("[data-oauth-copy]");
-  if (copyBtn) {
-    await copyText(oauthModalAuthURL, copyBtn);
-    return;
-  }
-});
-
-document.addEventListener("change", async (e) => {
-  const rr = e.target.closest("[data-oauth-rr]");
-  if (rr) {
-    try {
-      await api("/api/oauth/round-robin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: rr.dataset.provider, enabled: rr.checked }),
+        done();
+      }).catch(function (err) {
+        aiMsg.role = "error"; aiMsg.content = t("errSend", { e: err.message }); done();
       });
-      await refresh();
-    } catch (err) {
-      alert("round-robin failed: " + err.message);
+      return;
     }
-    return;
-  }
-  const mt = e.target.closest("[data-oauth-model]");
-  if (mt) {
-    // Recompute the disabled list from the checkboxes on this page.
-    const boxes = document.querySelectorAll('[data-oauth-model][data-provider="' + mt.dataset.provider + '"]');
-    const disabled = [];
-    boxes.forEach((b) => { if (!b.checked) disabled.push(b.dataset.model); });
-    try {
-      await api("/api/oauth/models", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: mt.dataset.provider, disabled }),
+    fetch("/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: S.model, messages: history, stream: true })
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.json().catch(function () { return {}; }).then(function (b) {
+          throw new Error((b.error && b.error.message) || res.statusText);
+        });
+      }
+      if (!res.body || !res.body.getReader) {
+        // No streaming support in this environment: fall back to a
+        // non-streaming call so the user still gets an answer.
+        return apiPost("/v1/chat/completions", { model: S.model, messages: history, stream: false }).then(function (r) {
+          aiMsg.content = (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content) || "";
+          aiMsg.model = r.model || S.model;
+          aiMsg.usage = r.usage || null;
+          if (r.meguri) {
+            aiMsg.provider = r.meguri.provider || aiMsg.provider;
+            if (r.meguri.account_id) aiMsg.accountName = accountNameFor(r.meguri.account_id);
+            if (r.meguri.quota_percent != null) aiMsg.quotaPercent = r.meguri.quota_percent;
+            aiMsg.fallback = !!r.meguri.fallback_model;
+          }
+          done();
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      var pump = function () {
+        return reader.read().then(function (r) {
+          if (r.done) { done(); return; }
+          buf += decoder.decode(r.value, { stream: true });
+          var parts = buf.split("\n\n");
+          buf = parts.pop();
+          parts.forEach(function (part) {
+            part.split("\n").forEach(function (line) {
+              if (line.indexOf("data:") !== 0) return;
+              var data = line.slice(5).trim();
+              if (data === "[DONE]") return;
+              try {
+                var ev = JSON.parse(data);
+                if (ev.error) { aiMsg.role = "error"; aiMsg.content = t("errSend", { e: ev.error.message || "upstream error" }); renderMessages(); return; }
+                if (ev.meguri) {
+                  aiMsg.provider = ev.meguri.provider || aiMsg.provider;
+                  if (ev.meguri.account_id) aiMsg.accountName = accountNameFor(ev.meguri.account_id);
+                  if (ev.meguri.quota_percent != null) aiMsg.quotaPercent = ev.meguri.quota_percent;
+                  if (ev.meguri.usage) aiMsg.usage = ev.meguri.usage;
+                  aiMsg.fallback = !!ev.meguri.fallback_model;
+                  return;
+                }
+                var delta = ev.choices && ev.choices[0] && ev.choices[0].delta && ev.choices[0].delta.content;
+                if (delta) aiMsg.content += delta;
+                if (ev.model) aiMsg.model = ev.model;
+                if (ev.usage) aiMsg.usage = ev.usage;
+              } catch (e) { /* ignore a malformed chunk */ }
+            });
+          });
+          renderMessages();
+          return pump();
+        });
+      };
+      return pump().catch(function (err) {
+        if (aiMsg.role !== "error") { aiMsg.role = "error"; aiMsg.content = t("errSend", { e: err.message }); }
+        done();
       });
-      await refresh();
-    } catch (err) {
-      alert("model toggle failed: " + err.message);
+    }).catch(function (err) {
+      aiMsg.role = "error"; aiMsg.content = t("errSend", { e: err.message }); done();
+    });
+  }
+  function exportChatMd() {
+    var chat = activeChat();
+    if (!chat) return;
+    var lines = ["# " + chatTitle(chat), ""];
+    chat.messages.forEach(function (m) {
+      if (m.role === "user") lines.push("## " + t("you"), "", m.content, "");
+      else if (m.role === "error") lines.push("## " + t("answeredBy") + " (error)", "", m.content, "");
+      else {
+        var who = m.accountName || m.provider || "";
+        lines.push("## " + t("answeredBy") + (who ? " " + who : "") + (m.model ? " · " + m.model : ""), "", m.content, "");
+        if (m.usage) lines.push("_" + t("usageTokens", { p: m.usage.prompt_tokens || 0, c: m.usage.completion_tokens || 0, t: m.usage.total_tokens || 0 }) + "_", "");
+      }
+    });
+    download((chatTitle(chat) || "meguri-chat").replace(/[^\w\-]+/g, "-").slice(0, 40) + ".md", lines.join("\n"), "text/markdown");
+    toast(t("exportDone"));
+  }
+
+  /* ---------------- settings: router ---------------- */
+  function goSettings(sub, arg) {
+    location.hash = "#/settings" + (sub ? "/" + sub : "") + (arg ? "/" + encodeURIComponent(arg) : "");
+  }
+  function parseHash() {
+    var h = location.hash || "#/";
+    var parts = h.replace(/^#\//, "").split("/").filter(function (x) { return x !== ""; });
+    if (parts[0] === "settings") {
+      S.view = "page"; S.page = parts[1] || "menu"; S.pageArg = parts[2] ? decodeURIComponent(parts[2]) : null;
+      // #/settings/provider/<id>/add is the add-account page, not the detail.
+      if (S.page === "provider" && parts[3] === "add") S.page = "addaccount";
+    } else {
+      S.view = "chat"; S.page = null; S.pageArg = null;
     }
   }
-});
-
-$("playground").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const out = $("playground-out");
-  const btn = $("playground-send");
-  const meta = $("playground-meta");
-  const model = $("playground-model").value;
-  const prompt = $("playground-prompt").value;
-  btn.disabled = true;
-  out.textContent = "Thinking…";
-  meta.textContent = "";
-  const started = Date.now();
-  try {
-    const res = await api("/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }] }),
-    });
-    const text = res.choices?.[0]?.message?.content ?? JSON.stringify(res, null, 2);
-    out.textContent = text;
-    const tok = res.usage ? (res.usage.total_tokens ?? "") : "";
-    meta.textContent = "model: " + (res.model || model) + " · " +
-      (Date.now() - started) + " ms" + (tok !== "" ? " · " + tok + " tokens" : "");
-    await refresh();
-  } catch (err) {
-    out.textContent = "Request failed: " + err.message;
-    meta.textContent = "model: " + model + " · " + (Date.now() - started) + " ms";
-  } finally {
-    btn.disabled = false;
+  function renderView() {
+    parseHash();
+    showView(S.view);
+    if (S.view === "page") renderPage();
+    else renderChat();
   }
-});
+  function renderAll() { renderChrome(); renderView(); }
+  function menuItem(icon, title, sub, hash) {
+    return '<button class="menu-item" type="button" data-go="' + esc(hash) + '">' +
+      '<span class="mi-ic">' + icon + "</span>" +
+      '<span class="mi-tx"><b>' + esc(title) + "</b><span>" + esc(sub) + "</span></span>" +
+      '<span class="mi-go">›</span></button>';
+  }
+  function renderPage() {
+    var body = $("pageBody");
+    var title = $("pageTitle");
+    var back = $("btnBack");
+    back.style.visibility = S.page === "menu" ? "hidden" : "visible";
+    var pages = {
+      menu: [t("settingsTitle"), renderSettingsMenu],
+      providers: [t("providersTitle"), renderProvidersPage],
+      provider: [t("providersTitle"), renderProviderDetail],
+      addaccount: [t("addAccountTitle"), renderAddAccount],
+      custom: [t("addCustomProvider"), renderCustomProvider],
+      quota: [t("quotaTitle"), renderQuotaPage],
+      budget: [t("budgetTitle"), renderBudgetPage],
+      rotation: [t("rotationTitle"), renderRotationPage],
+      memory: [t("memoryTitle"), renderMemoryPage],
+      appearance: [t("appearanceTitle"), renderAppearancePage],
+      data: [t("dataTitle"), renderDataPage],
+      about: [t("aboutTitle"), renderAboutPage],
+      tokensaver: [t("tokenSaverTitle"), renderTokenSaverPage],
+      integrations: [t("integTitle"), renderIntegrationsPage],
+      account: [t("accountTitle"), renderAccountPage],
+      translator: [t("translatorTitle"), renderTranslatorPage],
+      proxy: [t("proxyTitle"), renderProxyPage]
+    };
+    var p = pages[S.page] || pages.menu;
+    title.textContent = p[0];
+    body.innerHTML = "";
+    p[1](body);
+    body.querySelectorAll("[data-go]").forEach(function (el) {
+      el.addEventListener("click", function () { location.hash = el.getAttribute("data-go"); });
+    });
+  }
+  function renderSettingsMenu(body) {
+    var q = S.quota ? (S.quota.total_used || 0) : 0;
+    var spent = S.budget ? (S.budget.spent || 0) : 0;
+    var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" }[S.lang];
+    var ver = S.health ? (S.health.version || "v0.3.0-dev") : "v0.3.0-dev";
+    body.innerHTML =
+      '<p class="menu-group">' + esc(t("groupAccounts")) + "</p>" +
+      menuItem("👤", t("secAccount"), t("secAccountSub"), "#/settings/account") +
+      menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: S.providers.length }), "#/settings/providers") +
+      menuItem("📊", t("secQuota"), t("secQuotaSub", { n: fmtNum(q) }), "#/settings/quota") +
+      menuItem("💰", t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget") +
+      '<p class="menu-group">' + esc(t("groupRouter")) + "</p>" +
+      menuItem("🔄", t("secRotation"), t("secRotationSub", { n: S.providers.length }), "#/settings/rotation") +
+      menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator") +
+      '<p class="menu-group">' + esc(t("groupConnections")) + "</p>" +
+      menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: 4 }), "#/settings/integrations") +
+      menuItem("🛡", t("secProxy"), t("secProxySub"), "#/settings/proxy") +
+      '<p class="menu-group">' + esc(t("groupChat")) + "</p>" +
+      menuItem("🧠", t("secMemory"), t("secMemorySub"), "#/settings/memory") +
+      menuItem("🪶", t("secTokenSaver"), t("secTokenSaverSub"), "#/settings/tokensaver") +
+      '<p class="menu-group">' + esc(t("groupApp")) + "</p>" +
+      menuItem("🎨", t("secAppearance"), t("secAppearanceSub", { l: langName }), "#/settings/appearance") +
+      menuItem("💾", t("secData"), t("secDataSub"), "#/settings/data") +
+      menuItem("ℹ️", t("secAbout"), t("secAboutSub", { v: ver }), "#/settings/about");
+  }
 
-// Quota auto-refresh toggle: off pauses the live updates while the
-// Quota page is open (the global 5s refresh keeps running elsewhere).
-$("quota-auto").addEventListener("change", (e) => { quotaAuto = e.target.checked; });
+  /* ---------------- providers list ---------------- */
+  function renderProvidersPage(body) {
+    var connected = S.accounts.length;
+    var html = '<div class="card"><p>' + esc(t("customProviderSub")) + "</p>" +
+      '<div class="row"><button class="btn" type="button" data-go="#/settings/custom">＋ ' + esc(t("addCustomProvider")) + "</button></div></div>" +
+      '<div class="row"><input id="provSearch" class="input" type="search" placeholder="' + esc(t("providersSearch")) + '" value="' + esc(S.provQuery) + '"></div>' +
+      '<div class="row" role="group" aria-label="Filter">' +
+      ["all", "connected", "free", "sub", "cheap", "paid"].map(function (f) {
+        return '<button class="btn small' + (S.provFilter === f ? " primary" : "") + '" type="button" data-filter="' + f + '">' + esc(t("filter" + f.charAt(0).toUpperCase() + f.slice(1))) + "</button>";
+      }).join("") + "</div>" +
+      '<div id="provList"></div>';
+    body.innerHTML = html;
+    var draw = function () {
+      var q = (S.provQuery || "").toLowerCase();
+      var list = S.providers.filter(function (p) {
+        if (q && (p.name + " " + p.id + " " + (p.description || "")).toLowerCase().indexOf(q) < 0) return false;
+        var n = accountsFor(p.id).length;
+        if (S.provFilter === "connected" && !n) return false;
+        if (S.provFilter === "free" && p.tier !== "FREE") return false;
+        if (S.provFilter === "sub" && p.tier !== "Subscription") return false;
+        if (S.provFilter === "cheap" && p.tier !== "Cheap") return false;
+        if (S.provFilter === "paid" && p.tier !== "Paid") return false;
+        return true;
+      });
+      var el = $("provList");
+      if (!list.length) { el.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
+      el.innerHTML = list.map(function (p) {
+        var n = accountsFor(p.id).length;
+        var rr = S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id];
+        return '<button class="menu-item" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' +
+          logoHtml(p.id) +
+          '<span class="mi-tx"><b>' + esc(p.name) + "</b><span>" + esc(p.description || "") + "</span></span>" +
+          '<span class="row">' + tierPill(p.tier) + healthPill(p) +
+          (n ? '<span class="pill">' + esc(t("accountsCount", { n: n })) + "</span>" : "") +
+          (rr ? '<span class="pill ok">' + esc(t("rrOn")) + "</span>" : "") +
+          '<span class="mi-go">›</span></span></button>';
+      }).join("");
+      el.querySelectorAll("[data-go]").forEach(function (b) {
+        b.addEventListener("click", function () { location.hash = b.getAttribute("data-go"); });
+      });
+    };
+    draw();
+    $("provSearch").addEventListener("input", function (e) { S.provQuery = e.target.value; draw(); });
+    body.querySelectorAll("[data-filter]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        S.provFilter = b.getAttribute("data-filter"); renderPage();
+      });
+    });
+  }
 
-// Sidebar collapse, persisted locally (desktop only; phones use the drawer).
-$("toggle").addEventListener("click", () => {
-  document.body.classList.toggle("collapsed");
-  try { localStorage.setItem("meguri-sidebar", document.body.classList.contains("collapsed") ? "collapsed" : ""); } catch (_) {}
-});
-try {
-  if (localStorage.getItem("meguri-sidebar") === "collapsed") document.body.classList.add("collapsed");
-} catch (_) {}
+  /* ---------------- provider detail ---------------- */
+  function renderProviderDetail(body) {
+    var p = providerById(S.pageArg);
+    if (!p) { body.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
+    var accts = accountsFor(p.id);
+    var models = S.models.filter(function (m) { return m.owned_by === p.id; });
+    var rrMode = (S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id]) || "sequential";
+    var html = "";
+    html += '<div class="card"><div class="row">' + logoHtml(p.id) +
+      '<div class="grow"><h2>' + esc(p.name) + "</h2><p>" + esc(p.description || "") + "</p></div>" +
+      tierPill(p.tier) + healthPill(p) + "</div>" +
+      (p.disabled ? '<p class="notice bad">' + esc(t("providerDisabled", { r: p.disabled_reason || "" })) + "</p>" : "") +
+      (p.risk_warning ? '<p class="notice">⚠ ' + esc(p.risk_warning) + "</p>" : "") +
+      '<div class="row"><button class="btn" type="button" id="provTestBtn"' + (accts.length ? "" : " disabled") + ">" + esc(t("provTest")) + "</button>" +
+      '<button class="btn" type="button" id="provSyncBtn">' + esc(t("refreshModels")) + "</button>" +
+      '<button class="btn" type="button" id="provPriceBtn">' + esc(t("refreshPrices")) + "</button></div>" +
+      '<p id="provTestResult">' + esc(S.lastProvTest || "") + "</p></div>";
+    // Accounts
+    html += '<div class="card"><div class="row between"><h2>' + esc(t("provAccounts")) + "</h2>" +
+      '<button class="btn small primary" type="button" data-go="#/settings/provider/' + esc(p.id) + '/add">＋ ' + esc(t("provAddAccount")) + "</button></div>";
+    if (!accts.length) {
+      html += '<div class="empty"><b>' + esc(t("provNoAccounts")) + "</b>" + esc(t("provNoAccountsSub")) + "</div>";
+    } else {
+      accts.forEach(function (a) { html += accountCardHtml(a); });
+    }
+    html += "</div>";
+    // Round Robin
+    html += '<div class="card"><h2>' + esc(t("provRr")) + "</h2><p>" + esc(t("provRrSub")) + "</p>" +
+      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("provRrMode")) + '</span><span>' + esc(rrMode) + "</span></div></div>" +
+      '<div class="row"><div class="seg"><button type="button" disabled' + (rrMode === "sequential" ? ' class="on"' : "") + ">" + esc(t("provRrSeq")) + "</button>" +
+      '<button type="button" disabled' + (rrMode === "random" ? ' class="on"' : "") + ">" + esc(t("provRrRand")) + "</button>" +
+      '<button type="button" disabled' + (rrMode === "most-quota-first" ? ' class="on"' : "") + ">" + esc(t("provRrQuota")) + "</button></div></div>" +
+      '<p class="notice info">' + esc(t("rrNoApi")) + "</p>" +
+      (accts.length ? '<div class="kv">' + accts.slice().sort(function (a, b) { return (a.round_robin || 0) - (b.round_robin || 0); }).map(function (a, i) {
+        return '<div class="kv-row"><span class="kv-label">#' + (i + 1) + "</span><span>" + esc(a.nickname || a.name || a.email || a.id) + "</span></div>";
+      }).join("") + "</div>" : "") + "</div>";
+    // Models grid
+    html += '<div class="card"><div class="row between"><h2>' + esc(t("provModels")) + "</h2></div>" +
+      '<div class="row"><input id="modelSearch" class="input" type="search" placeholder="' + esc(t("provModelsSearch")) + '" value="' + esc(S.modelQuery) + '"></div>' +
+      '<div id="modelGrid"></div></div>';
+    // Pricing
+    html += '<div class="card"><h2>' + esc(t("provPricing")) + "</h2><p>" + esc(t("provPricingNote")) + "</p><div id='provPricing'></div></div>";
+    // Advanced
+    html += '<div class="card"><h2>' + esc(t("provAdvanced")) + "</h2>" +
+      '<label class="fld"><span>' + esc(t("provCustomEndpoint")) + '</span><input class="input" type="url" disabled placeholder="https://…"></label>' +
+      '<label class="fld"><span>' + esc(t("provCustomHeaders")) + '</span><textarea class="input" rows="2" disabled placeholder="Name: value"></textarea></label>' +
+      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("provThinking")) + '</span><span class="seg"><button type="button" disabled>' + esc(t("provThinkingLow")) + "</button><button type=\"button\" disabled>" + esc(t("provThinkingMed")) + "</button><button type=\"button\" disabled>" + esc(t("provThinkingHigh")) + "</button></span></div></div>" +
+      '<p class="notice info">' + esc(t("advNoApi")) + "</p>" +
+      '<div class="row"><button class="btn danger" type="button" disabled>' + esc(t("provDisableProvider")) + "</button></div></div>";
+    // Activity
+    html += '<div class="card"><h2>' + esc(t("provActivity")) + "</h2><p class=\"empty\">" + esc(t("provActivityEmpty")) + "</p></div>";
+    body.innerHTML = html;
+    body.querySelectorAll("[data-go]").forEach(function (el) {
+      el.addEventListener("click", function () { location.hash = el.getAttribute("data-go"); });
+    });
+    var testBtn = $("provTestBtn");
+    if (testBtn) testBtn.addEventListener("click", function () {
+      var a = accts.filter(function (x) { return x.enabled; })[0] || accts[0];
+      if (!a) return;
+      $("provTestResult").textContent = t("loading");
+      apiPost("/api/v3/accounts/" + encodeURIComponent(a.id) + "/test", {}).then(function (r) {
+        var txt = r.ok ? t("testOk") : t("testFail", { e: r.error || r.health || "" });
+        S.lastProvTest = txt;
+        $("provTestResult").textContent = txt;
+        refreshAll().then(renderPage);
+      }).catch(function (e) { S.lastProvTest = t("testFail", { e: e.message }); $("provTestResult").textContent = S.lastProvTest; });
+    });
+    $("provSyncBtn").addEventListener("click", function () {
+      apiPost("/api/v3/models/sync", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshModels")); });
+    });
+    $("provPriceBtn").addEventListener("click", function () {
+      apiPost("/api/v3/pricing/refresh", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshPrices")); });
+    });
+    var drawModels = function () {
+      var q = (S.modelQuery || "").toLowerCase();
+      var grid = $("modelGrid");
+      var list = models.filter(function (m) { return !q || m.id.toLowerCase().indexOf(q) >= 0; });
+      if (!list.length) { grid.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
+      var firstAcct = accts[0];
+      grid.innerHTML = '<div class="grid-models">' + list.map(function (m) {
+        var off = m.enabled === false;
+        var price = priceText(p.id, m.id);
+        return '<div class="model-card' + (off ? " off" : "") + '"><b>' + esc(m.id) + "</b>" +
+          '<span class="row">' + (m.free ? '<span class="pill free">' + esc(t("free")) + "</span>" : '<span class="pill paid">' + esc(t("paid")) + "</span>") +
+          '<span class="pill mut">' + esc(m.tier || "") + "</span></span>" +
+          '<span style="font-size:12.5px;color:var(--muted)">' + esc(price) + "</span>" +
+          '<span class="row between"><span style="font-size:12.5px">' + esc(off ? t("disabled") : t("enabled")) + "</span>" +
+          '<label class="switch" title="' + esc(firstAcct ? "" : t("provNoAccounts")) + '"><input type="checkbox" data-model-toggle="' + esc(m.id) + '"' + (off ? "" : " checked") + (firstAcct ? "" : " disabled") + '><span class="tr"></span></label></span>' +
+          '<span class="row"><button class="btn small" type="button" disabled title="' + esc(t("advNoApi")) + '">' + esc(t("provSetDefault")) + "</button></span></div>";
+      }).join("") + "</div>" +
+        (accts.length > 1 ? '<p class="notice info">' + esc(t("provModels") + " — " + (firstAcct ? (firstAcct.nickname || firstAcct.name || firstAcct.id) : "")) + "</p>" : "");
+      grid.querySelectorAll("[data-model-toggle]").forEach(function (el) {
+        el.addEventListener("change", function () {
+          if (!firstAcct) return;
+          apiPost("/api/v3/accounts/" + encodeURIComponent(firstAcct.id) + "/models", { model: el.getAttribute("data-model-toggle"), enabled: el.checked })
+            .then(function () { return refreshAll(); }).then(renderPage)
+            .catch(function (e) { toast(t("errSend", { e: e.message })); renderPage(); });
+        });
+      });
+    };
+    drawModels();
+    $("modelSearch").addEventListener("input", function (e) { S.modelQuery = e.target.value; drawModels(); });
+    var priceBox = $("provPricing");
+    var pmodels = S.pricing[p.id] || {};
+    var keys = Object.keys(pmodels);
+    var rows = models.length ? models.map(function (m) { return m.id; }) : keys;
+    if (!rows.length) {
+      priceBox.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>";
+    } else {
+      priceBox.innerHTML = '<div class="kv">' + rows.map(function (mid) {
+        var pr = pmodels[mid];
+        var upd = pr ? fmtDate(pr.updated_at) : "—";
+        return '<div class="kv-row"><span>' + esc(mid) + '</span><span style="text-align:right">' + esc(priceText(p.id, mid)) + '<br><span style="font-size:11.5px;color:var(--muted)">' + esc(t("lastUpdated", { d: upd })) + "</span></span></div>";
+      }).join("") + "</div>";
+    }
+    accts.forEach(function (a) { wireAccountCard(a); });
+  }
+  function accountCardHtml(a) {
+    var q = quotaFor(a.id);
+    var used = q ? (q.used || 0) : 0;
+    var pct = q ? Math.round(q.percent || 0) : 0;
+    var barCls = pct >= 90 ? "bar bad" : pct >= 80 ? "bar warn" : "bar";
+    var limitTxt = q && q.limit > 0 ? fmtNum(q.limit) : t("acctNoLimit");
+    var name = a.nickname || a.name || a.email || a.id;
+    return '<div class="card" data-acct="' + esc(a.id) + '" style="margin-top:10px">' +
+      '<div class="row between"><div class="grow"><b>' + esc(name) + "</b>" +
+      (a.email && a.email !== name ? '<div style="font-size:12.5px;color:var(--muted)">' + esc(a.email) + "</div>" : "") +
+      '<div style="font-size:12.5px;color:var(--muted)">' + esc(a.auth_kind || "") + " · " + esc(t(a.enabled ? "acctEnabled" : "acctDisabled")) + "</div></div>" +
+      '<span class="pill ' + (a.health === "ready" ? "ok" : "mut") + '">' + esc(a.health || "") + "</span></div>" +
+      '<div class="kv" style="margin-top:8px"><div class="kv-row"><span class="kv-label">' + esc(t("acctUsageToday")) + "</span><span>" + esc(fmtNum(used) + " / " + limitTxt) + "</span></div>" +
+      '<div class="kv-row"><span class="kv-label">' + esc(t("acctLastUsed")) + "</span><span>" + esc(t("acctNotTracked")) + "</span></div></div>" +
+      '<div class="' + barCls + '" style="margin-top:8px"><i style="width:' + Math.min(100, pct) + '%"></i></div>' +
+      '<div class="row" style="margin-top:10px">' +
+      '<label class="switch" title="' + esc(t("toggleNoApi")) + '"><input type="checkbox" disabled' + (a.enabled ? " checked" : "") + '><span class="tr"></span></label>' +
+      '<button class="btn small" type="button" data-acct-test="' + esc(a.id) + '">' + esc(t("test")) + "</button>" +
+      '<button class="btn small" type="button" data-acct-nick="' + esc(a.id) + '" title="' + esc(t("nickNoApi")) + '" disabled>' + esc(t("edit")) + "</button>" +
+      '<button class="btn small danger" type="button" data-acct-del="' + esc(a.id) + '">' + esc(t("disconnect")) + "</button>" +
+      '<span data-acct-msg="' + esc(a.id) + '" style="font-size:12.5px">' + esc(S.lastAcctTest && S.lastAcctTest.id === a.id ? S.lastAcctTest.text : "") + "</span></div></div>";
+  }
+  function wireAccountCard(a) {
+    document.querySelectorAll('[data-acct-test="' + a.id + '"]').forEach(function (b) {
+      b.addEventListener("click", function () {
+        var msg = document.querySelector('[data-acct-msg="' + a.id + '"]');
+        if (msg) msg.textContent = t("loading");
+        apiPost("/api/v3/accounts/" + encodeURIComponent(a.id) + "/test", {}).then(function (r) {
+          var txt = r.ok ? t("testOk") : t("testFail", { e: r.error || r.health || "" });
+          S.lastAcctTest = { id: a.id, text: txt };
+          if (msg) msg.textContent = txt;
+          refreshAll().then(renderPage);
+        }).catch(function (e) {
+          S.lastAcctTest = { id: a.id, text: t("testFail", { e: e.message }) };
+          if (msg) msg.textContent = S.lastAcctTest.text;
+        });
+      });
+    });
+    document.querySelectorAll('[data-acct-del="' + a.id + '"]').forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (!window.confirm(t("confirmDisconnect"))) return;
+        api("/api/v3/accounts/" + encodeURIComponent(a.id), { method: "DELETE" }).then(function () {
+          toast(t("accountRemoved")); return refreshAll();
+        }).then(renderPage).catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+  }
 
-window.addEventListener("hashchange", () => {
-  document.body.classList.remove("nav-open");
-  closeKeyModal();
-  closeOAuthModal();
-  render();
-});
-loadIcons();
-refresh();
-setInterval(() => {
-  if (currentPage === "quota" && !quotaAuto) return;
-  refresh();
-}, 5000);
+  /* ---------------- add account / custom provider ---------------- */
+  function renderAddAccount(body) {
+    var p = providerById(S.pageArg);
+    if (!p) { body.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
+    var html = '<div class="card"><div class="row">' + logoHtml(p.id) + "<div><h2>" + esc(p.name) + "</h2><p>" + esc(t("addAccountSub")) + "</p></div></div></div>" +
+      '<div class="card"><div class="seg" role="tablist">' +
+      '<button type="button" class="on" data-tab="apikey">' + esc(t("authApiKey")) + "</button>" +
+      (p.oauth_url ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
+      '<button type="button" data-tab="cookie" disabled title="' + esc(t("oauthComing")) + '">' + esc(t("authCookie")) + "</button></div>" +
+      '<div id="addBody" style="margin-top:14px"></div></div>';
+    body.innerHTML = html;
+    var drawTab = function (tab) {
+      var box = $("addBody");
+      body.querySelectorAll("[data-tab]").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === tab); });
+      if (tab === "oauth") {
+        box.innerHTML = '<p class="notice">⚠ ' + esc(t("riskOAuth")) + "</p>" +
+          '<p class="notice info">' + esc(t("riskOAuthNoRefresh")) + "</p>" +
+          '<div class="row"><a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" +
+          '<button class="btn primary" type="button" disabled>' + esc(t("oauthComing")) + "</button></div>";
+        return;
+      }
+      box.innerHTML =
+        '<div style="display:grid;gap:12px">' +
+        '<label class="fld"><span>' + esc(t("fName")) + '</span><input class="input" id="aaName" type="text" autocomplete="off"></label>' +
+        '<label class="fld"><span>' + esc(t("fEmail")) + '</span><input class="input" id="aaEmail" type="email" autocomplete="off"></label>' +
+        '<label class="fld"><span>' + esc(t("fNickname")) + '</span><input class="input" id="aaNick" type="text" autocomplete="off"></label>' +
+        '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="aaKey" type="password" autocomplete="off"></label>' +
+        '<div class="row"><button class="btn primary" type="button" id="aaSave">' + esc(t("save")) + "</button>" +
+        '<button class="btn" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' + esc(t("cancel")) + "</button></div>" +
+        '<p id="aaMsg" style="font-size:13px"></p></div>';
+      box.querySelector("[data-go]").addEventListener("click", function () { location.hash = "#/settings/provider/" + p.id; });
+      $("aaSave").addEventListener("click", function () {
+        var key = $("aaKey").value.trim();
+        if (!key) { $("aaMsg").textContent = t("errSend", { e: "api_key is required" }); return; }
+        $("aaMsg").textContent = t("loading");
+        apiPost("/api/v3/accounts", {
+          id: uid("acc-"), provider_id: p.id,
+          name: $("aaName").value.trim(), email: $("aaEmail").value.trim(),
+          nickname: $("aaNick").value.trim(), api_key: key
+        }).then(function () {
+          toast(t("accountAdded"));
+          return refreshAll();
+        }).then(function () {
+          apiPost("/api/v3/models/sync", {}).catch(function () {});
+          location.hash = "#/settings/provider/" + p.id;
+        }).catch(function (e) { $("aaMsg").textContent = t("errSend", { e: e.message }); });
+      });
+    };
+    drawTab("apikey");
+    body.querySelectorAll("[data-tab]").forEach(function (b) {
+      if (b.disabled) return;
+      b.addEventListener("click", function () { drawTab(b.getAttribute("data-tab")); });
+    });
+  }
+  function renderCustomProvider(body) {
+    var html = '<div class="card"><p>' + esc(t("customProviderSub")) + "</p>" +
+      '<div class="row"><button class="btn small" type="button" data-preset="ollama">Ollama</button>' +
+      '<button class="btn small" type="button" data-preset="lmstudio">LM Studio</button>' +
+      '<button class="btn small" type="button" data-preset="custom">' + esc(t("fProviderName")) + "</button></div></div>" +
+      '<div class="card"><div style="display:grid;gap:12px">' +
+      '<label class="fld"><span>' + esc(t("fProviderName")) + '</span><input class="input" id="cpName" type="text" value="Ollama" autocomplete="off"></label>' +
+      '<label class="fld"><span>' + esc(t("fEndpoint")) + '</span><input class="input" id="cpUrl" type="url" value="http://127.0.0.1:11434/v1" autocomplete="off"></label>' +
+      '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="cpKey" type="password" autocomplete="off"></label>' +
+      '<p class="notice info">Ollama (localhost, no key) — ' + esc(t("errSend", { e: "the Core add-account API requires an api_key, so a keyless local provider cannot be added yet" })) + "</p>" +
+      '<div class="row"><button class="btn primary" type="button" id="cpSave">' + esc(t("save")) + "</button>" +
+      '<button class="btn" type="button" data-go="#/settings/providers">' + esc(t("cancel")) + "</button></div>" +
+      '<p id="cpMsg" style="font-size:13px"></p></div></div>';
+    body.innerHTML = html;
+    body.querySelector("[data-go]").addEventListener("click", function () { location.hash = "#/settings/providers"; });
+    body.querySelectorAll("[data-preset]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var k = b.getAttribute("data-preset");
+        if (k === "ollama") { $("cpName").value = "Ollama"; $("cpUrl").value = "http://127.0.0.1:11434/v1"; }
+        if (k === "lmstudio") { $("cpName").value = "LM Studio"; $("cpUrl").value = "http://127.0.0.1:1234/v1"; }
+        if (k === "custom") { $("cpName").value = ""; $("cpUrl").value = "https://"; }
+      });
+    });
+    $("cpSave").addEventListener("click", function () {
+      var key = $("cpKey").value.trim();
+      var url = $("cpUrl").value.trim();
+      if (!key) { $("cpMsg").textContent = t("errSend", { e: "api_key is required" }); return; }
+      if (!url) { $("cpMsg").textContent = t("errSend", { e: "base_url is required" }); return; }
+      $("cpMsg").textContent = t("loading");
+      apiPost("/api/v3/accounts", {
+        id: uid("acc-"), provider_id: "custom",
+        name: $("cpName").value.trim() || "Custom Provider", api_key: key, base_url: url
+      }).then(function () {
+        toast(t("accountAdded"));
+        return refreshAll();
+      }).then(function () {
+        return apiPost("/api/v3/models/sync", {}).catch(function () {});
+      }).then(function () {
+        return refreshAll();
+      }).then(function () { location.hash = "#/settings/provider/custom"; })
+      .catch(function (e) { $("cpMsg").textContent = t("errSend", { e: e.message }); });
+    });
+  }
+
+  /* ---------------- quota / budget / rotation ---------------- */
+  function renderQuotaPage(body) {
+    var total = S.quota ? (S.quota.total_used || 0) : 0;
+    var html = '<div class="card"><h2>' + esc(t("quotaTotal")) + "</h2><p><b>" + esc(fmtNum(total)) + "</b> " + esc(t("tokens")) + "</p>" +
+      "<p>" + esc(t("quotaReset")) + "</p><p>" + esc(t("quotaWarnNote")) + "</p></div>";
+    html += '<div class="card"><h2>' + esc(t("quotaPerAccount")) + "</h2>";
+    if (!S.accounts.length) html += '<p class="empty">' + esc(t("provNoAccounts")) + "</p>";
+    else {
+      html += S.accounts.map(function (a) {
+        var q = quotaFor(a.id);
+        var used = q ? (q.used || 0) : 0, pct = q ? Math.round(q.percent || 0) : 0;
+        var barCls = pct >= 90 ? "bar bad" : pct >= 80 ? "bar warn" : "bar";
+        var limitTxt = q && q.limit > 0 ? " / " + fmtNum(q.limit) : " · " + t("acctNoLimit");
+        return '<div style="margin-top:12px"><div class="row between"><span><b>' + esc(a.nickname || a.name || a.email || a.id) + "</b> <span style=\"color:var(--muted);font-size:12.5px\">" + esc(a.provider_id) + "</span></span><span>" + esc(fmtNum(used)) + esc(limitTxt) + "</span></div>" +
+          '<div class="' + barCls + '" style="margin-top:6px"><i style="width:' + Math.min(100, pct) + '%"></i></div>' +
+          (q && q.warning ? '<p style="color:var(--warn);font-size:12.5px;margin:4px 0 0">' + esc(q.warning) + "</p>" : "") + "</div>";
+      }).join("");
+    }
+    html += "</div>";
+    body.innerHTML = html;
+  }
+  function renderBudgetPage(body) {
+    var b = S.budget || {};
+    var spent = b.spent || 0;
+    var unknownTotal = b.unknown_requests || 0;
+    var fxRate = fx();
+    var html = '<div class="card"><h2>' + esc(t("budgetSpent")) + "</h2><p><b style=\"font-size:20px;color:var(--text)\">" + esc(money(spent)) + "</b></p>";
+    if (b.monthly_limit) {
+      var pct = Math.round((b.percent_used || 0) * 100) / 100;
+      html += '<p>' + esc(t("spentOf", { s: money(spent), l: money(b.monthly_limit) })) + " · " + esc(fmtNum(Math.round(b.percent_used || 0))) + "%</p>" +
+        '<div class="bar"><i style="width:' + Math.min(100, b.percent_used || 0) + '%"></i></div>';
+    } else {
+      html += "<p>" + esc(t("budgetNoCap")) + "</p><p>" + esc(t("budgetCapNote")) + "</p>";
+    }
+    html += '<p>⚠ ' + esc(t("budgetUnknown", { n: fmtNum(unknownTotal) })) + "</p><p>" + esc(t("budgetUnknownNote")) + "</p>";
+    if (b.projected_end != null) html += "<p>" + esc(t("budgetProjected", { v: money(b.projected_end) })) + "</p>";
+    if (b.days_left != null) html += "<p>" + esc(t("budgetDaysLeft", { n: b.days_left })) + "</p>";
+    html += "</div>";
+    html += '<div class="card"><h2>' + esc(t("budgetBreakdown")) + "</h2>";
+    var br = b.breakdown || [];
+    if (!br.length && !unknownTotal) html += '<p class="empty">' + esc(t("provActivityEmpty")) + "</p>";
+    else {
+      html += '<div class="kv">' + br.map(function (x) {
+        return '<div class="kv-row"><span>' + esc(x.provider_id) + '</span><span style="text-align:right">' + esc(money(x.spent || 0)) +
+          (x.unknown_requests ? '<br><span style="font-size:11.5px;color:var(--muted)">' + esc(t("unknownPriceCount", { n: x.unknown_requests })) + "</span>" : "") + "</span></div>";
+      }).join("") + "</div>";
+    }
+    html += "</div>";
+    html += '<div class="card"><h2>' + esc(t("budgetFx")) + "</h2>";
+    if (fxRate) {
+      html += "<p>USD → IDR: <b>" + esc(fmtNum(fxRate.usd_idr || 0)) + "</b> · USD → JPY: <b>" + esc(fmtNum(fxRate.usd_jpy || 0)) + "</b></p>" +
+        "<p>" + esc(t("fxSource", { s: fxRate.source || "—" })) + " · " + esc(t("fxFetched", { d: fmtDate(fxRate.fetched) })) + "</p>" +
+        (fxRate.stale ? '<p class="notice">⚠ ' + esc(t("budgetFxStale")) + "</p>" : "") +
+        '<p class="notice info">' + esc(t("offline")) + "</p>";
+    } else {
+      html += "<p>" + esc(t("errLoad")) + "</p>";
+    }
+    html += '<div class="row"><button class="btn" type="button" id="budgetRefresh">' + esc(t("refresh")) + "</button></div></div>";
+    body.innerHTML = html;
+    $("budgetRefresh").addEventListener("click", function () { refreshAll().then(renderPage); });
+  }
+  function renderRotationPage(body) {
+    var r = S.rotation || {};
+    var aliases = r.aliases || {};
+    var rr = r.round_robin || {};
+    var html = '<div class="card"><p>' + esc(t("rotationGlobal")) + "</p>" +
+      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("fallbackAuto")) + '</span><span>' + esc(t("on")) + "</span></div>" +
+      '<div class="kv-row"><span class="kv-label">' + esc(t("rotateOnQuota")) + '</span><span>' + esc(t("on")) + "</span></div></div>" +
+      '<p style="font-size:13px;color:var(--muted)">' + esc(t("fallbackAutoSub")) + " · " + esc(t("rotateOnQuotaSub")) + "</p></div>";
+    html += '<div class="card"><h2>' + esc(t("strategy")) + '</h2><div class="row"><div class="seg"><button type="button" class="on">' + esc(t("strategySeq")) + "</button><button type=\"button\" disabled>" + esc(t("strategyBalanced")) + "</button></div></div></div>";
+    html += '<div class="card"><h2>' + esc(t("fallbackOrder")) + "</h2>";
+    (r.tier_order || ["Subscription", "Cheap", "Free", "Paid"]).forEach(function (tier, i) {
+      html += '<div class="kv-row" style="display:flex;justify-content:space-between;padding:6px 0"><span>' + (i + 1) + ". " + esc(tier) + "</span></div>";
+    });
+    html += '<p style="font-size:13px;color:var(--muted)">auto: ' + esc((aliases.auto || []).join(" → ") || "—") + "<br>fast: " + esc((aliases.fast || []).join(" → ") || "—") + "<br>smart: " + esc((aliases.smart || []).join(" → ") || "—") + "</p>";
+    html += '<div class="row"><button class="btn" type="button" data-go="#/settings/providers">' + esc(t("providersTitle")) + "</button></div></div>";
+    html += '<div class="card"><h2>' + esc(t("provRr")) + "</h2>";
+    var keys = Object.keys(rr);
+    if (!keys.length) html += "<p>" + esc(t("rrOff")) + "</p>";
+    else html += '<div class="kv">' + keys.map(function (k) {
+      return '<div class="kv-row"><span>' + esc(k) + "</span><span>" + esc(rr[k]) + "</span></div>";
+    }).join("") + "</div>";
+    html += "</div>";
+    html += '<div class="card"><h2>' + esc(t("comboTitle")) + "</h2><p>" + esc(t("comboEmpty")) + "</p></div>";
+    html += '<div class="card"><h2>' + esc(t("retryMain")) + "</h2><p>" + esc(t("retryMainSub")) + "</p></div>";
+    body.innerHTML = html;
+  }
+  function renderMemoryPage(body) {
+    body.innerHTML = '<div class="card"><h2>' + esc(t("memoryComing")) + "</h2><p>" + esc(t("memoryComingSub")) + "</p></div>";
+  }
+
+  /* ---------------- appearance ---------------- */
+  var builderEdit = null;
+  function renderAppearancePage(body) {
+    var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" };
+    var html = "";
+    html += '<div class="card"><h2>' + esc(t("langTitle")) + "</h2><p>" + esc(t("langNote")) + '</p><div class="row"><div class="seg">' +
+      ["en", "id", "ja"].map(function (l) {
+        return '<button type="button" data-lang="' + l + '"' + (S.lang === l ? ' class="on"' : "") + ">" + esc(langName[l]) + "</button>";
+      }).join("") + "</div></div></div>";
+    html += '<div class="card"><h2>' + esc(t("themeTitle")) + '</h2><div class="row"><div class="seg">' +
+      [["sakura", t("themeSakura")], ["yozakura", t("themeYozakura")], ["system", t("themeSystem")]].map(function (x) {
+        return '<button type="button" data-theme-pick="' + x[0] + '"' + (S.theme === x[0] ? ' class="on"' : "") + ">" + esc(x[1]) + "</button>";
+      }).join("") + "</div></div>" +
+      '<div class="row" style="margin-top:12px"><span class="kv-label">' + esc(t("glassTitle")) + '</span><label class="switch"><input type="checkbox" id="glassToggle"' + (S.glass ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      "<p>" + esc(t("glassSub")) + "</p></div>";
+    html += '<div class="card"><h2>' + esc(t("paletteTitle")) + "</h2><p>" + esc(t("paletteNote")) + '</p><div class="swatch-row">' +
+      PALETTES.map(function (pal) {
+        return '<button class="swatch' + (S.palette === pal.color ? " on" : "") + '" type="button" data-palette="' + pal.color + '" style="background:' + pal.color + '" aria-label="' + esc(pal.id) + '"></button>';
+      }).join("") +
+      '<label style="display:inline-flex;align-items:center;gap:6px">' + esc(t("paletteCustom")) +
+      '<input type="color" id="paletteCustom" value="' + esc(S.palette || "#b8326a") + '" style="width:40px;height:40px;border:0;background:none;padding:0"></label>' +
+      '<button class="btn small" type="button" id="paletteReset">' + esc(t("paletteReset")) + "</button></div></div>";
+    html += '<div class="card"><h2>' + esc(t("customThemes")) + "</h2><p>" + esc(t("customNote")) + "</p><div id=\"themeList\"></div>" +
+      '<div class="row"><button class="btn" type="button" id="themeNewBtn">＋ ' + esc(t("customNew")) + "</button></div>" +
+      '<div id="themeBuilder"></div></div>';
+    html += '<div class="card"><h2>' + esc(t("logoTitle")) + "</h2><p>" + esc(t("logoSub")) + "</p>" +
+      '<div class="row"><div class="theme-preview" style="background:#fff8f6;color:#331c26"><b>Sakura · ' + esc(t("themeSakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div>" +
+      '<div class="theme-preview" style="background:#17101a;color:#f7e8ee"><b>Yozakura · ' + esc(t("themeYozakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div></div></div>";
+    html += '<div class="card"><h2>' + esc(t("suggestionsTitle")) + "</h2><p>" + esc(t("suggestionsSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" checked disabled><span class="tr"></span></label></div></div>';
+    body.innerHTML = html;
+    body.querySelectorAll("[data-lang]").forEach(function (b) {
+      b.addEventListener("click", function () { setLang(b.getAttribute("data-lang")); });
+    });
+    body.querySelectorAll("[data-theme-pick]").forEach(function (b) {
+      b.addEventListener("click", function () { S.theme = b.getAttribute("data-theme-pick"); applyTheme(); renderPage(); });
+    });
+    $("glassToggle").addEventListener("change", function (e) { S.glass = e.target.checked; applyTheme(); });
+    body.querySelectorAll("[data-palette]").forEach(function (b) {
+      b.addEventListener("click", function () { S.palette = b.getAttribute("data-palette"); applyTheme(); renderPage(); });
+    });
+    $("paletteCustom").addEventListener("input", function (e) { S.palette = e.target.value; applyTheme(); });
+    $("paletteCustom").addEventListener("change", function () { renderPage(); });
+    $("paletteReset").addEventListener("click", function () { S.palette = null; applyTheme(); renderPage(); });
+    renderThemeList();
+    $("themeNewBtn").addEventListener("click", function () { builderEdit = null; renderThemeBuilder(); });
+  }
+  function renderThemeList() {
+    var box = $("themeList");
+    if (!box) return;
+    if (!S.customThemes.length) { box.innerHTML = '<p class="empty">—</p>'; return; }
+    box.innerHTML = S.customThemes.map(function (th) {
+      var active = S.theme === "custom:" + th.name;
+      return '<div class="row between" style="padding:8px 0;border-top:1px solid var(--border)"><span><b>' + esc(th.name) + "</b> " + (active ? '<span class="pill ok">' + esc(t("on")) + "</span>" : "") + "</span>" +
+        '<span class="row"><button class="btn small" type="button" data-th-apply="' + esc(th.name) + '">' + esc(t("apply")) + "</button>" +
+        '<button class="btn small" type="button" data-th-edit="' + esc(th.name) + '">' + esc(t("edit")) + "</button>" +
+        '<button class="btn small danger" type="button" data-th-del="' + esc(th.name) + '">' + esc(t("delete")) + "</button></span></div>";
+    }).join("");
+    box.querySelectorAll("[data-th-apply]").forEach(function (b) {
+      b.addEventListener("click", function () { S.theme = "custom:" + b.getAttribute("data-th-apply"); applyTheme(); renderPage(); });
+    });
+    box.querySelectorAll("[data-th-edit]").forEach(function (b) {
+      b.addEventListener("click", function () { builderEdit = b.getAttribute("data-th-edit"); renderThemeBuilder(); });
+    });
+    box.querySelectorAll("[data-th-del]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = b.getAttribute("data-th-del");
+        if (!window.confirm(t("confirmTitle"))) return;
+        S.customThemes = S.customThemes.filter(function (x) { return x.name !== name; });
+        if (S.theme === "custom:" + name) S.theme = "sakura";
+        LS.set("meguri.themes.custom.v1", S.customThemes);
+        applyTheme(); renderPage(); toast(t("customDeleted"));
+      });
+    });
+  }
+  function renderThemeBuilder() {
+    var box = $("themeBuilder");
+    if (!box) return;
+    var th = null;
+    if (builderEdit) S.customThemes.forEach(function (x) { if (x.name === builderEdit) th = x; });
+    var base = th ? th.base : "light";
+    var L = th ? th.light : { bg: "#fff8f6", surface: "#ffffff", accent: "#b8326a", text: "#331c26" };
+    var D = th ? th.dark : { bg: "#17101a", surface: "#221826", accent: "#ff8fb3", text: "#f7e8ee" };
+    var colorRow = function (prefix, v) {
+      return [["bg", t("customBg")], ["surface", t("customSurface")], ["accent", t("customAccent")], ["text", t("customText")]].map(function (f) {
+        return '<label class="fld"><span>' + esc(f[1]) + '</span><input type="color" id="' + prefix + f[0] + '" value="' + esc(v[f[0]]) + '" style="width:100%;height:40px;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:2px"></label>';
+      }).join("");
+    };
+    box.innerHTML = '<div style="display:grid;gap:12px;margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
+      '<label class="fld"><span>' + esc(t("customName")) + '</span><input class="input" id="tbName" type="text" value="' + esc(th ? th.name : "") + '" autocomplete="off"></label>' +
+      '<label class="fld"><span>' + esc(t("customBase")) + '</span><select class="input" id="tbBase"><option value="light"' + (base === "light" ? " selected" : "") + ">" + esc(t("customBaseLight")) + '</option><option value="dark"' + (base === "dark" ? " selected" : "") + ">" + esc(t("customBaseDark")) + '</option></select></label>' +
+      "<p>" + esc(t("customPaired")) + "</p>" +
+      "<h3>" + esc(t("customLight")) + '</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + colorRow("tbL", L) + "</div>" +
+      "<h3>" + esc(t("customDark")) + '</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + colorRow("tbD", D) + "</div>" +
+      '<label class="fld"><span>' + esc(t("customBgImage")) + '</span><input type="file" id="tbBg" accept="image/*"></label>' +
+      '<p style="font-size:12.5px;color:var(--muted)">' + esc(t("customBgImageNote")) + "</p>" +
+      '<div class="theme-preview" id="tbPreview"><b>' + esc(t("customPreview")) + '</b><span>' + esc(t("greetTitle")) + '</span><span class="row"><button class="btn small primary" type="button">' + esc(t("send")) + "</button></span></div>" +
+      '<div class="row"><button class="btn primary" type="button" id="tbSave">' + esc(t("customSave")) + "</button>" +
+      '<button class="btn" type="button" id="tbCancel">' + esc(t("cancel")) + "</button></div></div>";
+    var read = function () {
+      return {
+        name: $("tbName").value.trim(),
+        base: $("tbBase").value,
+        light: { bg: $("tbLbg").value, surface: $("tbLsurface").value, accent: $("tbLaccent").value, text: $("tbLtext").value },
+        dark: { bg: $("tbDbg").value, surface: $("tbDsurface").value, accent: $("tbDaccent").value, text: $("tbDtext").value }
+      };
+    };
+    var preview = function () {
+      var v = read();
+      var cur = v.base === "dark" ? v.dark : v.light;
+      var pv = $("tbPreview");
+      pv.style.background = cur.bg; pv.style.color = cur.text;
+      pv.querySelector(".btn").style.background = cur.accent;
+    };
+    ["tbLbg", "tbLsurface", "tbLaccent", "tbLtext", "tbDbg", "tbDsurface", "tbDaccent", "tbDtext", "tbBase"].forEach(function (id) {
+      $(id).addEventListener("input", preview);
+    });
+    preview();
+    $("tbCancel").addEventListener("click", function () { builderEdit = null; box.innerHTML = ""; });
+    $("tbBg").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      if (f.size > 500 * 1024) { toast("File too large (max 500 KB)"); return; }
+      var r = new FileReader();
+      r.onload = function () { box._bgImage = r.result; toast(t("customSaved")); };
+      r.readAsDataURL(f);
+    });
+    $("tbSave").addEventListener("click", function () {
+      var v = read();
+      if (!v.name) { toast(t("customName")); return; }
+      if (box._bgImage) v.bgImage = box._bgImage;
+      else if (th && th.bgImage) v.bgImage = th.bgImage;
+      var idx = -1;
+      S.customThemes.forEach(function (x, i) { if (x.name === v.name) idx = i; });
+      if (idx >= 0) S.customThemes[idx] = v; else S.customThemes.push(v);
+      LS.set("meguri.themes.custom.v1", S.customThemes);
+      S.theme = "custom:" + v.name;
+      applyTheme(); toast(t("customSaved")); renderPage();
+    });
+  }
+
+  /* ---------------- data / about / token saver / integrations / account / translator / proxy ---------------- */
+  function renderDataPage(body) {
+    body.innerHTML = '<div class="card"><p>' + esc(t("dataNote")) + '</p><div class="row">' +
+      '<button class="btn" type="button" id="dataExport">' + esc(t("dataExportChat")) + "</button>" +
+      '<button class="btn" type="button" id="dataExportAll">JSON</button>' +
+      '<label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">' + esc(t("dataImportChat")) + '<input type="file" id="dataImport" accept="application/json,.json" hidden></label>' +
+      '<button class="btn danger" type="button" id="dataDeleteAll">' + esc(t("dataDeleteAll")) + "</button></div>" +
+      '<p id="dataMsg" style="font-size:13px"></p></div>';
+    $("dataExport").addEventListener("click", exportChatMd);
+    $("dataExportAll").addEventListener("click", function () {
+      download("meguri-chats.json", JSON.stringify(S.chats, null, 2), "application/json");
+    });
+    $("dataImport").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      var r = new FileReader();
+      r.onload = function () {
+        try {
+          var data = JSON.parse(r.result);
+          if (!Array.isArray(data) || (data.length && !data[0].messages)) throw new Error("bad file");
+          S.chats = data.concat(S.chats); saveChats(); renderAll();
+          $("dataMsg").textContent = t("dataImported");
+        } catch (err) { $("dataMsg").textContent = t("dataImportFail"); }
+      };
+      r.readAsText(f);
+    });
+    $("dataDeleteAll").addEventListener("click", function () {
+      if (!window.confirm(t("dataDeleteConfirm"))) return;
+      S.chats = []; S.activeChatId = null; saveChats(); renderAll();
+    });
+  }
+  var CHANGELOG = [
+    ["v0.3.0", "vNext", ["UI slice — chat-first dashboard (Sakura / Yozakura), Settings full pages, provider detail pages.", "Custom providers (Ollama, LM Studio, own server) with automatic model detection.", "Monthly cost budget + automatic switch to free models.", "Model comparison, file attachments, and UI languages EN · ID · JA."]],
+    ["v0.2.1", "2026-12-01", ["Terminal Chat CLI: pinned status bar, splash, hanging-indent wrap, popup fix.", "Dashboard: provider status lines, empty states, Connections + Risk Notice.", "Provider: disabled models for OpenAI-compatible providers."]],
+    ["v0.2.0", "2026-11-30", ["OpenAI-compatible /v1 proxy with failover and key round-robin.", "Providers: OpenAI, Gemini, Groq, Anthropic, Claude Code.", "YAML config, keys local only, localhost dashboard."]],
+    ["v0.1.0", "2026-11-30", ["First working Meguri: Go single binary + vanilla-JS dashboard.", "/v1 proxy, aliases auto / fast / smart."]]
+  ];
+  var SOCIALS = [
+    ["GitHub", "21xthSerenade", "https://github.com/21xthSerenade"],
+    ["Facebook", "21xthSerenade", "https://facebook.com/21xthSerenade"],
+    ["Instagram", "takayuki_404", "https://instagram.com/takayuki_404"],
+    ["X", "21xth_Serenade", "https://x.com/21xth_Serenade"],
+    ["Telegram", "S1xthSerenade", "https://t.me/S1xthSerenade"],
+    ["Line", "hoshilily.yuki", "https://line.me/ti/p/hoshilily.yuki"],
+    ["Discord", "21xth_Serenade", "https://discord.com/users/789863859330351124"],
+    ["LinkedIn", "0xyuki", "https://linkedin.com/in/0xyuki"]
+  ];
+  function renderAboutPage(body) {
+    var ver = S.health ? (S.health.version || "v0.3.0-dev") : "v0.3.0-dev";
+    var html = '<div class="card"><h2>' + esc(t("aboutVersion")) + "</h2><p><b>Meguri " + esc(ver) + "</b></p>" +
+      '<div class="row"><button class="btn" type="button" id="aboutCheck">' + esc(t("aboutCheck")) + "</button></div>" +
+      '<p id="aboutCheckMsg" style="font-size:13px">' + esc(t("aboutCheckNote")) + "</p></div>";
+    html += '<div class="card"><h2>' + esc(t("aboutChangelog")) + "</h2>" +
+      CHANGELOG.map(function (v) {
+        return '<div style="margin-top:10px"><b>' + esc(v[0]) + "</b> <span class=\"pill mut\">" + esc(v[1] === "vNext" ? t("vNext") : v[1]) + "</span>" +
+          "<ul style=\"margin:6px 0 0;padding-left:18px;font-size:13.5px;color:var(--muted)\">" +
+          v[2].map(function (line) { return "<li>" + esc(line) + "</li>"; }).join("") + "</ul></div>";
+      }).join("") + "</div>";
+    html += '<div class="card"><h2>' + esc(t("aboutSocial")) + "</h2><p>" + esc(t("aboutSocialNote")) + '</p><div class="social-grid">' +
+      SOCIALS.map(function (s) {
+        return '<a class="social-pill" href="' + esc(s[2]) + '" target="_blank" rel="noopener"><b>' + esc(s[0]) + '</b><span class="nm">' + esc(s[1]) + "</span></a>";
+      }).join("") + "</div></div>";
+    html += '<div class="card"><h2>' + esc(t("aboutEngine")) + "</h2><p>" + esc(t("aboutEngineSub")) + "</p>" +
+      "<h2>" + esc(t("aboutCredit")) + "</h2><p>" + esc(t("aboutCreditSub")) + "</p>" +
+      "<h2>" + esc(t("aboutLocal")) + "</h2><p>" + esc(t("aboutLocalSub")) + "</p>" +
+      "<p>" + esc(t("aboutThemeCredit")) + "</p></div>";
+    body.innerHTML = html;
+    $("aboutCheck").addEventListener("click", function () {
+      $("aboutCheckMsg").textContent = t("aboutCheckNote");
+    });
+  }
+  function renderTokenSaverPage(body) {
+    body.innerHTML = '<div class="card"><p class="notice info">' + esc(t("tokenNotWired")) + "</p>" +
+      '<h2>' + esc(t("tokenRtk")) + "</h2><p>" + esc(t("tokenRtkSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label></div>' +
+      "<h2 style=\"margin-top:14px\">" + esc(t("tokenCaveman")) + "</h2><p>" + esc(t("tokenCavemanSub")) + "</p>" +
+      '<p class="kv-label">' + esc(t("tokenCavemanLevel")) + '</p><div class="row"><div class="seg">' +
+      [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" disabled' + (n === 3 ? ' class="on"' : "") + ">" + n + "</button>"; }).join("") + "</div></div></div>" +
+      '<div class="card"><h2>' + esc(t("tokenPreview")) + "</h2><p>" + esc(t("tokenPreviewNote")) + "</p>" +
+      '<div class="kv"><div class="kv-row"><span class="kv-label">−28%</span><span>19.020 → 13.720 ' + esc(t("tokens")) + "</span></div></div></div>";
+  }
+  function renderIntegrationsPage(body) {
+    body.innerHTML = '<div class="card"><p>' + esc(t("integSub")) + "</p><p class=\"notice info\">" + esc(t("integNotWired")) + "</p></div>" +
+      '<div class="card">' + ["GitHub", "GitLab", "Bitbucket", "Gitea", "Codeberg"].map(function (name) {
+        return '<div class="row between" style="padding:10px 0;border-top:1px solid var(--border)"><span><b>' + esc(name) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("integNotConnected")) + "</span></span>" +
+          '<button class="btn" type="button" disabled>' + esc(t("connect")) + "</button></div>";
+      }).join("") + "</div>";
+  }
+  function renderAccountPage(body) {
+    body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountLocalSub")) + "</p>" +
+      "<p><b>" + esc(t("accountNoAccount")) + "</b></p></div>";
+  }
+  function renderTranslatorPage(body) {
+    var fmts = ["OpenAI", "Claude", "Gemini", "Codex"];
+    var opts = fmts.map(function (f) { return "<option>" + esc(f) + "</option>"; }).join("");
+    body.innerHTML = '<div class="card"><p>' + esc(t("translatorSub")) + "</p><p class=\"notice info\">" + esc(t("translatorNotWired")) + "</p>" +
+      '<label class="fld"><span>' + esc(t("translatorFrom")) + '</span><select class="input" disabled>' + opts + "</select></label>" +
+      '<label class="fld" style="margin-top:12px"><span>' + esc(t("translatorTo")) + '</span><select class="input" disabled>' + opts + "</select></label>" +
+      '<p style="margin-top:12px">' + esc(t("translatorLocal")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("translatorAuto")) + "</h2><p>" + esc(t("translatorAutoSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label></div></div>';
+  }
+  function renderProxyPage(body) {
+    body.innerHTML = '<div class="card"><h2>' + esc(t("proxyPools")) + "</h2><p>" + esc(t("proxyPoolsSub")) + "</p>" +
+      '<div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label><span>' + esc(t("off")) + "</span></div>" +
+      '<p class="notice">⚠ ' + esc(t("proxyRisk")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + "</p>" +
+      '<div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label><span>' + esc(t("off")) + "</span></div>" +
+      '<p class="notice">⚠ ' + esc(t("mitmRisk")) + "</p></div>" +
+      '<div class="card"><p>' + esc(t("proxyOffNote")) + "</p></div>";
+  }
+
+  /* ---------------- drawer / events / boot ---------------- */
+  function closeDrawer() {
+    document.querySelector(".app").classList.remove("side-open");
+    $("scrim").hidden = true;
+  }
+  function openDrawer() {
+    document.querySelector(".app").classList.add("side-open");
+    $("scrim").hidden = false;
+  }
+  function wireEvents() {
+    $("btnMenu").addEventListener("click", function () {
+      if (window.matchMedia("(max-width: 860px)").matches) openDrawer();
+      else document.querySelector(".app").classList.toggle("side-collapsed");
+    });
+    $("sideClose").addEventListener("click", closeDrawer);
+    $("scrim").addEventListener("click", closeDrawer);
+    $("btnNewChat").addEventListener("click", function () { newChat(false); closeDrawer(); });
+    $("btnNewTask").addEventListener("click", function () { newChat(true); closeDrawer(); });
+    $("btnSettings").addEventListener("click", function () { goSettings(); closeDrawer(); });
+    $("btnThemeQuick").addEventListener("click", cycleTheme);
+    $("btnThemeTop").addEventListener("click", cycleTheme);
+    $("btnLangQuick").addEventListener("click", cycleLang);
+    $("btnLangTop").addEventListener("click", cycleLang);
+    $("modelBtn").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var menu = $("modelMenu");
+      if (menu.hidden) { renderModelMenu(); menu.hidden = false; $("modelBtn").setAttribute("aria-expanded", "true"); }
+      else { menu.hidden = true; $("modelBtn").setAttribute("aria-expanded", "false"); }
+    });
+    document.addEventListener("click", function (e) {
+      var menu = $("modelMenu");
+      if (!menu.hidden && !menu.contains(e.target) && e.target !== $("modelBtn") && !$("modelBtn").contains(e.target)) {
+        menu.hidden = true; $("modelBtn").setAttribute("aria-expanded", "false");
+      }
+      if (!$("attachSheet").hidden && !$("attachSheet").contains(e.target) && e.target !== $("btnAttach")) $("attachSheet").hidden = true;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { $("modelMenu").hidden = true; $("attachSheet").hidden = true; closeDrawer(); }
+    });
+    var input = $("composerInput");
+    input.addEventListener("input", function () {
+      input.style.height = "auto";
+      input.style.height = Math.min(160, input.scrollHeight) + "px";
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+    });
+    $("btnSend").addEventListener("click", sendMessage);
+    $("btnAttach").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var sheet = $("attachSheet");
+      if (sheet.hidden) {
+        sheet.innerHTML = "<b>" + esc(t("attachTitle")) + "</b><p style=\"font-size:13px;color:var(--muted)\">" + esc(t("attachNote")) + "</p>" +
+          [["attachPdf", "attachPdfSub"], ["attachImage", "attachImageSub"], ["attachCode", "attachCodeSub"]].map(function (x) {
+            return '<div class="row between" style="padding:8px 0;border-top:1px solid var(--border)"><span><b>' + esc(t(x[0])) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t(x[1])) + "</span></span>" +
+              '<button class="btn small" type="button" disabled>' + esc(t("attach")) + "</button></div>";
+          }).join("");
+      }
+      sheet.hidden = !sheet.hidden;
+    });
+    $("chatSearch").addEventListener("input", function (e) { S.chatSearch = e.target.value; renderMessages(); });
+    $("pinnedOnly").addEventListener("change", function (e) { S.pinnedOnly = e.target.checked; renderMessages(); });
+    $("btnExportMd").addEventListener("click", exportChatMd);
+    $("btnBack").addEventListener("click", function () {
+      if (S.page === "menu") { location.hash = "#/"; }
+      else if (S.page === "provider" || S.page === "addaccount") { goSettings("providers"); }
+      else { goSettings(); }
+    });
+    window.addEventListener("hashchange", renderView);
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
+      if (S.theme === "system") { applyTheme(); renderChrome(); }
+    });
+    setInterval(function () { if (!S.sending) refreshLive(); }, 30000);
+  }
+  function boot() {
+    applyTheme();
+    wireEvents();
+    renderChrome();
+    if (!S.activeChatId && S.chats.length) S.activeChatId = S.chats[0].id;
+    refreshAll().then(function () {
+      S.loaded = true;
+      if (!S.health) { S.loadError = true; toast(t("errLoad")); }
+      renderAll();
+    }).catch(function () {
+      S.loadError = true; toast(t("errLoad")); renderAll();
+    });
+    renderView();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

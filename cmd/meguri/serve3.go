@@ -36,6 +36,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/quota"
 	"github.com/21xthSerenade/meguri/internal/router"
+	"github.com/21xthSerenade/meguri/internal/ui"
 )
 
 func runServe3(configPath, listen, dataDir string) {
@@ -48,7 +49,12 @@ func runServe3(configPath, listen, dataDir string) {
 	// validation passes; real providers come from SQLite, not YAML.
 	cfg, err := config.Load(configPath)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		// NOTE (UI slice smoke test, 2026-12-09): config.Load wraps the
+		// os.ReadFile error with fmt.Errorf %w, and os.IsNotExist does
+		// NOT unwrap fmt.wrapError, so a missing meguri.yaml used to
+		// kill serve3 here instead of falling back to defaults.
+		// errors.Is unwraps %w chains, so use it.
+		if !errors.Is(err, os.ErrNotExist) {
 			log.Fatalf("load config: %v", err)
 		}
 		cfg = &config.Config{
@@ -202,14 +208,21 @@ func runServe3(configPath, listen, dataDir string) {
 	if err != nil {
 		log.Fatalf("api: %v", err)
 	}
+	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
+	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
+	// files only; the server still listens on loopback only.
+	root := http.NewServeMux()
+	root.Handle("/v1/", srv.Handler())
+	root.Handle("/api/v3/", srv.Handler())
+	root.Handle("/", http.FileServer(http.FS(ui.FS)))
 	httpServer := &http.Server{
 		Addr:         cfg.Listen,
-		Handler:      srv.Handler(),
+		Handler:      root,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 0, // streaming responses must not be cut off
 	}
 	go func() {
-		log.Printf("meguri v0.3.0 listening on http://%s/v1 (localhost only)", displayListen(cfg.Listen))
+		log.Printf("meguri v0.3.0 listening on http://%s/ (dashboard) and http://%s/v1 (localhost only)", displayListen(cfg.Listen), displayListen(cfg.Listen))
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)
 		}

@@ -10,6 +10,37 @@ Core Go revamp, from v0.2.1. Work in progress on branch
 `revamp/v0.3.0-core`. Nothing in this section is released yet, and no
 tag has been created for it.
 
+### Added (UI slice, v0.3.0-dev dashboard)
+
+- Chat-first web UI (`internal/ui/`, embedded in the binary, served by
+  `meguri serve3` at `/`): empty-start chat, collapsible desktop
+  sidebar + mobile drawer, medium greeting with "Start with" chips
+  only while the chat is empty, no Chat/Task tabs, no mockup data.
+- Model dropdown with a live quota indicator, per-reply label showing
+  which account/model answered, and an 80–90% quota warning above the
+  reply. Chat sends to `/v1/chat/completions` (SSE streaming) or
+  `/v1/responses`, shows real token usage, and answers honestly when
+  no account is connected instead of faking success.
+- Settings as full pages with a back button: Providers (detail per
+  provider, accounts, model grid, Round Robin, live prices),
+  Remaining Quota, Cost & Budget (live FX, unknown-priced request
+  count), Rotation & Fallback, Memory (honest placeholder), Appearance
+  & Language, Data, About (version, changelog, 8 social pills),
+  Token Saver, Integrations, Account & Sync, Format Translator,
+  Proxy & Bridge (both OFF by default with Risk Notices).
+- i18n: English (default), Bahasa Indonesia, Japanese — every UI
+  string through one dictionary; one money nominal converted to the
+  active language's currency (USD / IDR / JPY) with live FX.
+- Themes: Sakura (light), Yozakura (dark), System, preset palettes,
+  custom theme builder (paired light/dark, preview, save/apply/edit/
+  delete, built-ins never overwritten), Glassmorphism OFF by default,
+  preferences stored per device. Provider logos vendored (10 Core
+  providers, real marks; `custom` gets a neutral initial tile).
+- API additions for the UI (no Core logic changed): budget responses
+  now carry `unknown_requests` (new `Ledger.TotalUnknown`), and chat
+  streams end with a `meguri` event carrying account id, model and
+  quota percent, matching the non-streaming response.
+
 ### Added (Core Go slice)
 
 - SQLite as the core database (single file, embedded in the binary),
@@ -65,8 +96,6 @@ tag has been created for it.
 
 ### Not yet in this slice (later slices)
 
-- New chat-first UI (Sakura / Yozakura), Settings full pages,
-  provider detail pages — UI slice, after Core Go.
 - Shared MEMORY + Keeper AI — Memory slice, after UI.
 - Agent Mode + Git integrations — Agent slice.
 - Local auth (register / login / seed phrase / QR + 6-digit code),

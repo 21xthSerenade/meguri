@@ -256,10 +256,11 @@ func (s *Server) handleBudget(w http.ResponseWriter, r *http.Request) {
 	spent := ledger.Total()
 	b := s.Engine.Budget
 	resp := map[string]any{
-		"spent":         spent,
-		"breakdown":     ledger.Breakdown(),
-		"projected_end": budget.ProjectedMonthEnd(spent, time.Now()),
-		"days_left":     budget.DaysLeft(time.Now()),
+		"spent":            spent,
+		"unknown_requests": ledger.TotalUnknown(),
+		"breakdown":        ledger.Breakdown(),
+		"projected_end":    budget.ProjectedMonthEnd(spent, time.Now()),
+		"days_left":        budget.DaysLeft(time.Now()),
 	}
 	if b != nil {
 		resp["monthly_limit"] = b.MonthlyLimit

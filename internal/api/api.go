@@ -175,12 +175,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			"completion_tokens": res.Response.Usage.CompletionTokens,
 			"total_tokens":      res.Response.Usage.TotalTokens,
 		},
-		"meguri": map[string]any{
-			"provider":       res.Response.Provider,
-			"fallback_model": res.FallbackModel,
-			"quota_warning":  warningFor(s.Engine, res),
-			"tries":          len(res.Tries),
-		},
+		"meguri": meguriMeta(s.Engine, res),
 	})
 }
 
@@ -204,7 +199,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 		fmt.Fprintf(w, "data: %s\n\n", raw)
 		flusher.Flush()
 	}
-	_, err := s.Engine.ChatStream(r.Context(), model, chatReq, func(c providers.StreamChunk) error {
+	res, err := s.Engine.ChatStream(r.Context(), model, chatReq, func(c providers.StreamChunk) error {
 		chunk := map[string]any{
 			"id":      id,
 			"object":  "chat.completion.chunk",
@@ -237,6 +232,12 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 		flush(map[string]any{"error": map[string]any{"code": "upstream_error", "message": err.Error()}})
 		return
 	}
+	// The UI slice needs the same serving-account metadata on streams
+	// as on plain completions (which account/model answered, quota
+	// percent for the 80-90% warning label). It is sent as one final
+	// event before [DONE]; clients that ignore unknown events are
+	// unaffected.
+	flush(map[string]any{"meguri": meguriMeta(s.Engine, res)})
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
@@ -408,6 +409,32 @@ func warningFor(e *router.Engine, res router.Result) string {
 		return ""
 	}
 	return e.WarningFor(res.Tries[len(res.Tries)-1].AccountID)
+}
+
+// meguriMeta is the serving metadata attached to chat completions
+// (and, as a final event, to streams): which provider and account
+// answered, with which model, and the serving account's quota percent
+// so the UI can render the 80-90% warning label in its own language
+// instead of relying on the server's Indonesian warning string.
+func meguriMeta(e *router.Engine, res router.Result) map[string]any {
+	meta := map[string]any{
+		"provider":       res.Response.Provider,
+		"model":          res.Response.Model,
+		"fallback_model": res.FallbackModel,
+		"quota_warning":  warningFor(e, res),
+		"tries":          len(res.Tries),
+		"usage": map[string]any{
+			"prompt_tokens":     res.Response.Usage.PromptTokens,
+			"completion_tokens": res.Response.Usage.CompletionTokens,
+			"total_tokens":      res.Response.Usage.TotalTokens,
+		},
+	}
+	if len(res.Tries) > 0 {
+		last := res.Tries[len(res.Tries)-1]
+		meta["account_id"] = last.AccountID
+		meta["quota_percent"] = e.Quota.Get(last.AccountID).Percent()
+	}
+	return meta
 }
 
 func newRequestID() string {

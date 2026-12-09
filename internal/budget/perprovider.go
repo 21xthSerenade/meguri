@@ -56,6 +56,20 @@ func (l *Ledger) Total() float64 {
 	return total
 }
 
+// TotalUnknown returns how many requests across all providers had an
+// unknown price (and so are missing from the spend total). Added for
+// the v0.3.0 UI slice: the budget page must show the unknown-priced
+// request count next to the spent total, never as zero cost.
+func (l *Ledger) TotalUnknown() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var total int
+	for _, v := range l.unknown {
+		total += v
+	}
+	return total
+}
+
 // Breakdown returns per-provider spend, highest first.
 func (l *Ledger) Breakdown() []ProviderSpend {
 	l.mu.RLock()
