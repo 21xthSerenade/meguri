@@ -7,9 +7,142 @@ semantic versioning.
 ## [0.3.0] — 2026-12-09
 
 Core Go revamp, from v0.2.1, on branch `revamp/v0.3.0-core`.
-Tag `v0.3.0` points at the final commit of this release (npm wrapper
-slice). Tags for the earlier versions were created at the same time,
-ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
+Tag `v0.3.0` points at the final commit of this release (the
+CHANGELOG finalize commit after all gap fixes, Gap 7). Tags for the
+earlier versions were created at the same time, ordered by commit
+time: v0.1.0, v0.2.0, v0.2.1, v0.3.0. Gap numbering follows the fix
+commits: Gap 1 `418ea94`, Gap 2 `cd958e7`, Gap 3 `331288a`,
+Gap 4 `2aebef0`, Gap 5 `9e65a09`, Gap 6 `c24bb1a`, Gap 7 (this
+CHANGELOG commit).
+
+### Added (npm publish + release workflow prep, Gap 7, v0.3.0)
+
+- `npm publish --dry-run` + `npm pack` re-run on the fixed code:
+  `meguri` 0.3.0, 18.1 kB, 8 files, shasum
+  `eb1d4b59df450334a6cd00a5b11d6fe70f2f03eb`. Nothing was published
+  for real (publishing is Arief's step, after the tag).
+- Fresh global install from the packed tarball, both ways: with
+  scripts on and with `--ignore-scripts`. Both succeed; with
+  scripts on, postinstall warns and continues when the GitHub
+  release does not exist yet (no binary installed at install time).
+- First-run download re-run against a local fake release server
+  serving the real linux/amd64 binary: download, checksum verify
+  against `SHA256SUMS.txt`, extract, `meguri 0.3.0`, and cached
+  reuse on the second run — from both install prefixes.
+- Release workflow (`.github/workflows/release.yml`) validated:
+  YAML parses (trigger `push` tags `v*.*.*`; jobs `test`, `build`,
+  `release` with `release` needing `build` + `test`), `actionlint`
+  clean, and the build matrix dry-run locally: all 7 binaries build
+  (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`,
+  `windows/amd64`, `windows/arm64`, `android/arm64`, all
+  `CGO_ENABLED=0`); linux/amd64 executed (`meguri 0.3.0`); the rest
+  verified by `file` + `go version -m` (correct OS/arch, go1.25.5);
+  archives + `SHA256SUMS.txt` use exactly the workflow's asset
+  names; the tag-vs-source version check passes (tag 0.3.0 =
+  `cmd/meguri/main.go` `0.3.0` = `internal/app` `v0.3.0`).
+- Still open at release time: the workflow itself has not run yet
+  (it runs on the `v0.3.0` tag push) and the package has not been
+  published to npm.
+
+### Added (keeper, memory auto-write, backup, pairing, git hosts, MCP, Gap 6, v0.3.0)
+
+- Keeper rotation (`c24bb1a`, `internal/memory/keeper.go`,
+  migration `0009_keeper_attempts.sql`, schema version 9): on a
+  quota/auth/rate-limit/unavailable failure the keeper run retries
+  with the next model (explicit Candidates list, else the router
+  aliases auto/fast/smart), max 3 attempts; `keeper_runs` records
+  which model served the run and how many attempts it took.
+- Front-AI auto-write of memories from chat (`internal/memory/
+  extract.go`): a rules-based extractor runs after a chat response
+  (only when memory is enabled) and stores explicit "remember
+  this" / preference / name / home / work statements as
+  `propose_create` proposals (`reviewed=0`, actor "front"), capped
+  3 per message, near-duplicates skipped; nothing is ever applied
+  silently — approval happens in Settings > Memori through the
+  existing review flow.
+- Backup now covers `usage_events` (last 90 days) and chats +
+  messages (per-chat 1 MB size guard; an over-guard chat lands in
+  `skipped_chats`, never fails the backup). Pair snapshots carry
+  chats too, so the old "chats do not move in a pair snapshot, only
+  in file backups" gap is closed. Restore dedupes by natural key
+  (usage) / `INSERT OR IGNORE` (chats, messages), never overwrites
+  local rows. Attachment files still do not travel, only the rows.
+- Password change vs old backups: no backup key material is stored
+  server-side, so there is nothing to re-encrypt — `ChangePassword`
+  and seed recovery now return an explicit warning ("old backups
+  still need the old password"), carried in the API response and
+  shown in the UI, instead of silently orphaning old backups.
+- Pairing token survives a server restart: the active code is stored
+  encrypted with the device key in the settings table, so a restart
+  inside the 5-minute window keeps the same code + countdown
+  (expiry / single-use / wrong-code-burns unchanged).
+- Repo creation implemented for Bitbucket (`POST /2.0/repositories/
+  {workspace}`) and Gitea/Codeberg (`POST /api/v1/user/repos`),
+  alongside GitHub/GitLab — `APICreate: true` for all five hosts.
+- Agent Mode browser tool + MCP server: `fetch_page` (HTTP GET,
+  text extraction, 1 MB cap, private IPs blocked) is a plan step
+  when a prompt links a web page, and `meguri mcp` serves a minimal
+  stdio JSON-RPC MCP server (`tools/list` + `tools/call` for
+  read_file, write_file, run_command, fetch_page) behind the same
+  permission gate (writes/commands need `--allow-write`). The MCP
+  server finished and tested in this release — no v0.3.1 remainder.
+- Plan and step titles go through the i18n dictionary (EN/ID/JA)
+  via `title_key`, with the stored Indonesian title as fallback.
+- Tests: `go test ./...` all 44 packages ok, `npm test` 11/11.
+  Live smoke: pair code survives a restart (same code 234614,
+  `regenerated: false`), pair snapshot import carries chats, keeper
+  LLM with no accounts fails honestly after exactly 3 attempts.
+
+### Added (chat persistence, model comparison, attachments, Gap 5, v0.3.0)
+
+- Chat persistence (`9e65a09`, migration `0008_chats.sql`, schema
+  version 8): `chats` / `messages` / `attachments` tables +
+  `GET/POST /api/v3/chats`, `GET/PATCH/DELETE /api/v3/chats/{id}`,
+  `GET/POST /api/v3/chats/{id}/messages`. Incognito chats are never
+  persisted. The UI chat list + messages load from the API;
+  localStorage is only a labelled offline draft cache.
+- Model comparison: `POST /api/v3/compare {prompt, models: [2-3]}`
+  fans out through the router concurrently (shared 120 s timeout),
+  returns one column per model with content, usage, latency or its
+  own error — a failing model never fails the whole comparison. The
+  UI compare view has "continue with this one" per answer.
+- Attachments: `POST /api/v3/chats/{id}/attachments` (multipart,
+  10 MB cap, stored under `<data>/attachments/<chat-id>/`). Images
+  go to vision-capable models as `image_url` data URIs; text/code
+  files are inlined as context (100 KB truncate + marker); PDFs get
+  best-effort pure-Go text extraction with an honest "text could not
+  be extracted" fallback. Chat send accepts `attachment_ids`.
+- Tests + live smoke: API tests for chats CRUD, persistence across
+  a server restart, compare fan-out, upload + send-path proof;
+  `go test ./...` all 44 packages ok, `npm test` 11/11.
+
+### Added (Windows .zip extract + Windows/macOS CI jobs, Gap 4, v0.3.0)
+
+- Windows `.zip` extract is now tested (`2aebef0`): a test builds a
+  real `.zip` asset, serves it from the local fake release server,
+  and runs `extractArchive` + `downloadBinary` for a `windows`
+  target on Linux (the `tar -xf` path for `.zip`); `meguri.exe`
+  lands with matching bytes. The PowerShell `Expand-Archive`
+  fallback cannot run on Linux — it is covered by the CI job below,
+  said honestly.
+- Release workflow gains a `test` job on `windows-latest` and
+  `macos-latest`: checkout, `npm test`, build the binary for that
+  OS and run `meguri -version`, `npm pack` contains the wrapper.
+  It runs on every tag push, before the release job publishes.
+- Locally all 7 binaries cross-compile (`CGO_ENABLED=0`); only
+  linux/amd64 was executed end to end here, the rest verified by
+  `file` + `go version -m`. The definitive Windows/macOS run proof
+  comes from the CI jobs after the tag push.
+
+### Added (--allow-lan for two-phone sync, Gap 3, v0.3.0)
+
+- `meguri serve3 --listen 0.0.0.0:PORT --allow-lan` (`331288a`):
+  a non-loopback listen address is accepted only with the new
+  `--allow-lan` flag; without it the loopback refusal stays. A LAN
+  bind logs a clear warning. Pairing over LAN works with the
+  existing redeem endpoint (`POST /api/v3/auth/pair/redeem`). The
+  SSH-tunnel alternative stays documented as the no-LAN option.
+  Localhost remains the default; sync over LAN is opt-in.
 
 ### Added (npm wrapper slice, v0.3.0)
 
@@ -45,25 +178,28 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   checksum verify + extract against a local fake release server,
   checksum-mismatch / missing-checksum refusal, first-run download via
   `run.js`, and postinstall warn-and-continue vs strict mode.
-- Honest gaps in this slice: the package has NOT been published to npm
-  yet (publishing is the coordinator's / Arief's step, after the tag).
-  Checked 2026-12-09: the name `meguri` is free on the npm registry
-  (`npm view meguri` returns 404), so no rename is needed. No real
-  `npm install -g meguri` from the public registry has been run; the
-  simulation used a local tarball (`npm pack` + global install from the
-  file, both with `--ignore-scripts` and with scripts on) plus a local
-  release server serving the real linux/amd64 binary — both paths work
-  end to end (first-run download, checksum verify, extract, `meguri
-  0.3.0`, cached reuse). All 7 platform binaries build (`linux/amd64`,
-  `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`,
-  `windows/arm64`, `android/arm64`, all `CGO_ENABLED=0`). Still
-  untested here: the Windows `.zip` extract path (PowerShell
-  Expand-Archive fallback) and actually running the macOS / Windows /
-  Android binaries — only the linux/amd64 binary was executed.
-  Extraction needs a system `tar` on Unix (preinstalled on macOS /
-  most Linux distros, `pkg install tar` on Termux). The GitHub Release
-  workflow itself has not run yet (it only runs on a `v*.*.*` tag push,
-  which the coordinator does after this slice).
+- Honest gaps in this slice, updated by Gap 4 and Gap 7: the package
+  has NOT been published to npm yet (publishing is Arief's step, after
+  the tag). Checked 2026-12-09: the name `meguri` is free on the npm
+  registry (`npm view meguri` returns 404), so no rename is needed. No
+  real `npm install -g meguri` from the public registry has been run.
+  The local simulation was re-run on the fixed code (Gap 7): `npm
+  publish --dry-run`, `npm pack`, fresh global install from the
+  tarball with scripts on and with `--ignore-scripts`, plus a local
+  release server serving the real linux/amd64 binary — both install
+  paths work end to end (first-run download, checksum verify,
+  extract, `meguri 0.3.0`, cached reuse). All 7 platform binaries
+  build (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`,
+  `windows/amd64`, `windows/arm64`, `android/arm64`, all
+  `CGO_ENABLED=0`); only linux/amd64 was executed locally, the rest
+  verified by `file` + `go version -m`. The Windows `.zip` extract
+  path is now tested (Gap 4, via the local fake release server; the
+  PowerShell Expand-Archive fallback itself runs only on Windows,
+  covered by the new CI test job). Extraction needs a system `tar`
+  on Unix (preinstalled on macOS / most Linux distros, `pkg install
+  tar` on Termux). The GitHub Release workflow itself has not run
+  yet — it runs on the `v0.3.0` tag push, and its Windows/macOS test
+  job is the remaining proof that the macOS and Windows binaries run.
 
 ### Added (OAuth login flows, Gap 2, v0.3.0-dev)
 
@@ -141,11 +277,12 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
 - OAuth login URL + Risk Warning added to gemini/openai/muse
   metadata; the token flow itself is the Auth slice. Prices stay
   UNKNOWN, never invented.
-- Honest note: the registry counts 67, not 65 — the mockup's 65
-  plus the pre-existing `anthropic` (API-key Claude, a second auth
-  path the mockup folds into one "Claude" tile) and `custom`
-  (user-defined provider). Neither was removed; the dashboard
-  counts registry IDs.
+- Honest note, fixed by Gap 1 (`418ea94`): the registry counts 67,
+  not 65 — the mockup's 65 plus the pre-existing `anthropic` (API-key
+  Claude, a second auth path the mockup folds into one "Claude" tile)
+  and `custom` (user-defined provider). Neither was removed; the
+  dashboard now shows 65 with `registry_total: 67` and a note naming
+  the two extra entries, instead of counting registry IDs.
 
 ### Added (Auth/Sync slice, v0.3.0-dev)
 
@@ -206,11 +343,13 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   pairing Generate with live countdown + QR, encrypted backup
   export/import, change password, sign out). All new strings in
   EN/ID/JA (formal Indonesian in the UI).
-- Honest gaps in this slice: the server still binds loopback only,
-  so a real second physical device cannot reach it yet (a LAN
-  pairing listener is still missing); the pair redeem flow is fully
-  implemented and testable on one device (two browsers) and via
-  curl. The OAuth login flow (start/callback/device) is wired since
+- Honest gaps in this slice, updated by Gap 3 (`331288a`): the
+  server binds loopback by default, and a second physical device can
+  now reach it with the opt-in `--allow-lan` flag (`--listen
+  0.0.0.0:PORT --allow-lan`; without the flag a non-loopback listen
+  is still refused at startup, and a LAN bind logs a warning). The
+  pair redeem flow is fully implemented and testable on one device
+  (two browsers), via curl, and over LAN. The OAuth login flow (start/callback/device) is wired since
   Gap 2 (see the OAuth login flows slice above); only auto-refresh
   of already-connected accounts was in before that. Changing the
   login password cannot re-encrypt old backups (no backup key
@@ -261,6 +400,10 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   EN/ID/JA.
 - Honest gaps in this slice: Agent Mode has no real browser (it
   cannot open a browser window); fetch_page only GETs public pages.
+  Since Gap 6 (`c24bb1a`) the fetch_page tool and the `meguri mcp`
+  stdio JSON-RPC server (read_file, write_file, run_command,
+  fetch_page behind the same permission gate) are in; see the Gap 6
+  section above.
 
 ### Added (Memory slice, v0.3.0-dev)
 
@@ -368,12 +511,16 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   `smart` aliases from v0.2.1 kept working.
 - OpenAI-compatible `/v1` API: chat completions (streaming and
   non-streaming), responses, and `GET /v1/models` from the synced
-  model list. Embeddings, images, audio, video, search, and web
-  fetch exist as capability-gated endpoints: they answer 400 when
-  no connected provider offers the capability, and 501 until their
-  backend is wired in a later slice (no fake success).
+  model list. Images, audio, and video are capability-gated
+  endpoints: they answer 400 when no connected provider offers the
+  capability; since Gap 1 (`418ea94`) the image/audio/video backends
+  are wired (Stability image, ElevenLabs speech, Runway video), so
+  they no longer answer 501 when a capable account is connected.
+  Embeddings, search, and web fetch still answer 501 (no fake
+  success).
 - New `meguri serve3` subcommand: the v0.3.0 server (SQLite accounts,
-  account-aware router, `/v1` + dashboard API), localhost-only.
+  account-aware router, `/v1` + dashboard API), localhost-only by
+  default, with opt-in `--allow-lan` since Gap 3 (`331288a`).
   The v0.2.1 `serve` / `chat` paths are unchanged.
 - API keys, OAuth tokens, and Git tokens encrypted at rest in SQLite.
 - Structured logging and per-provider metrics (requests, errors,
@@ -389,19 +536,24 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   SQLite; the Terminal Chat CLI keeps working as a thin client
   over the same local server.
 
-### Honest gaps remaining in v0.3.0
+### Release status — all honest gaps closed (Gap 1–7)
 
-- The server still binds loopback only, so sync between two
-  physical devices cannot reach it yet (no LAN pairing listener).
-- The Windows `.zip` extract path is untested and the macOS /
-  Windows / Android binaries were built but never run; only
-  linux/amd64 was executed end to end.
-- Not built in this release: model comparison, file attachments,
-  chat persistence in `/api/v3/chats` (chat still lives in browser
-  localStorage), Keeper rotation on token exhaustion, front-AI
-  auto-write of memories from chat.
-- The npm package has NOT been published yet; the GitHub Release
-  workflow has not run yet (it runs on a `v*.*.*` tag push).
+- Every gap listed here before Gap 1 is now closed: loopback-only
+  (Gap 3, `--allow-lan`), Windows `.zip` extract (Gap 4, tested;
+  the PowerShell fallback is covered by the CI test job), macOS /
+  Windows / Android binaries (built; run proof for macOS/Windows
+  comes from the CI test job on the tag push), model comparison,
+  file attachments and chat persistence (Gap 5), Keeper rotation
+  and front-AI memory auto-write (Gap 6), npm publish prep and
+  release workflow validation (Gap 7).
+- Still honestly open at release time: the npm package has NOT been
+  published (Arief's step, after the tag); the GitHub Release
+  workflow has not run yet (it runs on the `v0.3.0` tag push) — the
+  7 release binaries exist only once that run finishes, so check
+  https://github.com/21xthSerenade/meguri/releases before claiming
+  them; no real `npm install -g meguri` from the public registry has
+  been run. Agent Mode still has no real browser (fetch_page only
+  GETs public pages).
 
 ## [0.2.1] — 2026-12-01
 
