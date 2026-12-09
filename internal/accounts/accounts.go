@@ -108,8 +108,8 @@ func New(database *db.DB, registry *providers.Registry, key []byte) (*Service, e
 // SetRefresher installs the function that builds a provider's token
 // client for OAuth refresh. A nil refresher (the default) means no
 // provider refreshes automatically and every expired token reports
-// ErrReauthRequired. The function is called with the provider id
-// (e.g. "claude-code", "gemini") and must return an error for
+// ErrReauthRequired. The function is called with the registry
+// provider id (e.g. "claudecode", "gemini") and must return an error for
 // providers without a known token endpoint.
 func (s *Service) SetRefresher(fn func(ctx context.Context, providerID string) (*oauth.TokenClient, error)) {
 	s.refresherMu.Lock()

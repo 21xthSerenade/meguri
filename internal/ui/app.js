@@ -1492,14 +1492,105 @@
       '<button type="button" data-tab="cookie" disabled title="' + esc(t("oauthComing")) + '">' + esc(t("authCookie")) + "</button></div>" +
       '<div id="addBody" style="margin-top:14px"></div></div>';
     body.innerHTML = html;
+    var oauthTimer = null;
+    var stopOAuthPolling = function () { if (oauthTimer) { clearTimeout(oauthTimer); oauthTimer = null; } };
     var drawTab = function (tab) {
       var box = $("addBody");
+      stopOAuthPolling();
       body.querySelectorAll("[data-tab]").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === tab); });
       if (tab === "oauth") {
+        // OAuth login (Gap 2): start the flow, open the provider in
+        // a new tab, and poll /api/v3/accounts until the new account
+        // appears (the callback lands on /oauth/callback). The paste
+        // box is the fallback when the browser does not return.
         box.innerHTML = '<p class="notice">⚠ ' + esc(t("riskOAuth")) + "</p>" +
           '<p class="notice info">' + esc(t("riskOAuthNoRefresh")) + "</p>" +
-          '<div class="row"><a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" +
-          '<button class="btn primary" type="button" disabled>' + esc(t("oauthComing")) + "</button></div>";
+          '<div id="oauthRisk"></div>' +
+          '<div class="row"><button class="btn primary" type="button" id="oauthStart">' + esc(t("oauthSignIn", { name: p.name })) + "</button>" +
+          (p.oauth_url ? '<a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" : "") + "</div>" +
+          '<div id="oauthArea" style="margin-top:14px"></div><p id="oauthMsg" style="font-size:13px"></p>';
+        var beforeIds = {};
+        S.accounts.forEach(function (a) { if (a.provider_id === p.id) beforeIds[a.id] = true; });
+        var oauthDone = function () {
+          stopOAuthPolling();
+          toast(t("accountAdded"));
+          refreshAll().then(function () {
+            apiPost("/api/v3/models/sync", {}).catch(function () {});
+            location.hash = "#/settings/provider/" + p.id;
+          });
+        };
+        var oauthWatchBrowser = function () {
+          var tries = 0;
+          var poll = function () {
+            if (!$("oauthMsg")) { stopOAuthPolling(); return; } // user left the tab
+            tries++;
+            if (tries > 200) { $("oauthMsg").textContent = t("oauthExpired"); return; } // 10 min at 3s
+            api("/api/v3/accounts").then(function (r) {
+              var found = (r.accounts || []).some(function (a) { return a.provider_id === p.id && !beforeIds[a.id]; });
+              if (found) { oauthDone(); return; }
+              oauthTimer = setTimeout(poll, 3000);
+            }).catch(function () { oauthTimer = setTimeout(poll, 3000); });
+          };
+          poll();
+        };
+        var oauthWatchDevice = function (session, intervalSec) {
+          if (!$("oauthMsg")) { stopOAuthPolling(); return; } // user left the tab
+          $("oauthMsg").textContent = t("oauthDevicePolling");
+          var poll = function () {
+            if (!$("oauthMsg")) { stopOAuthPolling(); return; }
+            apiPost("/api/v3/oauth/device/poll", { session_id: session }).then(function (r) {
+              if (r.status === "complete") { oauthDone(); return; }
+              if (r.status === "expired") { $("oauthMsg").textContent = t("oauthExpired"); return; }
+              oauthTimer = setTimeout(poll, Math.max(5, intervalSec || 5) * 1000);
+            }).catch(function (e) {
+              if (e && e.status === 410) { $("oauthMsg").textContent = t("oauthExpired"); return; }
+              $("oauthMsg").textContent = t("errSend", { e: e.message });
+            });
+          };
+          oauthTimer = setTimeout(poll, Math.max(5, intervalSec || 5) * 1000);
+        };
+        $("oauthStart").addEventListener("click", function () {
+          $("oauthStart").disabled = true;
+          $("oauthMsg").textContent = t("loading");
+          apiPost("/api/v3/oauth/start", { provider: p.id }).then(function (r) {
+            if (r.risk_notice) $("oauthRisk").innerHTML = '<p class="notice">⚠ ' + esc(r.risk_notice) + "</p>";
+            if (r.login_via === "device") {
+              $("oauthArea").innerHTML =
+                '<p><b>' + esc(t("oauthDeviceTitle")) + '</b></p>' +
+                '<p style="font-size:28px;letter-spacing:4px;text-align:center"><b>' + esc(r.user_code) + "</b></p>" +
+                '<div style="text-align:center"><img src="' + esc(r.qr_url) + '" alt="QR" style="width:180px;height:180px"></div>' +
+                '<div class="row"><a class="btn primary" href="' + esc(r.verification_uri_complete || r.verification_uri) + '" target="_blank" rel="noopener">' + esc(t("oauthOpenVerify")) + "</a>" +
+                '<button class="btn" type="button" id="oauthCheck">' + esc(t("oauthDeviceCheck")) + "</button></div>";
+              $("oauthCheck").addEventListener("click", function () {
+                stopOAuthPolling();
+                apiPost("/api/v3/oauth/device/poll", { session_id: r.session_id }).then(function (pr) {
+                  if (pr.status === "complete") { oauthDone(); return; }
+                  if (pr.status === "expired") { $("oauthMsg").textContent = t("oauthExpired"); return; }
+                  oauthWatchDevice(r.session_id, r.interval_seconds);
+                }).catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
+              });
+              oauthWatchDevice(r.session_id, r.interval_seconds);
+              return;
+            }
+            window.open(r.authorize_url, "_blank", "noopener");
+            $("oauthMsg").textContent = t("oauthWaiting");
+            $("oauthArea").innerHTML =
+              '<label class="fld"><span>' + esc(t("oauthPasteLabel")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="https://…/oauth/callback?code=…&state=…"></label>' +
+              '<p style="font-size:13px;color:var(--muted)">' + esc(t("oauthPasteHint")) + "</p>" +
+              '<div class="row"><button class="btn" type="button" id="oauthPasteGo">' + esc(t("oauthComplete")) + "</button></div>";
+            $("oauthPasteGo").addEventListener("click", function () {
+              var url = $("oauthCbUrl").value.trim();
+              if (!url) return;
+              $("oauthMsg").textContent = t("loading");
+              apiPost("/api/v3/oauth/callback", { callback_url: url }).then(function () { oauthDone(); })
+                .catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
+            });
+            oauthWatchBrowser();
+          }).catch(function (e) {
+            $("oauthStart").disabled = false;
+            $("oauthMsg").textContent = t("errSend", { e: e.message });
+          });
+        });
         return;
       }
       box.innerHTML =

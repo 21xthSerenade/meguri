@@ -65,18 +65,74 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   workflow itself has not run yet (it only runs on a `v*.*.*` tag push,
   which the coordinator does after this slice).
 
+### Added (OAuth login flows, Gap 2, v0.3.0-dev)
+
+- OAuth login is now wired in the dashboard (`internal/api/oauth.go`,
+  `internal/oauth/device.go`): Add Account > OAuth tab starts a real
+  login instead of showing "not available yet". Browser PKCE flow
+  for `claudecode` (Anthropic's public Claude Code client) and
+  `gemini` (BYO Google client id, `gemini.oauth_client_id`):
+  `POST /api/v3/oauth/start` returns the authorize URL,
+  `GET /oauth/callback` completes it, and a paste-callback box
+  (`POST /api/v3/oauth/callback`) covers browsers that do not return
+  to localhost. Device flow (RFC 8628) for `githubmodels` (BYO
+  GitHub OAuth App id, `github-models.oauth_client_id`), `qwen`
+  (the qwen-code CLI's public client, PKCE) and `amazonq` (AWS
+  Builder ID SSO OIDC, client registered on the fly):
+  `POST /api/v3/oauth/start` returns the user code + verification
+  URL, `GET /api/v3/oauth/device/qr` renders it as a QR code, and
+  `POST /api/v3/oauth/device/poll` completes the login. A completed
+  login becomes a real account via `accounts.AddOAuth` (tokens
+  encrypted at rest). The PKCE verifier and device code never leave
+  the server; states are single-use, 10-minute expiry.
+- Honest errors instead of fake logins: API-key-only providers
+  answer `api_key_only`; providers with a login URL but no wired
+  flow (e.g. `azure`, `openai`'s ChatGPT lane) answer
+  `oauth_not_configured` with setup help; a missing BYO client id
+  names the exact `oauth_client_id` to add in meguri.yaml. Risk
+  notices show before start: the provider's own Risk Warning plus
+  flow notes (Qwen's free OAuth tier ended 2026-04-15; GitHub and
+  Amazon Q logins have no refresh token, so Meguri asks for a fresh
+  sign-in instead of failing silently). Qwen refresh is now wired
+  in the auto-refresher (same token endpoint + public client).
+- Verified live 2026-12-09 (not just against the fake server):
+  `claudecode` start returns a real claude.ai authorize URL with
+  PKCE challenge + `redirect_uri=http://localhost:18099/oauth/callback`;
+  `qwen` start returns a real user code from chat.qwen.ai;
+  `amazonq` start returns a real user code from the SSO OIDC API;
+  device poll returns `pending` before authorization. Two
+  live-probe corrections are in the code: the SSO OIDC API host is
+  `https://oidc.{region}.amazonaws.com`, not
+  `portal.sso.{region}.amazonaws.com` (the portal 404s
+  `/client/register`), and the SSO OIDC API is rest-json (JSON
+  bodies, camelCase keys), not form-encoded OAuth; Qwen's WAF
+  blocks Go's default User-Agent with a 405 block page, so Qwen
+  OAuth requests send the CLI's `node` UA.
+- Fixed alongside: the auto-refresher matched the config name
+  `"claude-code"`, which never matches a registry account id
+  (`"claudecode"`), so Claude Code token refresh could never fire —
+  it now matches the registry id. Flow ids are registry ids
+  (`claudecode`, `githubmodels`, `amazonq`); a regression test pins
+  that, because the hyphenated config names look right but do not
+  exist in the registry.
+- Tests: 8 new tests in `internal/api/oauth_test.go` against a fake
+  OAuth server (browser start/callback/paste, device flows incl.
+  QR + pending/complete, honest errors, registry-id pinning) —
+  `go test ./...` all 43 packages ok, `npm test` 9/9.
+
 ### Added (Provider expansion slice, v0.3.0)
 
 - All 65 providers from the Meguri Mobile Mockup are now registered
-  (`internal/providers/catalog/`): 29 LIVE OpenAI-compatible (chat +
-  streaming + model sync via `GET {baseURL}/models`, probed live
-  2026-12-09), 26 STUB (registered with correct metadata, but
-  Chat/Test/DiscoverModels refuse with the real reason: no public
-  chat API, SigV4, Azure deployment paths, media APIs, or model
-  families with no API of their own), 2 DISABLED (OctoAI, Anyscale —
-  services closed). OAuth 19 / API-key-only 46, verified live from
-  `/api/v3/providers`. Antigravity stays disabled with its warning,
-  OFF by default.
+  (`internal/providers/catalog/`). Gap 1 (2026-12-09) made them all
+  LIVE or honestly reclassified: the former 26 STUB are now live
+  clients (Azure deployment-scoped, Bedrock SigV4, Vertex
+  generateContent, Replicate predictions, Stability image,
+  ElevenLabs speech, Runway video, 7 Hugging Face model families
+  served by the HF router) or KindNoAPI (10 providers with no public
+  API), plus 2 DISABLED (OctoAI, Anyscale — services closed; yi
+  joined them, `/v1/models` returns 410). OAuth 19 / API-key-only
+  46, verified live from `/api/v3/providers`. Antigravity stays
+  disabled with its warning, OFF by default.
 - 51 real provider icons vendored to `internal/ui/icons/` (Simple
   Icons CC0, LobeHub MIT, gilbarbara CC0, Tabler MIT); 6 providers
   keep the neutral initial tile because no verified icon exists
@@ -150,8 +206,9 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
   so a real second physical device cannot reach it yet (a LAN
   pairing listener is still missing); the pair redeem flow is fully
   implemented and testable on one device (two browsers) and via
-  curl. The OAuth login flow (start/callback) is not wired; only
-  auto-refresh of already-connected accounts is in. Chats do not
+  curl. The OAuth login flow (start/callback/device) is wired since
+  Gap 2 (see the OAuth login flows slice above); only auto-refresh
+  of already-connected accounts was in before that. Chats do not
   move in a pair snapshot, only in file backups. A backup password
   is separate from the login password, and changing the login
   password does not re-encrypt old backups (old-password backups
@@ -310,12 +367,6 @@ ordered by commit time: v0.1.0, v0.2.0, v0.2.1, v0.3.0.
 
 ### Honest gaps remaining in v0.3.0
 
-- 26 STUB providers cannot chat yet (Azure needs a deployment
-  path + api-version, Bedrock needs SigV4, Vertex needs
-  project/location + OAuth2, Replicate uses a predictions API,
-  media APIs need image/video/audio paths).
-- OAuth login flow (start/callback) is not wired; only
-  auto-refresh of already-connected accounts is in.
 - The server still binds loopback only, so sync between two
   physical devices cannot reach it yet (no LAN pairing listener).
 - The Windows `.zip` extract path is untested and the macOS /

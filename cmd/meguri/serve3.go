@@ -253,12 +253,14 @@ func runServe3(configPath, listen, dataDir string) {
 		log.Fatalf("auth: %v", err)
 	}
 	// OAuth auto-refresh: expired provider tokens refresh where the
-	// provider supports it (Claude Code + Gemini have known token
-	// endpoints and public clients); every other provider reports an
-	// honest "log in again" through accounts.ErrReauthRequired.
+	// provider supports it (Claude Code + Gemini + Qwen have known
+	// token endpoints and public clients); every other provider
+	// reports an honest "log in again" through
+	// accounts.ErrReauthRequired. The provider id here is the
+	// registry id ("claudecode", not the config name "claude-code").
 	accts.SetRefresher(func(ctx context.Context, providerID string) (*oauth.TokenClient, error) {
 		switch providerID {
-		case "claude-code":
+		case "claudecode":
 			return &oauth.TokenClient{TokenURL: oauth.ClaudeCodeTokenURL, ClientID: oauth.ClaudeCodeClientID}, nil
 		case "gemini":
 			pc := cfg.ProviderByName("gemini")
@@ -266,10 +268,30 @@ func runServe3(configPath, listen, dataDir string) {
 				return nil, fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (see README)")
 			}
 			return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: pc.OAuthClientID}, nil
+		case "qwen":
+			return &oauth.TokenClient{TokenURL: oauth.QwenTokenURL, ClientID: oauth.QwenClientID, UserAgent: "node"}, nil
 		default:
 			return nil, fmt.Errorf("provider %q has no known token endpoint for automatic refresh", providerID)
 		}
 	})
+	// OAuth login flows (v0.3.0, Gap 2): the dashboard's Add Account
+	// > OAuth tab starts browser/device logins through the API.
+	// The redirect base is this server's own localhost address, so
+	// the provider returns the browser to /oauth/callback here.
+	_, listenPort, err := net.SplitHostPort(cfg.Listen)
+	if err != nil || listenPort == "" {
+		listenPort = "8080"
+	}
+	oauthCfg := &api.OAuthFlowConfig{RedirectBase: "http://localhost:" + listenPort}
+	if pc := cfg.ProviderByName("gemini"); pc != nil {
+		oauthCfg.GoogleClientID = pc.OAuthClientID
+	}
+	// "github-models" is the meguri.yaml provider name; the
+	// registry id the API uses is "githubmodels".
+	if pc := cfg.ProviderByName("github-models"); pc != nil {
+		oauthCfg.GitHubClientID = pc.OAuthClientID
+	}
+	srv.SetOAuthFlowConfig(oauthCfg)
 	srv.SetAuth(authSvc)
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
@@ -277,6 +299,7 @@ func runServe3(configPath, listen, dataDir string) {
 	root := http.NewServeMux()
 	root.Handle("/v1/", srv.Handler())
 	root.Handle("/api/v3/", srv.Handler())
+	root.Handle("/oauth/callback", srv.OAuthCallbackHandler())
 	root.Handle("/", http.FileServer(http.FS(ui.FS)))
 	httpServer := &http.Server{
 		Addr:         cfg.Listen,

@@ -48,6 +48,13 @@ type Server struct {
 	// a local account exists, /api/v3/* (except /api/v3/auth/* and
 	// /api/v3/health) requires a session; /v1/* stays localhost-only.
 	Auth *auth.Service
+	// OAuthCfg is the OAuth login config (v0.3.0, Gap 2): BYO
+	// client ids from meguri.yaml + the localhost redirect base.
+	// Nil means OAuth login is not wired: the /api/v3/oauth/*
+	// endpoints still answer, but browser flows have no redirect
+	// base and BYO providers report oauth_not_configured.
+	OAuthCfg   *OAuthFlowConfig
+	oauthFlows *oauthFlowStore
 }
 
 // SetMemory wires the shared-memory service after construction.
@@ -65,7 +72,7 @@ func NewServer(engine *router.Engine, accts *accounts.Service, a *app.App, logge
 	if logger == nil {
 		return nil, fmt.Errorf("api: logger is required")
 	}
-	return &Server{Engine: engine, Accounts: accts, App: a, Logger: logger}, nil
+	return &Server{Engine: engine, Accounts: accts, App: a, Logger: logger, oauthFlows: newOAuthFlowStore()}, nil
 }
 
 // Handler returns the full route table wrapped in the localhost-only
@@ -122,6 +129,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/agent/integrations", s.handleAgentConnect)
 	mux.HandleFunc("DELETE /api/v3/agent/integrations/{host}", s.handleAgentDisconnect)
 	mux.HandleFunc("POST /api/v3/agent/integrations/{host}/test", s.handleAgentTestIntegration)
+	// OAuth login flows (v0.3.0, Gap 2): browser PKCE start +
+	// paste-callback fallback, device flow start/poll/QR.
+	mux.HandleFunc("POST /api/v3/oauth/start", s.handleOAuthStart)
+	mux.HandleFunc("POST /api/v3/oauth/callback", s.handleOAuthCallback)
+	mux.HandleFunc("POST /api/v3/oauth/device/poll", s.handleOAuthDevicePoll)
+	mux.HandleFunc("GET /api/v3/oauth/device/qr", s.handleOAuthDeviceQR)
 	// Local auth + sync (v0.3.0 Auth/Sync slice).
 	mux.HandleFunc("GET /api/v3/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("GET /api/v3/auth/me", s.handleAuthMe)

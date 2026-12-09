@@ -138,11 +138,15 @@ type TokenResponse struct {
 }
 
 // TokenClient talks to one provider's token endpoint (form-encoded).
+// HTTP is the transport override (tests); UserAgent overrides the
+// User-Agent header (Qwen's WAF blocks Go's default
+// "Go-http-client/1.1", so Qwen requests send the CLI's "node").
 type TokenClient struct {
 	TokenURL     string
 	ClientID     string
 	ClientSecret string // "" for public clients (PKCE only)
 	HTTP         *http.Client
+	UserAgent    string
 }
 
 // ExchangeCode swaps an authorization code + PKCE verifier for tokens.
@@ -179,6 +183,12 @@ func (c *TokenClient) postForm(ctx context.Context, form url.Values) (TokenRespo
 		return TokenResponse{}, fmt.Errorf("build token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// GitHub's token endpoint answers form-encoded by default and
+	// JSON only when asked; Claude/Google answer JSON either way.
+	req.Header.Set("Accept", "application/json")
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("token request: %w", err)
