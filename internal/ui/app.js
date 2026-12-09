@@ -34,6 +34,7 @@
     view: "chat", page: null, pageArg: null,
     provFilter: "all", provQuery: "", modelQuery: "",
     chatSearch: "", pinnedOnly: false,
+    mem: { q: "", kind: "all", list: [], events: [], runs: [], settings: null, lastRun: null, keeperMode: "rules", error: "", eventsError: "", runsError: "", settingsError: "", editId: null, loading: false },
     sending: false, loaded: false, loadError: false,
     lastAcctTest: null, lastProvTest: null
   };
@@ -471,12 +472,11 @@
         if (m.quotaPercent != null && m.quotaPercent >= 80) {
           warn = '<div class="msg-warn">' + esc(m.quotaPercent >= 100 ? t("quotaGone") : t("quotaLeft", { n: Math.round(100 - m.quotaPercent) })) + "</div>";
         }
-        var meta = "";
-        if (m.usage) {
-          meta = '<div class="msg-meta"><span>' + esc(t("usageTokens", { p: fmtNum(m.usage.prompt_tokens || 0), c: fmtNum(m.usage.completion_tokens || 0), t: fmtNum(m.usage.total_tokens || 0) })) + "</span>" +
-            '<button type="button" data-pin="' + esc(m.id) + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
-            '<button type="button" data-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button></div>";
-        }
+        var meta = '<div class="msg-meta">' +
+          (m.usage ? "<span>" + esc(t("usageTokens", { p: fmtNum(m.usage.prompt_tokens || 0), c: fmtNum(m.usage.completion_tokens || 0), t: fmtNum(m.usage.total_tokens || 0) })) + "</span>" : "") +
+          '<button type="button" data-pin="' + esc(m.id) + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
+          '<button type="button" data-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button>" +
+          '<button type="button" data-save-mem="' + esc(m.id) + '">🧠 ' + esc(t("memSaveToMemory")) + "</button></div>";
         html += '<div class="msg msg-ai">' + warn + label + '<div class="msg-text">' + highlight(m.content, q) + "</div>" + meta + "</div>";
       }
     });
@@ -495,6 +495,21 @@
         var m = null;
         chat.messages.forEach(function (x) { if (x.id === id) m = x; });
         if (m && navigator.clipboard) navigator.clipboard.writeText(m.content).then(function () { toast(t("copied")); });
+      });
+    });
+    box.querySelectorAll("[data-save-mem]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-save-mem");
+        var m = null;
+        chat.messages.forEach(function (x) { if (x.id === id) m = x; });
+        if (!m || !m.content.trim()) return;
+        el.disabled = true;
+        // Manual save only: chat is never auto-saved to memory.
+        apiPost("/api/v3/memory", { kind: "fact", content: m.content, importance: 3 }).then(function () {
+          toast(t("memSaved"));
+        }).catch(function (err) {
+          toast(t("errSend", { e: err.message }));
+        }).then(function () { el.disabled = false; });
       });
     });
     box.scrollTop = box.scrollHeight;
@@ -1126,8 +1141,321 @@
     html += '<div class="card"><h2>' + esc(t("retryMain")) + "</h2><p>" + esc(t("retryMainSub")) + "</p></div>";
     body.innerHTML = html;
   }
+  /* ---------------- memory (Settings > Memory) ----------------
+     Real page over /api/v3/memory. Starts empty: no sample memories,
+     no fake facts. Every section that the backend does not serve yet
+     says so with the server's own error instead of inventing data. */
+  var MEM_KINDS = ["fact", "preference", "project", "person", "decision"];
+  function memKindLabel(k) {
+    return { fact: t("memKindFact"), preference: t("memKindPreference"), project: t("memKindProject"), person: t("memKindPerson"), decision: t("memKindDecision") }[k] || k;
+  }
+  function memCall(path, method, data) {
+    if (!method) return api(path);
+    return api(path, { method: method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}) });
+  }
+  function memSettingsObj() {
+    var s = S.mem.settings || {};
+    return {
+      enabled: s.enabled !== false,
+      context_budget_tokens: s.context_budget_tokens != null ? s.context_budget_tokens : 800,
+      keeper_llm_enabled: !!s.keeper_llm_enabled,
+      keeper_model: s.keeper_model || "auto"
+    };
+  }
+  function memLoadAll() {
+    S.mem.loading = true;
+    var done = function () { S.mem.loading = false; memDrawAll(); };
+    Promise.all([
+      api("/api/v3/memory/settings").then(function (r) { S.mem.settings = r.settings || r; S.mem.settingsError = ""; }).catch(function (e) { S.mem.settings = null; S.mem.settingsError = e.message; }),
+      api("/api/v3/memory?status=active&limit=100").then(function (r) { S.mem.list = r.memories || []; S.mem.error = ""; }).catch(function (e) { S.mem.list = []; S.mem.error = e.message; }),
+      api("/api/v3/memory/events?limit=20").then(function (r) { S.mem.events = r.events || []; S.mem.eventsError = ""; }).catch(function (e) { S.mem.events = []; S.mem.eventsError = e.message; }),
+      api("/api/v3/memory/keeper/runs").then(function (r) { S.mem.runs = r.runs || []; S.mem.runsError = ""; }).catch(function (e) { S.mem.runs = []; S.mem.runsError = e.message; })
+    ]).then(done);
+  }
+  function memFiltered() {
+    var q = (S.mem.q || "").toLowerCase();
+    return S.mem.list.filter(function (m) {
+      if (S.mem.kind !== "all" && m.kind !== S.mem.kind) return false;
+      if (q && (m.content || "").toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) {
+      if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      return String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || ""));
+    });
+  }
+  function memCardHtml(m) {
+    var editing = S.mem.editId === m.id;
+    var head = '<div class="row between"><span class="pill">' + esc(memKindLabel(m.kind)) + "</span>" +
+      '<span class="row">' + (m.pinned ? '<span class="pill ok">📌 ' + esc(t("memPinned")) + "</span>" : "") +
+      '<span class="pill mut">' + esc(t("memImportance")) + " " + esc(String(m.importance == null ? "—" : m.importance)) + "</span></span></div>";
+    if (editing) {
+      return '<div class="card mem-card" style="margin-top:10px">' + head +
+        '<div style="display:grid;gap:10px;margin-top:10px">' +
+        '<label class="fld"><span>' + esc(t("memContent")) + '</span><textarea class="input" id="memEditContent" rows="3">' + esc(m.content || "") + "</textarea></label>" +
+        '<label class="fld"><span>' + esc(t("memKind")) + '</span><select class="input" id="memEditKind">' +
+        MEM_KINDS.map(function (k) { return '<option value="' + k + '"' + (m.kind === k ? " selected" : "") + ">" + esc(memKindLabel(k)) + "</option>"; }).join("") + "</select></label>" +
+        '<label class="fld"><span>' + esc(t("memImportance")) + ' — <b id="memEditImpVal">' + esc(String(m.importance || 3)) + '</b></span><input type="range" id="memEditImp" min="1" max="5" step="1" value="' + esc(String(m.importance || 3)) + '"></label>' +
+        '<div class="row"><button class="btn primary small" type="button" data-mem-save="' + esc(m.id) + '">' + esc(t("memSaveEdit")) + "</button>" +
+        '<button class="btn small" type="button" data-mem-cancel-edit>' + esc(t("cancel")) + "</button></div></div></div>";
+    }
+    return '<div class="card mem-card" style="margin-top:10px">' + head +
+      '<p class="mem-content">' + esc(m.content || "") + "</p>" +
+      '<p style="font-size:12.5px;color:var(--muted)">' +
+      (m.source ? esc(t("memSource", { s: m.source })) + " · " : "") +
+      esc(t("memCreated")) + ": " + esc(fmtDate(m.created_at)) + "</p>" +
+      '<div class="row">' +
+      '<button class="btn small" type="button" data-mem-pin="' + esc(m.id) + '" data-pinned="' + (m.pinned ? "1" : "0") + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
+      '<button class="btn small" type="button" data-mem-edit="' + esc(m.id) + '">' + esc(t("memEdit")) + "</button>" +
+      '<button class="btn small danger" type="button" data-mem-archive="' + esc(m.id) + '">' + esc(t("memArchive")) + "</button>" +
+      '<button class="btn small" type="button" data-mem-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button></div></div>";
+  }
+  function memDrawList() {
+    var box = $("memList");
+    if (!box) return;
+    if (S.mem.loading) { box.innerHTML = '<p class="empty">' + esc(t("loading")) + "</p>"; return; }
+    if (S.mem.error) {
+      box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.error })) + "</p><p>" + esc(t("memNoBackend")) + "</p>";
+      return;
+    }
+    var list = memFiltered();
+    var html = '<p style="font-size:13px;color:var(--muted)">' + esc(t("memCount", { n: list.length })) + "</p>";
+    if (!S.mem.list.length) {
+      html += '<p class="empty"><b>' + esc(t("memEmpty")) + "</b>" + esc(t("memEmptySub")) + "</p>";
+    } else if (!list.length) {
+      html += '<p class="empty">' + esc(t("searchNoMatch", { q: S.mem.q })) + "</p>";
+    } else {
+      html += list.map(memCardHtml).join("");
+    }
+    box.innerHTML = html;
+    memWireList(box);
+  }
+  function memWireList(box) {
+    box.querySelectorAll("[data-mem-pin]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var pinned = b.getAttribute("data-pinned") !== "1";
+        memCall("/api/v3/memory/" + encodeURIComponent(b.getAttribute("data-mem-pin")), "PATCH", { pinned: pinned })
+          .then(function () { memLoadAll(); }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+    box.querySelectorAll("[data-mem-edit]").forEach(function (b) {
+      b.addEventListener("click", function () { S.mem.editId = b.getAttribute("data-mem-edit"); memDrawList(); });
+    });
+    box.querySelectorAll("[data-mem-cancel-edit]").forEach(function (b) {
+      b.addEventListener("click", function () { S.mem.editId = null; memDrawList(); });
+    });
+    box.querySelectorAll("[data-mem-save]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-mem-save");
+        memCall("/api/v3/memory/" + encodeURIComponent(id), "PATCH", {
+          content: $("memEditContent").value.trim(),
+          kind: $("memEditKind").value,
+          importance: parseInt($("memEditImp").value, 10)
+        }).then(function () { S.mem.editId = null; toast(t("memUpdated")); memLoadAll(); })
+        .catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+    box.querySelectorAll("[data-mem-archive]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (!window.confirm(t("memArchiveConfirm"))) return;
+        memCall("/api/v3/memory/" + encodeURIComponent(b.getAttribute("data-mem-archive")), "DELETE")
+          .then(function () { toast(t("memArchived")); memLoadAll(); }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+    box.querySelectorAll("[data-mem-copy]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var m = null;
+        S.mem.list.forEach(function (x) { if (x.id === b.getAttribute("data-mem-copy")) m = x; });
+        if (m && navigator.clipboard) navigator.clipboard.writeText(m.content || "").then(function () { toast(t("copied")); });
+      });
+    });
+    var imp = $("memEditImp");
+    if (imp) imp.addEventListener("input", function () { $("memEditImpVal").textContent = imp.value; });
+  }
+  function memDrawReview() {
+    var box = $("memReview");
+    if (!box) return;
+    if (S.mem.eventsError) { box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.eventsError })) + "</p>"; return; }
+    var pending = S.mem.events.filter(function (e) { return e.reviewed === 0 || e.reviewed === false || e.reviewed === "0"; });
+    if (!pending.length) { box.innerHTML = '<p class="empty">' + esc(t("memReviewEmpty")) + "</p>"; return; }
+    box.innerHTML = pending.map(function (e) {
+      return '<div class="card mem-card" style="margin-top:10px"><div class="row between"><b>' + esc(e.action || "") + '</b><span class="pill mut">' + esc(fmtDate(e.created_at)) + "</span></div>" +
+        (e.before_text ? '<p class="mem-before"><b>' + esc(t("memBefore")) + ":</b> " + esc(e.before_text) + "</p>" : "") +
+        (e.after_text ? '<p class="mem-after"><b>' + esc(t("memAfter")) + ":</b> " + esc(e.after_text) + "</p>" : "") +
+        (e.reason ? '<p style="font-size:13px;color:var(--muted)">' + esc(t("memReason")) + ": " + esc(e.reason) + "</p>" : "") +
+        '<div class="row"><button class="btn primary small" type="button" data-review="' + esc(e.id) + '" data-apply="1">' + esc(t("memApprove")) + "</button>" +
+        '<button class="btn small danger" type="button" data-review="' + esc(e.id) + '" data-apply="0">' + esc(t("memReject")) + "</button></div></div>";
+    }).join("");
+    box.querySelectorAll("[data-review]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        memCall("/api/v3/memory/events/" + encodeURIComponent(b.getAttribute("data-review")) + "/review", "POST",
+          { reviewed: true, apply: b.getAttribute("data-apply") === "1" })
+          .then(function () { toast(t("memReviewed")); memLoadAll(); })
+          .catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+  }
+  function memDrawLog() {
+    var box = $("memLog");
+    if (!box) return;
+    if (S.mem.eventsError) { box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.eventsError })) + "</p>"; return; }
+    if (!S.mem.events.length) { box.innerHTML = '<p class="empty">' + esc(t("memLogEmpty")) + "</p>"; return; }
+    box.innerHTML = '<div class="kv">' + S.mem.events.map(function (e) {
+      var reviewed = !(e.reviewed === 0 || e.reviewed === false || e.reviewed === "0");
+      return '<div class="kv-row" style="align-items:flex-start"><span><b>' + esc(e.action || "") + "</b>" +
+        (e.after_text ? '<br><span style="color:var(--muted);font-size:12.5px">' + esc(String(e.after_text).slice(0, 120)) + "</span>" : "") +
+        (e.reason ? '<br><span style="color:var(--muted);font-size:12.5px">' + esc(e.reason) + "</span>" : "") + "</span>" +
+        '<span style="text-align:right;white-space:nowrap"><span class="pill ' + (reviewed ? "ok" : "mut") + '">' + esc(reviewed ? t("memReviewed") : t("memReviewTitle")) + '</span><br><span style="font-size:12px;color:var(--muted)">' + esc(fmtDate(e.created_at)) + "</span></span></div>";
+    }).join("") + "</div>";
+  }
+  function memDrawKeeper() {
+    var box = $("memKeeperResult");
+    if (box && S.mem.lastRun) {
+      var r = S.mem.lastRun;
+      box.innerHTML = '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("memStatus")) + "</span><span>" + esc(r.status || "") + "</span></div>" +
+        '<div class="kv-row"><span class="kv-label">' + esc(t("memKeeperMerged", { n: "" }).replace(/:\s*$/, "")) + "</span><span>" + esc(String(r.merged || 0)) + "</span></div>" +
+        '<div class="kv-row"><span class="kv-label">' + esc(t("memKeeperSuperseded", { n: "" }).replace(/:\s*$/, "")) + "</span><span>" + esc(String(r.superseded || 0)) + "</span></div>" +
+        '<div class="kv-row"><span class="kv-label">' + esc(t("memKeeperProposals", { n: "" }).replace(/:\s*$/, "")) + "</span><span>" + esc(String(r.proposals || 0)) + "</span></div></div>" +
+        (r.error ? '<p class="notice bad" style="margin-top:8px">' + esc(r.error) + "</p>" : "");
+    }
+    var hist = $("memKeeperRuns");
+    if (!hist) return;
+    if (S.mem.runsError) { hist.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.runsError })) + "</p>"; return; }
+    if (!S.mem.runs.length) { hist.innerHTML = '<p class="empty">' + esc(t("memKeeperRunsEmpty")) + "</p>"; return; }
+    hist.innerHTML = '<div class="kv">' + S.mem.runs.map(function (r) {
+      return '<div class="kv-row"><span><b>' + esc(r.mode || "") + "</b> · " + esc(r.status || "") + "</span><span style=\"text-align:right\">" +
+        esc(t("memKeeperMerged", { n: r.merged || 0 })) + " · " + esc(t("memKeeperSuperseded", { n: r.superseded || 0 })) + " · " + esc(t("memKeeperProposals", { n: r.proposals || 0 })) +
+        '<br><span style="font-size:12px;color:var(--muted)">' + esc(fmtDate(r.created_at)) + "</span></span></div>";
+    }).join("") + "</div>";
+  }
+  function memDrawSettings() {
+    var box = $("memSettingsBody");
+    if (!box) return;
+    if (S.mem.settingsError) {
+      box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.settingsError })) + "</p><p>" + esc(t("memNoBackend")) + "</p>";
+      return;
+    }
+    var s = memSettingsObj();
+    box.innerHTML =
+      '<div class="row between"><span><b>' + esc(t("memEnabled")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("memEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetEnabled"' + (s.enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<label class="fld" style="margin-top:12px"><span>' + esc(t("memBudgetTokens")) + '</span><input class="input" id="memSetBudget" type="number" min="0" step="50" value="' + esc(String(s.context_budget_tokens)) + '"></label>' +
+      '<p style="font-size:12.5px;color:var(--muted)">' + esc(t("memBudgetSub")) + "</p>" +
+      '<div class="row between" style="margin-top:12px"><span><b>' + esc(t("memKeeperLlmEnabled")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("memKeeperLlmEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetLlm"' + (s.keeper_llm_enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<label class="fld" style="margin-top:12px"><span>' + esc(t("memKeeperModel")) + '</span><input class="input" id="memSetModel" type="text" placeholder="' + esc(t("memKeeperModelPh")) + '" value="' + esc(s.keeper_model) + '" autocomplete="off"></label>' +
+      '<div class="row" style="margin-top:12px"><button class="btn primary" type="button" id="memSetSave">' + esc(t("memSaveSettings")) + "</button>" +
+      '<span id="memSetMsg" style="font-size:13px"></span></div>';
+    $("memSetSave").addEventListener("click", function () {
+      var body = {
+        enabled: $("memSetEnabled").checked,
+        context_budget_tokens: parseInt($("memSetBudget").value, 10) || 800,
+        keeper_llm_enabled: $("memSetLlm").checked,
+        keeper_model: $("memSetModel").value.trim() || "auto"
+      };
+      $("memSetMsg").textContent = t("loading");
+      memCall("/api/v3/memory/settings", "POST", body).then(function (r) {
+        S.mem.settings = r.settings || r; toast(t("memSettingsSaved")); memDrawAll();
+      }).catch(function (e) { $("memSetMsg").textContent = t("errSend", { e: e.message }); });
+    });
+    var note = $("memKeeperLlmNote");
+    if (note) note.hidden = !(S.mem.keeperMode === "llm" && !s.keeper_llm_enabled);
+  }
+  function memDrawAll() { memDrawSettings(); memDrawList(); memDrawReview(); memDrawLog(); memDrawKeeper(); }
+  function memExport(format) {
+    fetch("/api/v3/memory/export?format=" + encodeURIComponent(format)).then(function (res) {
+      if (!res.ok) return res.json().catch(function () { return {}; }).then(function (b) { throw new Error((b.error && b.error.message) || res.statusText); });
+      return res.blob();
+    }).then(function (blob) {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = format === "md" ? "meguri-memories.md" : "meguri-memories.json";
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+      toast(t("memExported"));
+    }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+  }
   function renderMemoryPage(body) {
-    body.innerHTML = '<div class="card"><h2>' + esc(t("memoryComing")) + "</h2><p>" + esc(t("memoryComingSub")) + "</p></div>";
+    S.mem.editId = null;
+    var kindOpts = '<option value="all">' + esc(t("memKindAll")) + "</option>" +
+      MEM_KINDS.map(function (k) { return '<option value="' + k + '">' + esc(memKindLabel(k)) + "</option>"; }).join("");
+    body.innerHTML =
+      '<div class="card"><p>' + esc(t("memIntro")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("memAddTitle")) + '</h2><div style="display:grid;gap:12px;margin-top:8px">' +
+      '<label class="fld"><span>' + esc(t("memKind")) + '</span><select class="input" id="memAddKind">' +
+      MEM_KINDS.map(function (k) { return '<option value="' + k + '">' + esc(memKindLabel(k)) + "</option>"; }).join("") + "</select></label>" +
+      '<label class="fld"><span>' + esc(t("memContent")) + '</span><textarea class="input" id="memAddContent" rows="3" placeholder="' + esc(t("memContentPh")) + '"></textarea></label>' +
+      '<label class="fld"><span>' + esc(t("memImportance")) + ' — <b id="memAddImpVal">3</b> / 5</span><input type="range" id="memAddImp" min="1" max="5" step="1" value="3"></label>' +
+      '<div class="row"><button class="btn primary" type="button" id="memAddBtn">' + esc(t("memAdd")) + "</button>" +
+      '<span id="memAddMsg" style="font-size:13px"></span></div></div></div>' +
+      '<div class="card"><h2>' + esc(t("memListTitle")) + "</h2>" +
+      '<div class="row" style="margin-top:8px"><input id="memSearch" class="input" type="search" placeholder="' + esc(t("memSearchPh")) + '" value="' + esc(S.mem.q) + '" style="flex:1;min-width:160px">' +
+      '<select class="input" id="memKindFilter" style="width:auto">' + kindOpts + "</select></div>" +
+      '<div id="memList"></div></div>' +
+      '<div class="card"><h2>' + esc(t("memKeeperTitle")) + "</h2><p>" + esc(t("memKeeperSub")) + "</p>" +
+      '<div class="row" style="margin-top:8px"><span class="kv-label">' + esc(t("memMode")) + '</span><div class="seg" role="group">' +
+      '<button type="button" data-keeper-mode="rules"' + (S.mem.keeperMode === "rules" ? ' class="on"' : "") + ">" + esc(t("memModeRules")) + "</button>" +
+      '<button type="button" data-keeper-mode="llm"' + (S.mem.keeperMode === "llm" ? ' class="on"' : "") + ">" + esc(t("memModeLlm")) + "</button></div></div>" +
+      '<p style="font-size:12.5px;color:var(--muted)">' + esc(S.mem.keeperMode === "llm" ? t("memModeLlmSub") : t("memModeRulesSub")) + "</p>" +
+      '<div class="row"><button class="btn primary" type="button" id="memKeeperRun">' + esc(t("memRunKeeper")) + "</button>" +
+      '<span id="memKeeperMsg" style="font-size:13px"></span></div>' +
+      '<div id="memKeeperResult" style="margin-top:10px"></div>' +
+      '<h3 style="margin-top:14px">' + esc(t("memKeeperRuns")) + '</h3><div id="memKeeperRuns"></div></div>' +
+      '<div class="card"><h2>' + esc(t("memReviewTitle")) + '</h2><div id="memReview"></div></div>' +
+      '<div class="card"><h2>' + esc(t("memLogTitle")) + '</h2><div id="memLog"></div></div>' +
+      '<div class="card"><h2>' + esc(t("memExportTitle")) + '</h2><div class="row"><button class="btn" type="button" id="memExportJson">' + esc(t("memExportJson")) + "</button>" +
+      '<button class="btn" type="button" id="memExportMd">' + esc(t("memExportMd")) + "</button></div></div>" +
+      '<div class="card"><h2>' + esc(t("memBudget")) + '</h2><div id="memSettingsBody"></div>' +
+      '<p id="memKeeperLlmNote" class="notice info" hidden>' + esc(t("memKeeperLlmOff")) + "</p></div>";
+    // Add form
+    $("memAddImp").addEventListener("input", function (e) { $("memAddImpVal").textContent = e.target.value; });
+    $("memAddBtn").addEventListener("click", function () {
+      var content = $("memAddContent").value.trim();
+      if (!content) { $("memAddMsg").textContent = t("errSend", { e: "content is required" }); return; }
+      $("memAddMsg").textContent = t("loading");
+      memCall("/api/v3/memory", "POST", { kind: $("memAddKind").value, content: content, importance: parseInt($("memAddImp").value, 10) })
+        .then(function () {
+          $("memAddContent").value = ""; $("memAddMsg").textContent = "";
+          toast(t("memAdded")); memLoadAll();
+        }).catch(function (e) { $("memAddMsg").textContent = t("errSend", { e: e.message }); });
+    });
+    // Search + kind filter (client-side over the loaded list)
+    $("memSearch").addEventListener("input", function (e) { S.mem.q = e.target.value; memDrawList(); });
+    var kf = $("memKindFilter");
+    kf.value = S.mem.kind;
+    kf.addEventListener("change", function () { S.mem.kind = kf.value; memDrawList(); });
+    // Keeper mode + run
+    body.querySelectorAll("[data-keeper-mode]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        S.mem.keeperMode = b.getAttribute("data-keeper-mode");
+        renderPage();
+      });
+    });
+    $("memKeeperRun").addEventListener("click", function () {
+      var s = memSettingsObj();
+      if (S.mem.keeperMode === "llm" && !s.keeper_llm_enabled) {
+        $("memKeeperLlmNote").hidden = false;
+        $("memKeeperMsg").textContent = t("memKeeperLlmOff");
+        return;
+      }
+      $("memKeeperMsg").textContent = t("memKeeperRunning");
+      var payload = { mode: S.mem.keeperMode };
+      if (S.mem.keeperMode === "llm") payload.model = s.keeper_model || "auto";
+      memCall("/api/v3/memory/keeper/run", "POST", payload).then(function (r) {
+        S.mem.lastRun = r.run || r;
+        $("memKeeperMsg").textContent = "";
+        if (S.mem.lastRun.error) toast(t("errSend", { e: S.mem.lastRun.error }));
+        else toast(t("memKeeperDone"));
+        memLoadAll();
+      }).catch(function (e) {
+        // Honest backend error (e.g. no LLM account): never fake success.
+        S.mem.lastRun = { mode: S.mem.keeperMode, status: "error", merged: 0, superseded: 0, proposals: 0, error: e.message };
+        $("memKeeperMsg").textContent = t("errSend", { e: e.message });
+        memDrawKeeper();
+      });
+    });
+    // Export
+    $("memExportJson").addEventListener("click", function () { memExport("json"); });
+    $("memExportMd").addEventListener("click", function () { memExport("md"); });
+    memDrawAll();
+    memLoadAll();
   }
 
   /* ---------------- appearance ---------------- */

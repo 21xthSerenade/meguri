@@ -29,6 +29,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/crypto"
+	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/modelsync"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/pricing"
@@ -207,6 +208,31 @@ func runServe3(configPath, listen, dataDir string) {
 	srv, err := api.NewServer(engine, accts, a, a.Logger)
 	if err != nil {
 		log.Fatalf("api: %v", err)
+	}
+	// Shared memory (v0.3.0 Memory slice): the app starts empty, no
+	// sample memories. The keeper LLM is wired only when the user
+	// enabled it in memory settings; otherwise the keeper runs in
+	// rules mode only and LLM runs fail honestly.
+	memSvc := memory.NewService(a.DB)
+	srv.SetMemory(memSvc)
+	if st, err := memSvc.Settings(ctx); err == nil && st.KeeperLLMEnabled {
+		keeperModel := strings.TrimSpace(st.KeeperModel)
+		if keeperModel == "" {
+			keeperModel = "auto"
+		}
+		memSvc.SetChatFunc(func(chatCtx context.Context, model, prompt string) (string, error) {
+			if strings.TrimSpace(model) == "" {
+				model = keeperModel
+			}
+			res, err := engine.Chat(chatCtx, model, providers.ChatRequest{
+				Model:    model,
+				Messages: []providers.Message{{Role: "user", Content: prompt}},
+			})
+			if err != nil {
+				return "", err
+			}
+			return res.Response.Content, nil
+		})
 	}
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static

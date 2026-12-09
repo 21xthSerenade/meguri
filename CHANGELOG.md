@@ -10,6 +10,39 @@ Core Go revamp, from v0.2.1. Work in progress on branch
 `revamp/v0.3.0-core`. Nothing in this section is released yet, and no
 tag has been created for it.
 
+### Added (Memory slice, v0.3.0-dev)
+
+- Shared memory owned by the app (`internal/memory/`, migration
+  `0005_memory.sql`, schema version 5): `memories` (kind
+  fact/preference/project/person/decision, importance 0-1, pinned,
+  status active/superseded/archived), `memory_events` (the edit log:
+  create/update/supersede/archive/merge/proposals/approve/reject),
+  `keeper_runs`. The app starts empty, no sample memories, and
+  nothing is ever hard-deleted: DELETE only archives.
+- Retrieval is hybrid keyword + recency + importance (pinned first)
+  under a hard token budget (default 800 tokens, ~chars/4), injected
+  into `/v1/chat/completions` (streaming and not) and `/v1/responses`
+  as one prepended system block, from the last user message, without
+  mutating stored messages. With no memory service wired, chat works
+  exactly as before.
+- Keeper (`internal/memory`): rules mode deterministically dedupes
+  near-duplicates (token Jaccard >= 0.85, survivor is higher
+  importance/newer, loser superseded, every action logged with
+  reviewed=1) and archives stale low-importance memories (older than
+  90 days, importance < 0.3, not accessed recently). LLM mode makes
+  exactly one call per run over at most 20 active memories and stores
+  JSON proposals only (`propose_merge`/`propose_correct`,
+  reviewed=0, never applied); without a connected account/model it
+  fails honestly with "llm keeper needs a connected account/model".
+  Keeper LLM is wired in `serve3` only when `memory.keeper_llm_enabled`
+  is set, and it runs async/periodic, never per message.
+- Dashboard API (`/api/v3/memory/*`): list/search, create (201),
+  patch (logs before/after), soft-delete, export JSON/Markdown,
+  events list, event review (approve applies a pending LLM proposal,
+  reject only marks reviewed), keeper run/runs, and settings
+  (persisted as `memory.*` keys: enabled=true, budget 800,
+  keeper LLM off, model "auto").
+
 ### Added (UI slice, v0.3.0-dev dashboard)
 
 - Chat-first web UI (`internal/ui/`, embedded in the binary, served by

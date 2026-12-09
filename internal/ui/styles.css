@@ -57,9 +57,17 @@ input, textarea, select { font: inherit; color: var(--text); }
 }
 .messages, .messages p, .messages code, .messages pre, .msg-text, .msg pre,
 .msg code, textarea, input[type="text"], input[type="search"], input[type="password"],
-input[type="email"], input[type="url"] {
+input[type="email"], input[type="url"], .mem-content, .mem-before, .mem-after {
   user-select: text; -webkit-user-select: text;
 }
+/* --- Memory page --- */
+.mem-card p.mem-content { color: var(--text); font-size: 14.5px; white-space: pre-wrap; word-break: break-word; margin: 10px 0; }
+.mem-before, .mem-after {
+  font-size: 13.5px; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 8px 10px; white-space: pre-wrap; word-break: break-word;
+}
+.mem-after { border-color: var(--accent); background: var(--accent-soft); }
+input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px; }
 
 .app { display: flex; height: 100dvh; overflow: hidden; }
 .sidebar {

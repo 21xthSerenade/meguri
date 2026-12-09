@@ -20,6 +20,7 @@ import (
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
 	"github.com/21xthSerenade/meguri/internal/app"
+	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/router"
@@ -31,7 +32,15 @@ type Server struct {
 	Accounts *accounts.Service
 	App      *app.App
 	Logger   *observability.Logger
+	// Memory is the shared-memory service (v0.3.0 Memory slice).
+	// Nil means memory is not wired: chat works exactly as before
+	// and the /api/v3/memory/* endpoints answer 503.
+	Memory *memory.Service
 }
+
+// SetMemory wires the shared-memory service after construction.
+// NewServer's signature is unchanged so existing tests keep working.
+func (s *Server) SetMemory(svc *memory.Service) { s.Memory = svc }
 
 // NewServer builds a Server. engine, accounts and logger are required.
 func NewServer(engine *router.Engine, accts *accounts.Service, a *app.App, logger *observability.Logger) (*Server, error) {
@@ -76,6 +85,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/pricing/refresh", s.handlePricingRefresh)
 	mux.HandleFunc("GET /api/v3/rotation", s.handleRotation)
 	mux.HandleFunc("POST /api/v3/models/sync", s.handleModelSync)
+	// Shared memory (v0.3.0 Memory slice).
+	mux.HandleFunc("GET /api/v3/memory", s.handleMemoryList)
+	mux.HandleFunc("POST /api/v3/memory", s.handleMemoryCreate)
+	mux.HandleFunc("PATCH /api/v3/memory/{id}", s.handleMemoryPatch)
+	mux.HandleFunc("DELETE /api/v3/memory/{id}", s.handleMemoryDelete)
+	mux.HandleFunc("GET /api/v3/memory/export", s.handleMemoryExport)
+	mux.HandleFunc("GET /api/v3/memory/events", s.handleMemoryEvents)
+	mux.HandleFunc("POST /api/v3/memory/events/{id}/review", s.handleMemoryEventReview)
+	mux.HandleFunc("POST /api/v3/memory/keeper/run", s.handleMemoryKeeperRun)
+	mux.HandleFunc("GET /api/v3/memory/keeper/runs", s.handleMemoryKeeperRuns)
+	mux.HandleFunc("GET /api/v3/memory/settings", s.handleMemorySettingsGet)
+	mux.HandleFunc("POST /api/v3/memory/settings", s.handleMemorySettingsPost)
 	return localhostOnly(mux, s.Logger)
 }
 
@@ -147,6 +168,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	for _, m := range req.Messages {
 		chatReq.Messages = append(chatReq.Messages, providers.Message{Role: m.Role, Content: m.Content})
 	}
+	// Shared memory: prepend one system block with retrieved facts
+	// for the last user message (a new slice; stored messages are
+	// untouched). Streams receive the same augmented request.
+	chatReq.Messages = s.memoryContextFor(r.Context(), chatReq.Messages)
 	ctx := r.Context()
 	if req.Stream {
 		s.handleChatStream(w, r, model, chatReq)
@@ -264,6 +289,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// Shared memory, same as chat completions.
+	messages = s.memoryContextFor(r.Context(), messages)
 	res, err := s.Engine.Chat(r.Context(), model, providers.ChatRequest{Model: model, Messages: messages})
 	if err != nil {
 		s.writeRouterError(w, err)

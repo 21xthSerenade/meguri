@@ -15,6 +15,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
+	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/quota"
@@ -81,6 +82,7 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.SetMemory(memory.NewService(database))
 	return srv, svc
 }
 
@@ -278,4 +280,136 @@ func TestChatNoAccounts503(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestMemoryAPI(t *testing.T) {
+	srv, _ := testServer(t)
+	ctx := context.Background()
+
+	// Settings defaults.
+	rec := doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory/settings", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settings status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var st map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st["enabled"] != true || st["context_budget_tokens"].(float64) != 800 ||
+		st["keeper_llm_enabled"] != false || st["keeper_model"] != "auto" {
+		t.Fatalf("settings defaults = %v", st)
+	}
+
+	// Create two near-duplicate memories.
+	var id1, id2 string
+	for i, content := range []string{
+		"Arief likes iced tea with lemon and honey",
+		"Arief likes iced tea with honey and lemon",
+	} {
+		rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/memory",
+			`{"kind":"fact","content":"`+content+`","importance":0.8}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create %d status = %d: %s", i, rec.Code, rec.Body.String())
+		}
+		var created map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			id1 = created["id"].(string)
+		} else {
+			id2 = created["id"].(string)
+		}
+	}
+	// Invalid kind is rejected.
+	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/memory",
+		`{"kind":"nope","content":"x"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad kind status = %d, want 400", rec.Code)
+	}
+	// Search finds both.
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory?q=iced+tea", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+	var list map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	if list["count"].(float64) != 2 {
+		t.Fatalf("search count = %v, want 2", list["count"])
+	}
+	// Chat injection: the last user message retrieves the facts as
+	// one prepended system message; stored messages are untouched.
+	msgs := []providers.Message{{Role: "user", Content: "what tea does Arief like?"}}
+	aug := srv.memoryContextFor(ctx, msgs)
+	if len(aug) != 2 || aug[0].Role != "system" ||
+		!strings.Contains(aug[0].Content, "Meguri shared memory") ||
+		!strings.Contains(aug[0].Content, "iced tea") {
+		t.Fatalf("augmented messages = %+v", aug)
+	}
+	if len(msgs) != 1 {
+		t.Fatal("memoryContextFor mutated the input slice")
+	}
+	// Keeper rules run merges the duplicate.
+	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/memory/keeper/run",
+		`{"mode":"rules"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("keeper run status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var run map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&run); err != nil {
+		t.Fatal(err)
+	}
+	if run["merged"].(float64) != 1 {
+		t.Fatalf("keeper merged = %v, want 1", run["merged"])
+	}
+	// Events show the merge log.
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory/events?limit=50", "")
+	var events map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&events); err != nil {
+		t.Fatal(err)
+	}
+	foundMerge := false
+	for _, e := range events["events"].([]any) {
+		if e.(map[string]any)["action"] == "merge" {
+			foundMerge = true
+		}
+	}
+	if !foundMerge {
+		t.Fatalf("no merge event in %+v", events["events"])
+	}
+	// Export (md) includes the surviving memory.
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory/export?format=md", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "iced tea") {
+		t.Fatalf("export md status = %d: %q", rec.Code, rec.Body.String())
+	}
+	// LLM keeper without a ChatFunc fails honestly with 400.
+	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/memory/keeper/run",
+		`{"mode":"llm"}`)
+	if rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "llm keeper needs a connected account/model") {
+		t.Fatalf("llm keeper status = %d, want 400 with honest error: %s", rec.Code, rec.Body.String())
+	}
+	// DELETE soft-archives; the row is still listed under archived.
+	rec = doReq(t, srv, "127.0.0.1:1", "DELETE", "/api/v3/memory/"+id2, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var deleted map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&deleted); err != nil {
+		t.Fatal(err)
+	}
+	if deleted["status"] != "archived" {
+		t.Fatalf("delete status = %v, want archived", deleted["status"])
+	}
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory?status=archived", "")
+	var archived map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&archived); err != nil {
+		t.Fatal(err)
+	}
+	if archived["count"].(float64) < 1 {
+		t.Fatalf("archived count = %v, want >= 1", archived["count"])
+	}
+	_ = id1
 }
