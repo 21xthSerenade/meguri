@@ -10,6 +10,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -72,10 +73,66 @@ type ModelInfo struct {
 	Description string
 }
 
+// ContentPart is one block of a multi-part message: plain text or an
+// image (OpenAI image_url shape). Backends that understand images
+// send the image parts natively (OpenAI-compatible wire, Anthropic
+// image blocks, Gemini inline_data); backends that do not send only
+// Content, which always carries the text plus a "[Image attached:
+// name]" line, so the image is never silently dropped.
+type ContentPart struct {
+	// Type is "text" or "image_url".
+	Type string `json:"type"`
+	// Text is set for text parts.
+	Text string `json:"text,omitempty"`
+	// ImageURL is the data URI (data:<mime>;base64,...) for image parts.
+	ImageURL string `json:"-"`
+	// Filename is the attached file's name, for the text fallback line.
+	Filename string `json:"-"`
+}
+
 // Message is one turn of a chat conversation.
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Parts, when non-empty, is the multi-part form of this message:
+	// Content stays the plain-text form for backends and history that
+	// only understand text. Parts[0] is always the text part holding
+	// Content when Parts is set.
+	Parts []ContentPart `json:"-"`
+}
+
+// wirePart is the OpenAI content-block shape a multi-part message
+// serializes to.
+type wirePart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL *struct {
+		URL string `json:"url"`
+	} `json:"image_url,omitempty"`
+}
+
+// MarshalJSON serializes a message with parts as an OpenAI content
+// array (text + image_url blocks); a plain message stays the
+// {"role","content"} string shape every backend already speaks.
+func (m Message) MarshalJSON() ([]byte, error) {
+	type messageJSON struct {
+		Role    string `json:"role"`
+		Content any    `json:"content"`
+	}
+	if len(m.Parts) == 0 {
+		return json.Marshal(messageJSON{Role: m.Role, Content: m.Content})
+	}
+	parts := make([]wirePart, 0, len(m.Parts))
+	for _, p := range m.Parts {
+		wp := wirePart{Type: p.Type, Text: p.Text}
+		if p.Type == "image_url" && p.ImageURL != "" {
+			wp.ImageURL = &struct {
+				URL string `json:"url"`
+			}{URL: p.ImageURL}
+		}
+		parts = append(parts, wp)
+	}
+	return json.Marshal(messageJSON{Role: m.Role, Content: parts})
 }
 
 // ChatRequest is Meguri's internal, provider-neutral chat request.

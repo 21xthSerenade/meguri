@@ -10,10 +10,12 @@ import (
 	"github.com/21xthSerenade/meguri/internal/providers/httpx"
 )
 
-// anthropicMessage is one turn in Anthropic's wire format.
+// anthropicMessage is one turn in Anthropic's wire format. Content
+// is a string for text-only turns, or a block array when the turn
+// carries image parts.
 type anthropicMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 // anthropicRequest is the wire format for POST /v1/messages.
@@ -27,18 +29,63 @@ type anthropicRequest struct {
 }
 
 // splitSystem pulls "system" messages out: Anthropic wants them as a
-// top-level field, not as a message role.
+// top-level field, not as a message role. Image parts become image
+// blocks (base64 source); text stays a text block. A turn with no
+// image parts keeps the plain string shape.
 func splitSystem(msgs []providers.Message) (string, []anthropicMessage) {
 	var sys []string
 	var rest []anthropicMessage
 	for _, m := range msgs {
 		if m.Role == "system" {
+			// System turns never carry images in Meguri; their text
+			// goes to the top-level field, parts included.
 			sys = append(sys, m.Content)
 			continue
 		}
-		rest = append(rest, anthropicMessage{Role: m.Role, Content: m.Content})
+		if len(m.Parts) == 0 {
+			rest = append(rest, anthropicMessage{Role: m.Role, Content: m.Content})
+			continue
+		}
+		blocks := []any{}
+		for _, p := range m.Parts {
+			switch p.Type {
+			case "image_url":
+				mime, data := splitDataURI(p.ImageURL)
+				if data == "" {
+					continue
+				}
+				blocks = append(blocks, map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type": "base64", "media_type": mime, "data": data,
+					},
+				})
+			default:
+				if p.Text != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+				}
+			}
+		}
+		if len(blocks) == 0 {
+			blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+		}
+		rest = append(rest, anthropicMessage{Role: m.Role, Content: blocks})
 	}
 	return strings.Join(sys, "\n"), rest
+}
+
+// splitDataURI splits a data:<mime>;base64,<data> URI into its mime
+// and base64 payload; ("", "") when it is not a data URI.
+func splitDataURI(uri string) (mime, data string) {
+	if !strings.HasPrefix(uri, "data:") {
+		return "", ""
+	}
+	rest := strings.TrimPrefix(uri, "data:")
+	semi := strings.Index(rest, ";base64,")
+	if semi < 0 {
+		return "", ""
+	}
+	return rest[:semi], rest[semi+len(";base64,"):]
 }
 
 func (c *Client) body(req providers.ChatRequest) anthropicRequest {

@@ -1,9 +1,12 @@
 /* Meguri v0.3.0 UI — vanilla JS, no dependencies.
    Chat-first SPA over the Core /api/v3 dashboard API and /v1 chat API.
-   Chats live in browser localStorage in this slice (no /api/v3/chats in
-   Core yet); accounts, quota, budget, pricing and models come from the
-   server. Nothing is faked: a feature with no backend renders disabled
-   with an honest note, never as working. */
+   Chats live on the server (/api/v3/chats, SQLite) in this slice;
+   browser localStorage keeps only an offline draft copy
+   (meguri.chats.draft.v1), labelled as such, plus the active chat id
+   and UI prefs. Incognito chats live in memory only and are never
+   sent to the server. Accounts, quota, budget, pricing and models
+   come from the server. Nothing is faked: a feature with no backend
+   renders disabled with an honest note, never as working. */
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -27,7 +30,10 @@
     customThemes: LS.get("meguri.themes.custom.v1", []),
     model: LS.get("meguri.model", "auto"),
     apiMode: LS.get("meguri.apiMode", "chat"),     // chat | responses
-    chats: LS.get("meguri.chats.v1", []),
+    // Draft copy only (see saveChats): the server is the source of
+    // truth; this is what the UI shows before / while the server
+    // list loads, and when the server is unreachable.
+    chats: LS.get("meguri.chats.draft.v1", []),
     activeChatId: LS.get("meguri.activeChat", null),
     health: null, providers: [], providerCount: null, accounts: [], quota: null, budget: null,
     pricing: {}, rotation: null, models: [], integrations: null,
@@ -36,6 +42,9 @@
     chatSearch: "", pinnedOnly: false,
     mem: { q: "", kind: "all", list: [], events: [], runs: [], settings: null, lastRun: null, keeperMode: "rules", error: "", eventsError: "", runsError: "", settingsError: "", editId: null, loading: false },
     sending: false, loaded: false, loadError: false,
+    chatsFromDraft: false, // true when /api/v3/chats failed and the draft copy is shown
+    pendingAttachments: [], // {id, filename, mime, size} uploaded for the next send
+    compare: { prompt: "", models: ["", "", ""], results: null, running: false, error: "" },
     lastAcctTest: null, lastProvTest: null,
     // Local auth (Auth/Sync slice): status from /api/v3/auth/status,
     // gate view while no session, live pairing token in Settings.
@@ -80,6 +89,24 @@
       }).catch(function () { S.pricing = {}; }),
       api("/api/v3/rotation").then(function (r) { S.rotation = r; }).catch(function () { S.rotation = null; }),
       api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () { S.models = []; }),
+      // Chats come from the server; on failure the draft copy already
+      // in S.chats stays, flagged so the sidebar says so.
+      api("/api/v3/chats").then(function (r) {
+        S.chatsFromDraft = false;
+        var server = (r.chats || []).map(function (c) {
+          return { id: c.id, title: c.title || "", folder: c.folder || "", model: c.model || "", agentMode: c.agent_mode || "auto", incognito: false, messages: [], created: Date.parse(c.created_at) || Date.now(), _server: true, _loaded: false };
+        });
+        var byId = {};
+        server.forEach(function (c) { byId[c.id] = true; });
+        // Keep what the server does not have: incognito chats (memory
+        // only) and drafts created while offline, still unsynced.
+        // They stay first: they are the user's current work.
+        var kept = S.chats.filter(function (c) { return c.incognito || !byId[c.id]; });
+        S.chats = kept.concat(server);
+        if (!S.activeChatId && S.chats.length) S.activeChatId = S.chats[0].id;
+        if (S.activeChatId && !S.chats.some(function (c) { return c.id === S.activeChatId; })) S.activeChatId = S.chats.length ? S.chats[0].id : null;
+        saveChats();
+      }).catch(function () { S.chatsFromDraft = true; }),
       api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; }).catch(function () { S.integrations = null; })
     ]);
   }
@@ -264,29 +291,123 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
 
-  /* ---------------- chats (local-only in this slice) ---------------- */
+  /* ---------------- chats (server is the source of truth) ---------------- */
   function activeChat() {
     var found = null;
     S.chats.forEach(function (c) { if (c.id === S.activeChatId) found = c; });
     return found;
   }
-  function newChat(isTask) {
-    var c = { id: uid("chat-"), title: t("newChatTitle"), task: !!isTask, messages: [], created: Date.now(), agentMode: "auto" };
+  // saveChats writes the OFFLINE DRAFT CACHE only (key labelled
+  // draft): the server owns saved chats. Incognito chats never
+  // leave memory, so they are excluded here too.
+  function saveChats() {
+    var draft = S.chats.filter(function (c) { return !c.incognito; });
+    LS.set("meguri.chats.draft.v1", draft);
+    LS.set("meguri.activeChat", S.activeChatId);
+  }
+  function newChat(isTask, incognito) {
+    var c = { id: uid("chat-"), title: "", task: !!isTask, messages: [], created: Date.now(), agentMode: "auto", incognito: !!incognito, _server: false, _loaded: true };
     S.chats.unshift(c); S.activeChatId = c.id; saveChats();
     showView("chat"); renderAll();
+    if (!incognito) syncChatToServer(c);
+    return c;
   }
-  function saveChats() { LS.set("meguri.chats.v1", S.chats); LS.set("meguri.activeChat", S.activeChatId); }
+  // syncChatToServer creates the chat on the server (client-generated
+  // id, so the local and server rows are the same chat). Concurrent
+  // syncs share one in-flight request; a POST that loses a race with
+  // an earlier create is healed by re-reading the chat.
+  function syncChatToServer(chat) {
+    if (chat.incognito || chat._server) return Promise.resolve(chat);
+    if (chat._syncing) return chat._syncing;
+    var model = (S.model && S.model !== "auto" && S.model !== "fast" && S.model !== "smart") ? S.model : "";
+    chat._syncing = apiPost("/api/v3/chats", { id: chat.id, title: chat.title || "", folder: chat.folder || "", model: model, agent_mode: chat.agentMode || "auto" }).then(function (saved) {
+      chat._server = true; chat.title = saved.title || chat.title; chat._syncing = null;
+      saveChats(); renderSidebar();
+      return chat;
+    }).catch(function (err) {
+      return api("/api/v3/chats/" + encodeURIComponent(chat.id)).then(function (saved) {
+        chat._server = true; chat.title = saved.title || chat.title; chat._syncing = null;
+        saveChats(); renderSidebar();
+        return chat;
+      }).catch(function () {
+        chat._syncing = null;
+        toast(t("chatCreateFailed", { e: err.message }));
+        return chat;
+      });
+    });
+    return chat._syncing;
+  }
   function deleteChat(id) {
-    S.chats = S.chats.filter(function (c) { return c.id !== id; });
-    if (S.activeChatId === id) S.activeChatId = S.chats.length ? S.chats[0].id : null;
-    saveChats(); renderAll(); toast(t("msgDeleted"));
+    var chat = null;
+    S.chats.forEach(function (c) { if (c.id === id) chat = c; });
+    var removeLocal = function () {
+      S.chats = S.chats.filter(function (c) { return c.id !== id; });
+      if (S.activeChatId === id) S.activeChatId = S.chats.length ? S.chats[0].id : null;
+      saveChats(); renderAll(); toast(t("msgDeleted"));
+    };
+    if (!chat || chat.incognito || !chat._server) { removeLocal(); return; }
+    api("/api/v3/chats/" + encodeURIComponent(id), { method: "DELETE" }).then(removeLocal).catch(function (err) {
+      toast(t("errSend", { e: err.message }));
+    });
+  }
+  // serverMessageToLocal maps one API message to the shape the chat
+  // view renders (account id -> display name, attachments as
+  // {id, filename, mime} objects).
+  function serverMessageToLocal(m) {
+    return {
+      id: m.id, role: m.role, content: m.content || "",
+      provider: m.provider || "", model: m.model || "",
+      accountName: m.account_id ? accountNameFor(m.account_id) : null,
+      attachments: (m.attachments || []).map(function (a) { return typeof a === "string" ? { id: a } : a; }),
+      pinned: !!m.pinned, ts: Date.parse(m.created_at) || Date.now()
+    };
+  }
+  // loadChatMessages fills a server chat's messages on first open.
+  function loadChatMessages(chat) {
+    if (!chat || chat.incognito || chat._loaded || chat._loading) return;
+    chat._loading = true;
+    api("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages").then(function (r) {
+      chat._loading = false; chat._loaded = true;
+      chat.messages = (r.messages || []).map(serverMessageToLocal);
+      saveChats();
+      if (S.activeChatId === chat.id) renderMessages();
+    }).catch(function () {
+      chat._loading = false;
+      // Offline: keep whatever the draft cache had.
+      if (S.activeChatId === chat.id) renderMessages();
+    });
+  }
+  // refreshChatMessages re-reads a chat after a send, so local
+  // streaming messages are replaced by the server rows (real ids,
+  // which pinning needs). A newer local turn started meanwhile
+  // cancels the refresh instead of clobbering it.
+  function refreshChatMessages(chat) {
+    if (!chat || chat.incognito || !chat._server) return;
+    var before = chat.messages.length;
+    api("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages").then(function (r) {
+      if (chat.messages.length !== before) return;
+      chat.messages = (r.messages || []).map(serverMessageToLocal);
+      chat._loaded = true; saveChats();
+      if (S.activeChatId === chat.id) { renderMessages(); renderSidebar(); }
+    }).catch(function () { /* keep the local copy */ });
+  }
+  // persistAgentTurn saves an agent-mode turn: the /v1 path never
+  // sees it, so the user prompt + the agent result are posted as
+  // messages. The agent run itself is already stored server-side.
+  function persistAgentTurn(chat, text, aiMsg) {
+    var agentContent = "";
+    if (aiMsg.agentRun) agentContent = aiMsg.agentRun.result || aiMsg.content || "";
+    else agentContent = aiMsg.content || "";
+    apiPost("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages", { role: "user", content: text }).catch(function () {}).then(function () {
+      return apiPost("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages", { role: aiMsg.role === "error" ? "error" : "agent", content: agentContent, model: S.model });
+    }).catch(function () {});
   }
   function chatTitle(chat) {
     if (chat.messages.length) {
       var first = chat.messages[0];
       return first.content.length > 42 ? first.content.slice(0, 42) + "…" : first.content;
     }
-    return chat.title;
+    return chat.title || t("newChatTitle");
   }
 
   /* ---------------- chrome: sidebar, topbar, model menu ---------------- */
@@ -294,6 +415,8 @@
     document.title = "Meguri";
     $("btnNewChat").textContent = "＋ " + t("newChat");
     $("btnNewTask").textContent = "✓ " + t("newTask");
+    $("btnCompare").textContent = "⇄ " + t("compareTitle");
+    $("btnNewIncognito").textContent = "🕶 " + t("newIncognitoChat");
     $("btnSettings").textContent = "⚙ " + t("settings");
     $("btnThemeQuick").textContent = "◐ " + t("theme");
     $("btnLangQuick").textContent = "🌐 " + t("language");
@@ -314,6 +437,9 @@
   function renderSidebar() {
     var list = $("chatList");
     var html = "";
+    if (S.chatsFromDraft) {
+      html += '<p class="notice">' + esc(t("chatsOffline")) + "</p>";
+    }
     var pinned = S.chats.filter(function (c) { return c.pinned; });
     var rest = S.chats.filter(function (c) { return !c.pinned; });
     if (!S.chats.length) {
@@ -331,6 +457,7 @@
       el.addEventListener("click", function () {
         S.activeChatId = el.getAttribute("data-chat"); saveChats();
         showView("chat"); renderAll(); closeDrawer();
+        loadChatMessages(activeChat());
       });
     });
     list.querySelectorAll("[data-del]").forEach(function (el) {
@@ -340,6 +467,7 @@
   function chatItemHtml(c) {
     var active = c.id === S.activeChatId ? " active" : "";
     var badge = c.task ? ' <span class="badge">' + esc(t("taskBadge")) + "</span>" : "";
+    if (c.incognito) badge += ' <span class="badge">' + esc(t("incognitoBadge")) + "</span>";
     return '<button class="chat-item' + active + '" type="button" data-chat="' + esc(c.id) + '">' +
       '<span class="t">' + esc(chatTitle(c)) + badge + "</span>" +
       '<span class="x" data-del="' + esc(c.id) + '" role="button" tabindex="0" aria-label="Delete">✕</span></button>';
@@ -437,15 +565,36 @@
   }
   function renderChat() {
     var chat = activeChat();
+    if (chat && !chat.incognito && !chat._loaded) loadChatMessages(chat);
     var msgs = chat ? chat.messages : [];
     var empty = !msgs.length;
     $("greeting").hidden = !empty;
+    $("greetSub").textContent = chat && chat.incognito ? t("incognitoNote") : t("greetSub");
     $("messages").classList.toggle("has-content", !empty);
     $("chatTools").hidden = empty;
     renderChips();
     renderAgentChrome();
+    renderAttachChips();
     renderMessages();
     $("sendError").hidden = true;
+  }
+  // renderAttachChips shows the files uploaded for the next send,
+  // each removable before sending.
+  function renderAttachChips() {
+    var box = $("attachChips");
+    if (!box) return;
+    if (!S.pendingAttachments.length) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    box.innerHTML = S.pendingAttachments.map(function (a) {
+      return '<span class="attach-chip">📎 ' + esc(a.filename) + ' <button type="button" data-unattach="' + esc(a.id) + '" aria-label="' + esc(t("attachRemove")) + '">✕</button></span>';
+    }).join("");
+    box.querySelectorAll("[data-unattach]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-unattach");
+        S.pendingAttachments = S.pendingAttachments.filter(function (a) { return a.id !== id; });
+        renderAttachChips();
+      });
+    });
   }
   function renderChips() {
     var chips = $("chips");
@@ -481,7 +630,14 @@
       if (m.role === "agent") {
         html += renderAgentCard(m);
       } else if (m.role === "user") {
-        html += '<div class="msg msg-user"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
+        var atts = "";
+        if (m.attachments && m.attachments.length) {
+          atts = '<div class="attach-chips">' + m.attachments.map(function (a) {
+            var name = a && a.filename ? a.filename : (a && a.id ? a.id : "");
+            return '<span class="attach-chip">📎 ' + esc(name) + "</span>";
+          }).join("") + "</div>";
+        }
+        html += '<div class="msg msg-user"><div class="msg-text">' + highlight(m.content, q) + "</div>" + atts + "</div>";
       } else if (m.role === "error") {
         html += '<div class="msg msg-ai msg-err"><div class="msg-text">' + highlight(m.content, q) + "</div></div>";
       } else {
@@ -509,8 +665,19 @@
     box.querySelectorAll("[data-pin]").forEach(function (el) {
       el.addEventListener("click", function () {
         var id = el.getAttribute("data-pin");
-        chat.messages.forEach(function (m) { if (m.id === id) m.pinned = !m.pinned; });
-        saveChats(); renderMessages();
+        var m = null;
+        chat.messages.forEach(function (x) { if (x.id === id) m = x; });
+        if (!m) return;
+        var next = !m.pinned;
+        // Local-only messages (incognito, unsynced, or just sent and
+        // not yet re-read from the server) flip locally; server
+        // messages persist the pin.
+        if (chat.incognito || !chat._server || String(id).indexOf("m-") === 0) {
+          m.pinned = next; saveChats(); renderMessages(); return;
+        }
+        api("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages/" + encodeURIComponent(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: next }) }).then(function () {
+          m.pinned = next; saveChats(); renderMessages();
+        }).catch(function (err) { toast(t("errSend", { e: err.message })); });
       });
     });
     box.querySelectorAll("[data-copy]").forEach(function (el) {
@@ -567,8 +734,18 @@
     }
     var chat = activeChat();
     if (!chat) { newChat(false); chat = activeChat(); }
+    // A saved chat must exist on the server before the first send,
+    // so the /v1 handler can persist the turn; incognito sends
+    // straight away and is never persisted.
+    if (chat.incognito) { sendMessageNow(chat, text); return; }
+    syncChatToServer(chat).then(function () { sendMessageNow(chat, text); });
+  }
+  function sendMessageNow(chat, text) {
+    if (S.sending) return;
+    var input = $("composerInput");
     $("sendError").hidden = true;
-    chat.messages.push({ id: uid("m-"), role: "user", content: text, ts: Date.now() });
+    var attachmentIds = S.pendingAttachments.map(function (a) { return a.id; });
+    chat.messages.push({ id: uid("m-"), role: "user", content: text, ts: Date.now(), attachments: S.pendingAttachments.slice() });
     input.value = ""; input.style.height = "auto";
     var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: S.model, ts: Date.now() };
     chat.messages.push(aiMsg);
@@ -577,16 +754,33 @@
     var history = chat.messages.filter(function (m) { return m.role !== "error"; }).slice(0, -1).map(function (m) {
       return { role: m.role, content: m.content };
     });
-    var done = function () { S.sending = false; saveChats(); renderMessages(); renderSidebar(); refreshLive(); };
+    var agentTurn = false;
+    var done = function () {
+      S.sending = false;
+      // Only the attachments this send carried are cleared, so files
+      // attached mid-send survive for the next message.
+      S.pendingAttachments = S.pendingAttachments.filter(function (a) { return attachmentIds.indexOf(a.id) < 0; });
+      renderAttachChips();
+      if (agentTurn) {
+        if (chat && !chat.incognito && chat._server) persistAgentTurn(chat, text, aiMsg);
+      } else if (chat && !chat.incognito && chat._server) {
+        refreshChatMessages(chat);
+      }
+      saveChats(); renderMessages(); renderSidebar(); refreshLive();
+    };
     var mode = agentModeOf(chat);
     if (mode !== "off" && (mode === "on" || isAgentIntent(text))) {
+      agentTurn = true;
       aiMsg.role = "agent"; aiMsg.agentRun = null; aiMsg._done = done;
       renderMessages(); renderAgentChrome();
       startAgentRun(text, chat, aiMsg, mode);
       return;
     }
+    var chatBody = chat.incognito ? {} : { chat_id: chat.id, attachment_ids: attachmentIds };
     if (S.apiMode === "responses") {
-      apiPost("/v1/responses", { model: S.model, input: text }).then(function (res) {
+      var respBody = { model: S.model, input: text };
+      if (chatBody.chat_id) { respBody.chat_id = chatBody.chat_id; respBody.attachment_ids = chatBody.attachment_ids; }
+      apiPost("/v1/responses", respBody).then(function (res) {
         var out = "";
         try { out = res.output[0].content[0].text || ""; } catch (e) { out = ""; }
         aiMsg.content = out || "(empty response)";
@@ -610,9 +804,11 @@
       });
       return;
     }
+    var chatPayload = { model: S.model, messages: history, stream: true };
+    if (chatBody.chat_id) { chatPayload.chat_id = chatBody.chat_id; chatPayload.attachment_ids = chatBody.attachment_ids; }
     fetch("/v1/chat/completions", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: S.model, messages: history, stream: true })
+      body: JSON.stringify(chatPayload)
     }).then(function (res) {
       if (!res.ok) {
         return res.json().catch(function () { return {}; }).then(function (b) {
@@ -622,7 +818,9 @@
       if (!res.body || !res.body.getReader) {
         // No streaming support in this environment: fall back to a
         // non-streaming call so the user still gets an answer.
-        return apiPost("/v1/chat/completions", { model: S.model, messages: history, stream: false }).then(function (r) {
+        var fallbackPayload = { model: S.model, messages: history, stream: false };
+        if (chatBody.chat_id) { fallbackPayload.chat_id = chatBody.chat_id; fallbackPayload.attachment_ids = chatBody.attachment_ids; }
+        return apiPost("/v1/chat/completions", fallbackPayload).then(function (r) {
           aiMsg.content = (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content) || "";
           aiMsg.model = r.model || S.model;
           aiMsg.usage = r.usage || null;
@@ -1191,6 +1389,8 @@
       S.view = "page"; S.page = parts[1] || "menu"; S.pageArg = parts[2] ? decodeURIComponent(parts[2]) : null;
       // #/settings/provider/<id>/add is the add-account page, not the detail.
       if (S.page === "provider" && parts[3] === "add") S.page = "addaccount";
+    } else if (parts[0] === "compare") {
+      S.view = "page"; S.page = "compare"; S.pageArg = null;
     } else {
       S.view = "chat"; S.page = null; S.pageArg = null;
     }
@@ -1230,7 +1430,8 @@
       integrations: [t("integTitle"), renderIntegrationsPage],
       account: [t("accountTitle"), renderAccountPage],
       translator: [t("translatorTitle"), renderTranslatorPage],
-      proxy: [t("proxyTitle"), renderProxyPage]
+      proxy: [t("proxyTitle"), renderProxyPage],
+      compare: [t("compareTitle"), renderComparePage]
     };
     var p = pages[S.page] || pages.menu;
     title.textContent = p[0];
@@ -1240,6 +1441,89 @@
       el.addEventListener("click", function () { location.hash = el.getAttribute("data-go"); });
     });
   }
+  /* ---------------- model comparison ---------------- */
+  function renderComparePage(body) {
+    var c = S.compare;
+    var enabledModels = S.models.filter(function (m) { return m.enabled !== false; });
+    var options = function (sel) {
+      var html = '<option value="">' + esc(t("compareNoModel")) + "</option>";
+      enabledModels.forEach(function (m) {
+        html += '<option value="' + esc(m.id) + '"' + (m.id === sel ? " selected" : "") + ">" + esc(m.owned_by + " / " + m.id) + "</option>";
+      });
+      return html;
+    };
+    body.innerHTML = '<div class="card"><p>' + esc(t("compareSub")) + "</p>" +
+      '<textarea id="cmpPrompt" class="input" rows="3" placeholder="' + esc(t("comparePromptPh")) + '">' + esc(c.prompt) + "</textarea>" +
+      '<div class="row"><label>' + esc(t("compareModel", { n: 1 })) + ' <select id="cmpModel0" class="input">' + options(c.models[0]) + "</select></label></div>" +
+      '<div class="row"><label>' + esc(t("compareModel", { n: 2 })) + ' <select id="cmpModel1" class="input">' + options(c.models[1]) + "</select></label></div>" +
+      '<div class="row"><label>' + esc(t("compareModel", { n: 3 })) + ' <select id="cmpModel2" class="input">' + options(c.models[2] || "") + "</select></label></div>" +
+      '<div class="row"><button id="cmpRun" class="btn primary" type="button"' + (c.running ? " disabled" : "") + ">" + esc(c.running ? t("compareRunning") : t("compareRun")) + "</button></div>" +
+      (c.error ? '<p class="notice bad">' + esc(c.error) + "</p>" : "") +
+      '</div><div id="cmpResults">' + compareResultsHtml() + "</div>";
+    $("cmpPrompt").addEventListener("input", function (e) { c.prompt = e.target.value; });
+    ["cmpModel0", "cmpModel1", "cmpModel2"].forEach(function (id, i) {
+      $(id).addEventListener("change", function (e) { c.models[i] = e.target.value; });
+    });
+    $("cmpRun").addEventListener("click", runCompare);
+    body.querySelectorAll("[data-continue]").forEach(function (b) {
+      b.addEventListener("click", function () { continueWithResult(parseInt(b.getAttribute("data-continue"), 10)); });
+    });
+  }
+  function compareResultsHtml() {
+    var c = S.compare;
+    if (!c.results) return '<p class="empty">' + esc(t("compareEmpty")) + "</p>";
+    return '<div class="compare-grid">' + c.results.map(function (r, i) {
+      var inner = "";
+      if (r.error) inner = '<p class="notice bad">' + esc(t("compareFailed")) + ": " + esc(r.error) + "</p>";
+      else inner = '<div class="msg-text">' + esc(r.content || "") + "</div>";
+      return '<div class="compare-col card"><div class="row between"><b>' + esc(r.model) + "</b><span>" + esc(r.provider || "") + " · " + esc(t("compareLatency", { n: r.latency_ms || 0 })) + "</span></div>" +
+        inner +
+        (r.error ? "" : '<div class="row"><button class="btn small primary" type="button" data-continue="' + i + '">' + esc(t("compareContinue")) + "</button></div>") +
+        "</div>";
+    }).join("") + "</div>";
+  }
+  function runCompare() {
+    var c = S.compare;
+    var models = [];
+    c.models.forEach(function (m) { if (m && models.indexOf(m) < 0) models.push(m); });
+    if (models.length < 2) { c.error = t("compareNeedModels"); renderPage(); return; }
+    if (!c.prompt.trim()) { c.error = t("comparePromptPh"); renderPage(); return; }
+    c.running = true; c.error = ""; c.results = null; renderPage();
+    var payload = { prompt: c.prompt, models: models };
+    var chat = activeChat();
+    if (chat && !chat.incognito && chat._server) payload.chat_id = chat.id;
+    apiPost("/api/v3/compare", payload).then(function (r) {
+      c.results = r.results || []; c.running = false; renderPage();
+    }).catch(function (err) {
+      c.running = false; c.error = err.message; renderPage();
+    });
+  }
+  // continueWithResult starts (or continues) a chat with the chosen
+  // answer: the prompt + the chosen reply are saved as messages,
+  // the model switches to the winner, and the chat view opens.
+  function continueWithResult(i) {
+    var c = S.compare;
+    var r = c.results && c.results[i];
+    if (!r) return;
+    S.model = r.model; LS.set("meguri.model", S.model);
+    var chat = activeChat();
+    if (!chat || chat.incognito) { newChat(false); chat = activeChat(); }
+    var save = function () {
+      return apiPost("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages", { role: "user", content: c.prompt }).then(function () {
+        return apiPost("/api/v3/chats/" + encodeURIComponent(chat.id) + "/messages", { role: "assistant", content: r.content || "", provider: r.provider || "", account_id: r.account_id || "", model: r.model });
+      });
+    };
+    var go = function () {
+      chat._loaded = false;
+      location.hash = "#/";
+      toast(t("compareSaved", { m: r.model }));
+      loadChatMessages(chat);
+      renderAll();
+    };
+    var p = chat._server ? save() : syncChatToServer(chat).then(save);
+    p.then(go).catch(function (err) { toast(t("errSend", { e: err.message })); });
+  }
+
   function renderSettingsMenu(body) {
     var q = S.quota ? (S.quota.total_used || 0) : 0;
     var spent = S.budget ? (S.budget.spent || 0) : 0;
@@ -2623,6 +2907,8 @@
     $("scrim").addEventListener("click", closeDrawer);
     $("btnNewChat").addEventListener("click", function () { newChat(false); closeDrawer(); });
     $("btnNewTask").addEventListener("click", function () { newChat(true); closeDrawer(); });
+    $("btnCompare").addEventListener("click", function () { location.hash = "#/compare"; closeDrawer(); });
+    $("btnNewIncognito").addEventListener("click", function () { newChat(false, true); closeDrawer(); });
     $("btnSettings").addEventListener("click", function () { goSettings(); closeDrawer(); });
     $("btnThemeQuick").addEventListener("click", cycleTheme);
     $("btnThemeTop").addEventListener("click", cycleTheme);
@@ -2659,31 +2945,73 @@
       var order = ["auto", "on", "off"];
       var next = order[(order.indexOf(agentModeOf(chat)) + 1) % order.length];
       chat.agentMode = next; saveChats(); renderAgentChrome();
+      if (chat._server && !chat.incognito) {
+        api("/api/v3/chats/" + encodeURIComponent(chat.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent_mode: next }) }).catch(function () {});
+      }
       toast(t("agentModeSet", { m: t(next === "on" ? "agentModeOn" : next === "off" ? "agentModeOff" : "agentModeAuto") }));
     });
     $("btnAgentOff").addEventListener("click", function () {
       var chat = activeChat();
       if (!chat) return;
       chat.agentMode = "off"; saveChats(); renderAgentChrome();
+      if (chat._server && !chat.incognito) {
+        api("/api/v3/chats/" + encodeURIComponent(chat.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent_mode: "off" }) }).catch(function () {});
+      }
       toast(t("agentModeSet", { m: t("agentModeOff") }));
     });
     $("btnAttach").addEventListener("click", function (e) {
       e.stopPropagation();
+      var chat = activeChat();
+      if (chat && chat.incognito) { toast(t("attachIncognito")); return; }
       var sheet = $("attachSheet");
       if (sheet.hidden) {
         sheet.innerHTML = "<b>" + esc(t("attachTitle")) + "</b><p style=\"font-size:13px;color:var(--muted)\">" + esc(t("attachNote")) + "</p>" +
-          [["attachPdf", "attachPdfSub"], ["attachImage", "attachImageSub"], ["attachCode", "attachCodeSub"]].map(function (x) {
+          [["attachPdf", "attachPdfSub", ".pdf,application/pdf"], ["attachImage", "attachImageSub", "image/png,image/jpeg,image/webp"], ["attachCode", "attachCodeSub", ".txt,.md,.json,.js,.mjs,.ts,.tsx,.jsx,.py,.go,.html,.htm,.css"]].map(function (x) {
             return '<div class="row between" style="padding:8px 0;border-top:1px solid var(--border)"><span><b>' + esc(t(x[0])) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t(x[1])) + "</span></span>" +
-              '<button class="btn small" type="button" disabled>' + esc(t("attach")) + "</button></div>";
+              '<button class="btn small" type="button" data-accept="' + esc(x[2]) + '">' + esc(t("attachChoose")) + "</button></div>";
           }).join("");
+        sheet.querySelectorAll("[data-accept]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            var picker = $("filePicker");
+            picker.setAttribute("accept", b.getAttribute("data-accept"));
+            picker.click();
+          });
+        });
       }
       sheet.hidden = !sheet.hidden;
+    });
+    $("filePicker").addEventListener("change", function () {
+      var file = $("filePicker").files && $("filePicker").files[0];
+      $("filePicker").value = "";
+      if (!file) return;
+      var chat = activeChat();
+      if (!chat) { newChat(false); chat = activeChat(); }
+      if (chat.incognito) { toast(t("attachIncognito")); return; }
+      var upload = function () {
+        $("attachSheet").hidden = true;
+        var fd = new FormData();
+        fd.append("file", file);
+        toast(t("attachUploading"));
+        fetch("/api/v3/chats/" + encodeURIComponent(chat.id) + "/attachments", { method: "POST", body: fd }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (body) {
+            if (!res.ok) throw new Error((body && body.error && body.error.message) || res.statusText);
+            return body;
+          });
+        }).then(function (att) {
+          S.pendingAttachments.push({ id: att.id, filename: att.filename, mime: att.mime, size: att.size });
+          renderAttachChips();
+          toast(t("attachSaved", { n: att.filename }));
+        }).catch(function (err) { toast(t("errSend", { e: err.message })); });
+      };
+      if (chat._server) upload();
+      else syncChatToServer(chat).then(upload);
     });
     $("chatSearch").addEventListener("input", function (e) { S.chatSearch = e.target.value; renderMessages(); });
     $("pinnedOnly").addEventListener("change", function (e) { S.pinnedOnly = e.target.checked; renderMessages(); });
     $("btnExportMd").addEventListener("click", exportChatMd);
     $("btnBack").addEventListener("click", function () {
       if (S.page === "menu") { location.hash = "#/"; }
+      else if (S.page === "compare") { location.hash = "#/"; }
       else if (S.page === "provider" || S.page === "addaccount") { goSettings("providers"); }
       else { goSettings(); }
     });

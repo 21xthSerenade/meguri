@@ -22,6 +22,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/agent"
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/auth"
+	"github.com/21xthSerenade/meguri/internal/chat"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
@@ -48,6 +49,11 @@ type Server struct {
 	// a local account exists, /api/v3/* (except /api/v3/auth/* and
 	// /api/v3/health) requires a session; /v1/* stays localhost-only.
 	Auth *auth.Service
+	// Chat is the chat-persistence service (v0.3.0, Gap 5).
+	// Nil means chat persistence is not wired: the /api/v3/chats/*
+	// and /api/v3/compare endpoints answer 503 and /v1 chat works
+	// exactly as before (nothing persisted).
+	Chat *chat.Service
 	// OAuthCfg is the OAuth login config (v0.3.0, Gap 2): BYO
 	// client ids from meguri.yaml + the localhost redirect base.
 	// Nil means OAuth login is not wired: the /api/v3/oauth/*
@@ -146,6 +152,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/oauth/callback", s.handleOAuthCallback)
 	mux.HandleFunc("POST /api/v3/oauth/device/poll", s.handleOAuthDevicePoll)
 	mux.HandleFunc("GET /api/v3/oauth/device/qr", s.handleOAuthDeviceQR)
+	// Chat persistence, model comparison, attachments (Gap 5).
+	mux.HandleFunc("GET /api/v3/chats", s.handleChatsList)
+	mux.HandleFunc("POST /api/v3/chats", s.handleChatsCreate)
+	mux.HandleFunc("GET /api/v3/chats/{id}", s.handleChatGet)
+	mux.HandleFunc("PATCH /api/v3/chats/{id}", s.handleChatPatch)
+	mux.HandleFunc("DELETE /api/v3/chats/{id}", s.handleChatDelete)
+	mux.HandleFunc("GET /api/v3/chats/{id}/messages", s.handleChatMessagesList)
+	mux.HandleFunc("POST /api/v3/chats/{id}/messages", s.handleChatMessagesCreate)
+	mux.HandleFunc("PATCH /api/v3/chats/{id}/messages/{message_id}", s.handleChatMessagePatch)
+	mux.HandleFunc("POST /api/v3/chats/{id}/attachments", s.handleChatAttachmentUpload)
+	mux.HandleFunc("POST /api/v3/compare", s.handleCompare)
 	// Local auth + sync (v0.3.0 Auth/Sync slice).
 	mux.HandleFunc("GET /api/v3/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("GET /api/v3/auth/me", s.handleAuthMe)
@@ -255,11 +272,18 @@ type chatMessage struct {
 }
 
 type chatCompletionsRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	Temperature *float64      `json:"temperature"`
-	MaxTokens   *int          `json:"max_tokens"`
-	Stream      bool          `json:"stream"`
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+	// ChatID persists both turns of this request to the chat (Gap 5).
+	// Empty means an unpersisted one-off call, exactly as before.
+	ChatID string `json:"chat_id"`
+	// AttachmentIDs links uploaded files to this turn; the files'
+	// extracted text / image parts are included in the last user
+	// turn sent upstream. Requires ChatID.
+	AttachmentIDs []string `json:"attachment_ids"`
+	Temperature   *float64 `json:"temperature"`
+	MaxTokens     *int     `json:"max_tokens"`
+	Stream        bool     `json:"stream"`
 }
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +300,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "auto"
 	}
+	if len(req.AttachmentIDs) > 0 && strings.TrimSpace(req.ChatID) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "attachment_ids requires chat_id")
+		return
+	}
 	chatReq := providers.ChatRequest{
 		Model:       model,
 		Temperature: req.Temperature,
@@ -285,19 +313,34 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	for _, m := range req.Messages {
 		chatReq.Messages = append(chatReq.Messages, providers.Message{Role: m.Role, Content: m.Content})
 	}
+	// Attachments: the last user turn sent upstream carries the
+	// extracted text / image parts; the stored user message keeps
+	// the original text + attachment ids.
+	userContent := lastUserContent(chatReq.Messages)
+	chatReq.Messages = s.withAttachmentContext(r.Context(), req.ChatID, chatReq.Messages, req.AttachmentIDs)
 	// Shared memory: prepend one system block with retrieved facts
 	// for the last user message (a new slice; stored messages are
 	// untouched). Streams receive the same augmented request.
 	chatReq.Messages = s.memoryContextFor(r.Context(), chatReq.Messages)
 	ctx := r.Context()
+	// Persist the user turn before calling upstream, so the prompt
+	// survives even if the model call fails.
+	_ = s.persistUserMessage(ctx, req.ChatID, userContent, req.AttachmentIDs)
 	if req.Stream {
-		s.handleChatStream(w, r, model, chatReq)
+		s.handleChatStream(w, r, model, chatReq, req.ChatID)
 		return
 	}
 	res, err := s.Engine.Chat(ctx, model, chatReq)
 	if err != nil {
+		s.persistAssistantMessage(ctx, req.ChatID, "error", err.Error(), "", "", model)
 		s.writeRouterError(w, err)
 		return
+	}
+	if len(res.Tries) > 0 {
+		last := res.Tries[len(res.Tries)-1]
+		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model)
+	} else {
+		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newRequestID(),
@@ -323,8 +366,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 // handleChatStream streams SSE chunks. The response headers are sent
 // before the first upstream chunk; a mid-stream upstream failure ends
-// the stream with an error event instead of switching models.
-func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model string, chatReq providers.ChatRequest) {
+// the stream with an error event instead of switching models. When
+// chatID is set, the finished assistant turn is persisted after the
+// stream ends (the UI reloads the chat's messages then, so it picks
+// up the server ids).
+func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model string, chatReq providers.ChatRequest, chatID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "internal", "streaming is not supported by this server")
@@ -336,12 +382,14 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 	w.WriteHeader(http.StatusOK)
 	id := "chatcmpl-" + newRequestID()
 	created := time.Now().Unix()
+	var streamed strings.Builder
 	flush := func(payload any) {
 		raw, _ := json.Marshal(payload)
 		fmt.Fprintf(w, "data: %s\n\n", raw)
 		flusher.Flush()
 	}
 	res, err := s.Engine.ChatStream(r.Context(), model, chatReq, func(c providers.StreamChunk) error {
+		streamed.WriteString(c.Content)
 		chunk := map[string]any{
 			"id":      id,
 			"object":  "chat.completion.chunk",
@@ -371,8 +419,18 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 		return nil
 	})
 	if err != nil {
+		s.persistAssistantMessage(r.Context(), chatID, "error", err.Error(), "", "", model)
 		flush(map[string]any{"error": map[string]any{"code": "upstream_error", "message": err.Error()}})
 		return
+	}
+	// The engine's stream Result carries no content, so the handler
+	// accumulates the chunks it flushed.
+	content := streamed.String()
+	if len(res.Tries) > 0 {
+		last := res.Tries[len(res.Tries)-1]
+		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, last.AccountID, res.Response.Model)
+	} else {
+		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, "", res.Response.Model)
 	}
 	// The UI slice needs the same serving-account metadata on streams
 	// as on plain completions (which account/model answered, quota
@@ -389,6 +447,10 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 type responsesRequest struct {
 	Model string `json:"model"`
 	Input any    `json:"input"`
+	// ChatID persists both turns of this request to the chat (Gap 5).
+	ChatID string `json:"chat_id"`
+	// AttachmentIDs links uploaded files to this turn; requires ChatID.
+	AttachmentIDs []string `json:"attachment_ids"`
 }
 
 func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
@@ -406,12 +468,26 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if len(req.AttachmentIDs) > 0 && strings.TrimSpace(req.ChatID) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "attachment_ids requires chat_id")
+		return
+	}
+	userContent := lastUserContent(messages)
+	messages = s.withAttachmentContext(r.Context(), req.ChatID, messages, req.AttachmentIDs)
 	// Shared memory, same as chat completions.
 	messages = s.memoryContextFor(r.Context(), messages)
+	_ = s.persistUserMessage(r.Context(), req.ChatID, userContent, req.AttachmentIDs)
 	res, err := s.Engine.Chat(r.Context(), model, providers.ChatRequest{Model: model, Messages: messages})
 	if err != nil {
+		s.persistAssistantMessage(r.Context(), req.ChatID, "error", err.Error(), "", "", model)
 		s.writeRouterError(w, err)
 		return
+	}
+	if len(res.Tries) > 0 {
+		last := res.Tries[len(res.Tries)-1]
+		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, last.AccountID, res.Response.Model)
+	} else {
+		s.persistAssistantMessage(r.Context(), req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":     "resp-" + newRequestID(),

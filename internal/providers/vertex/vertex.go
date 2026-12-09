@@ -86,7 +86,12 @@ func (c *Client) requireBaseURL() error {
 }
 
 type geminiPart struct {
-	Text string `json:"text"`
+	Text string `json:"text,omitempty"`
+	// InlineData carries one image part (base64 + mime).
+	InlineData *struct {
+		MimeType string `json:"mimeType"`
+		Data     string `json:"data"`
+	} `json:"inlineData,omitempty"`
 }
 
 type geminiContent struct {
@@ -118,23 +123,62 @@ type generateResponse struct {
 }
 
 // toGeminiContents translates OpenAI messages: system becomes the
-// systemInstruction, assistant becomes role "model".
+// systemInstruction, assistant becomes role "model". Image parts
+// become inlineData blocks; text stays text blocks.
 func toGeminiContents(in []providers.Message) (contents []geminiContent, system *geminiContent) {
 	for _, m := range in {
+		parts := []geminiPart{{Text: m.Content}}
+		if len(m.Parts) > 0 {
+			parts = nil
+			for _, p := range m.Parts {
+				switch p.Type {
+				case "image_url":
+					mime, data := splitDataURI(p.ImageURL)
+					if data == "" {
+						continue
+					}
+					parts = append(parts, geminiPart{InlineData: &struct {
+						MimeType string `json:"mimeType"`
+						Data     string `json:"data"`
+					}{MimeType: mime, Data: data}})
+				default:
+					if p.Text != "" {
+						parts = append(parts, geminiPart{Text: p.Text})
+					}
+				}
+			}
+			if len(parts) == 0 {
+				parts = []geminiPart{{Text: m.Content}}
+			}
+		}
 		switch m.Role {
 		case "system":
 			if system == nil {
-				system = &geminiContent{Parts: []geminiPart{{Text: m.Content}}}
+				system = &geminiContent{Parts: parts}
 			} else {
-				system.Parts = append(system.Parts, geminiPart{Text: m.Content})
+				system.Parts = append(system.Parts, parts...)
 			}
 		case "assistant":
-			contents = append(contents, geminiContent{Role: "model", Parts: []geminiPart{{Text: m.Content}}})
+			contents = append(contents, geminiContent{Role: "model", Parts: parts})
 		default:
-			contents = append(contents, geminiContent{Role: "user", Parts: []geminiPart{{Text: m.Content}}})
+			contents = append(contents, geminiContent{Role: "user", Parts: parts})
 		}
 	}
 	return contents, system
+}
+
+// splitDataURI splits a data:<mime>;base64,<data> URI into its mime
+// and base64 payload; ("", "") when it is not a data URI.
+func splitDataURI(uri string) (mime, data string) {
+	if !strings.HasPrefix(uri, "data:") {
+		return "", ""
+	}
+	rest := strings.TrimPrefix(uri, "data:")
+	semi := strings.Index(rest, ";base64,")
+	if semi < 0 {
+		return "", ""
+	}
+	return rest[:semi], rest[semi+len(";base64,"):]
 }
 
 func (c *Client) generateURL(model, action string) string {

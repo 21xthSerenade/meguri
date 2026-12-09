@@ -476,3 +476,11 @@ body.glass .card, body.glass .menu-item { background: color-mix(in srgb, var(--s
 }
 .auth-steps b { display: block; font-size: 14px; }
 .auth-steps span { display: block; font-size: 13px; color: var(--muted); line-height: 1.5; margin-top: 1px; }
+
+/* --- Chat persistence / compare / attachments (Gap 5) --- */
+.compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+.compare-col .msg-text { white-space: pre-wrap; word-break: break-word; }
+.compare-col .row { margin-top: 10px; }
+.attach-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.attach-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip button { border: none; background: none; cursor: pointer; color: var(--muted); padding: 0 2px; font-size: 12px; }

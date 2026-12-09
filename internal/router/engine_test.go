@@ -62,6 +62,11 @@ func testRegistry(backends map[string]*fakeBackend) *providers.Registry {
 		if id == "fa" {
 			models = append(models, providers.ModelInfo{ID: "m2", Capabilities: []providers.Capability{providers.CapChat}})
 		}
+		if id == "fb" {
+			// m3 is fb-only, so a compare of m2 vs m3 fans out to
+			// two different providers.
+			models = append(models, providers.ModelInfo{ID: "m3", Capabilities: []providers.Capability{providers.CapChat}})
+		}
 		_ = reg.Register(id, func(cfg providers.Config) (providers.Provider, error) {
 			return providers.NewBase(meta, models, be), nil
 		})

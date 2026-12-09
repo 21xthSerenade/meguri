@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/accounts"
@@ -90,6 +91,71 @@ func NewEngine(accts *accounts.Service, q *quota.Tracker, ledger *budget.Ledger,
 		Logger:   logger,
 		Metrics:  observability.NewMetrics(),
 	}, nil
+}
+
+// CompareTimeout is the shared deadline for a whole comparison:
+// every model column shares this budget, so one slow model cannot
+// stretch the request past it.
+const CompareTimeout = 120 * time.Second
+
+// CompareResult is one model's column in a comparison. Error is set
+// when this model failed; it never fails the whole comparison.
+type CompareResult struct {
+	Model     string
+	Provider  string
+	AccountID string
+	Content   string
+	Usage     providers.Usage
+	LatencyMs int64
+	Error     string
+}
+
+// Compare fans one prompt out to several models concurrently (one
+// goroutine per model, shared timeout) and returns one result per
+// model, in request order. Each model goes through the normal engine
+// with exact resolution only (no alias, no tier-chain fallback): a
+// column is never silently answered by another model. A model with
+// no candidate, or whose candidates all fail, reports its error in
+// its own column.
+func (e *Engine) Compare(ctx context.Context, models []string, req providers.ChatRequest) []CompareResult {
+	ctx, cancel := context.WithTimeout(ctx, CompareTimeout)
+	defer cancel()
+	out := make([]CompareResult, len(models))
+	var wg sync.WaitGroup
+	for i, model := range models {
+		wg.Add(1)
+		go func(i int, model string) {
+			defer wg.Done()
+			start := time.Now()
+			res := CompareResult{Model: model}
+			candidates := e.Selector.ResolveExact(model, e.Accounts.Enabled())
+			if len(candidates) == 0 {
+				res.Error = ErrNoCandidate.Error()
+				res.LatencyMs = time.Since(start).Milliseconds()
+				out[i] = res
+				return
+			}
+			callReq := req
+			callReq.Model = model
+			callReq.Stream = false
+			r, err := e.run(ctx, candidates, callReq, nil)
+			res.LatencyMs = time.Since(start).Milliseconds()
+			if err != nil {
+				res.Error = err.Error()
+				out[i] = res
+				return
+			}
+			res.Content = r.Response.Content
+			res.Usage = r.Response.Usage
+			res.Provider = r.Response.Provider
+			if len(r.Tries) > 0 {
+				res.AccountID = r.Tries[len(r.Tries)-1].AccountID
+			}
+			out[i] = res
+		}(i, model)
+	}
+	wg.Wait()
+	return out
 }
 
 // Chat runs one non-streaming chat completion through the router.

@@ -29,6 +29,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/budget"
+	"github.com/21xthSerenade/meguri/internal/chat"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/memory"
@@ -251,6 +252,10 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	// memory injection, same as /v1 chat).
 	agentSvc := agent.NewService(a.DB, filepath.Join(paths.DataDir, "agent-workspace"), deviceKey)
 	srv.SetAgent(agentSvc)
+	// Chat persistence, model comparison, attachments (v0.3.0,
+	// Gap 5): the server is the source of truth for chat history;
+	// attachment files live under <data>/attachments/<chat-id>/.
+	srv.SetChat(chat.NewService(a.DB, filepath.Join(paths.DataDir, "attachments")))
 	// Local auth + sync (v0.3.0 Auth/Sync slice): register/login with
 	// a password hashed in SQLite, seed-phrase recovery, manual
 	// pairing tokens, encrypted backup/restore. Login stays optional:

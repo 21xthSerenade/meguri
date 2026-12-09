@@ -111,33 +111,59 @@ func (s *Selector) Resolve(model string, accts []*accounts.Account) []Candidate 
 	}
 
 	// 2. Same-provider first: providers serving the requested model.
+	if out := s.resolveOwners(model, enabled, capHit); len(out) > 0 {
+		return out
+	}
+	// Every owner is unusable (quota/disabled/cap), or there is no
+	// owner at all: fall through to the tier chain instead of
+	// failing outright.
+
+	// 3. Tier-chain fallback with each provider's default model.
+	return s.resolveTierChain(enabled, capHit, model)
+}
+
+// resolveOwners returns the ordered candidates serving exactly this
+// model (same-provider first, Round Robin inside a provider), or nil
+// when no usable owner exists.
+func (s *Selector) resolveOwners(model string, enabled []*accounts.Account, capHit bool) []Candidate {
 	owners := make([]*accounts.Account, 0)
 	for _, a := range enabled {
 		if ServesModel(a.Provider, model) {
 			owners = append(owners, a)
 		}
 	}
-	if len(owners) > 0 {
-		ordered := s.orderOwners(owners)
-		var out []Candidate
-		for _, a := range ordered {
-			if !a.ModelEnabled(model) || s.quotaUsedUp(a.ID) {
-				continue
-			}
-			if capHit && !isFreeCandidate(a.Provider, model) {
-				continue
-			}
-			out = append(out, Candidate{Account: a, Model: model})
-		}
-		if len(out) > 0 {
-			return out
-		}
-		// Every owner is unusable (quota/disabled/cap): fall through
-		// to the tier chain instead of failing outright.
+	if len(owners) == 0 {
+		return nil
 	}
+	ordered := s.orderOwners(owners)
+	var out []Candidate
+	for _, a := range ordered {
+		if !a.ModelEnabled(model) || s.quotaUsedUp(a.ID) {
+			continue
+		}
+		if capHit && !isFreeCandidate(a.Provider, model) {
+			continue
+		}
+		out = append(out, Candidate{Account: a, Model: model})
+	}
+	return out
+}
 
-	// 3. Tier-chain fallback with each provider's default model.
-	return s.resolveTierChain(enabled, capHit, model)
+// ResolveExact returns only the accounts serving exactly this model,
+// in order — no alias expansion, no tier-chain fallback. Compare
+// uses it so a column is never silently answered by another model:
+// a model nobody can serve reports no-candidate in its own column.
+func (s *Selector) ResolveExact(model string, accts []*accounts.Account) []Candidate {
+	enabled := make([]*accounts.Account, 0, len(accts))
+	for _, a := range accts {
+		if a.Enabled && a.Provider != nil {
+			enabled = append(enabled, a)
+		}
+	}
+	if len(enabled) == 0 {
+		return nil
+	}
+	return s.resolveOwners(model, enabled, s.capHit())
 }
 
 func (s *Selector) orderOwners(owners []*accounts.Account) []*accounts.Account {

@@ -14,6 +14,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/budget"
+	"github.com/21xthSerenade/meguri/internal/chat"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
 	"github.com/21xthSerenade/meguri/internal/memory"
@@ -23,9 +24,15 @@ import (
 	"github.com/21xthSerenade/meguri/internal/router"
 )
 
-type fakeBackend struct{}
+type fakeBackend struct {
+	// lastMessages captures the last Chat request's messages so
+	// tests can prove what reached the model (attachment context,
+	// image parts). Tests run sequentially; no mutex needed.
+	lastMessages []providers.Message
+}
 
 func (f *fakeBackend) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
+	f.lastMessages = req.Messages
 	return providers.ChatResponse{
 		Model:    req.Model,
 		Content:  "ok from " + req.Model,
@@ -52,12 +59,39 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { database.Close() })
+	return testServerOnDB(t, database)
+}
 
+// testServerOnDB builds a server over an existing database (the
+// caller owns the database: it may close and reopen it to prove
+// persistence across a restart).
+// testFakeBackends holds the backend instances the test registry
+// built (one per provider id), so tests can inspect what reached
+// the model. Rebuilt by every testServerOnDB call; tests run
+// sequentially.
+var testFakeBackends map[string]*fakeBackend
+
+func testServerOnDB(t *testing.T, database *db.DB) (*Server, *accounts.Service) {
+	t.Helper()
+	testFakeBackends = map[string]*fakeBackend{}
 	reg := providers.NewRegistry()
 	meta := providers.Metadata{ID: "fake", Name: "Fake", Tier: providers.TierFree, Auth: providers.AuthAPIKey, Capabilities: []providers.Capability{providers.CapChat}}
 	models := []providers.ModelInfo{{ID: "m1", Capabilities: []providers.Capability{providers.CapChat}}}
 	if err := reg.Register("fake", func(cfg providers.Config) (providers.Provider, error) {
-		return providers.NewBase(meta, models, &fakeBackend{}), nil
+		be := &fakeBackend{}
+		testFakeBackends["fake"] = be
+		return providers.NewBase(meta, models, be), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Second fake provider (model m2, no account until a test adds
+	// one): the compare fan-out test needs two distinct models.
+	meta2 := providers.Metadata{ID: "fake2", Name: "Fake2", Tier: providers.TierFree, Auth: providers.AuthAPIKey, Capabilities: []providers.Capability{providers.CapChat}}
+	models2 := []providers.ModelInfo{{ID: "m2", Capabilities: []providers.Capability{providers.CapChat}}}
+	if err := reg.Register("fake2", func(cfg providers.Config) (providers.Provider, error) {
+		be := &fakeBackend{}
+		testFakeBackends["fake2"] = be
+		return providers.NewBase(meta2, models2, be), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +100,15 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Add(context.Background(), db.ProviderAccount{ID: "a1", ProviderID: "fake", Name: "Test"}, "sk-test"); err != nil {
+	// A reopened file database already holds the accounts (restart
+	// test): load them instead of re-adding.
+	if err := svc.Load(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if svc.Get("a1") == nil {
+		if _, err := svc.Add(context.Background(), db.ProviderAccount{ID: "a1", ProviderID: "fake", Name: "Test"}, "sk-test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tracker := quota.NewTracker()
 	ledger := budget.NewLedger()
@@ -84,6 +125,9 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 		t.Fatal(err)
 	}
 	srv.SetMemory(memory.NewService(database))
+	// Chat persistence (Gap 5): attachments under a temp dir so the
+	// test never writes into the repo.
+	srv.SetChat(chat.NewService(database, t.TempDir()))
 	// Local auth (Auth/Sync slice): wired with the same key + DB.
 	// With no local account the dashboard gate stays open, so the
 	// pre-auth tests below are unaffected.
