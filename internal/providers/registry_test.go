@@ -6,6 +6,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/providers"
 	_ "github.com/21xthSerenade/meguri/internal/providers/anthropic"
 	_ "github.com/21xthSerenade/meguri/internal/providers/antigravity"
+	_ "github.com/21xthSerenade/meguri/internal/providers/catalog"
 	_ "github.com/21xthSerenade/meguri/internal/providers/claudecode"
 	_ "github.com/21xthSerenade/meguri/internal/providers/custom"
 	_ "github.com/21xthSerenade/meguri/internal/providers/deepseek"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestDefaultRegistryHasAllProviders(t *testing.T) {
-	want := []string{"anthropic", "antigravity", "claudecode", "custom", "deepseek", "gemini", "groq", "mistral", "muse", "openai"}
+	want := []string{"ai21", "aleph", "amazonq", "anthropic", "antigravity", "anyscale", "aya", "azure", "bedrock", "blackbox", "cerebras", "claudecode", "cloudflare", "codeium", "cody", "cohere", "commandr", "cursor", "custom", "dashscope", "deepinfra", "deepseek", "doubao", "elevenlabs", "ernie", "falcon", "fireworks", "gemini", "gemma", "githubmodels", "glm", "grok", "groq", "huggingface", "hunyuan", "hyperbolic", "jetbrains", "kilo", "kimi", "lepton", "llama", "metaai", "midjourney", "minimax", "mistral", "mixtral", "muse", "novita", "nvidia", "octoai", "ollama", "openai", "openrouter", "perplexity", "phi", "qwen", "replicate", "runway", "sambanova", "solar", "stability", "stepfun", "tabnine", "together", "vertex", "windsurf", "yi"}
 	ids := providers.DefaultRegistry().IDs()
 	if len(ids) != len(want) {
 		t.Fatalf("registry has %d providers, want %d: %v", len(ids), len(want), ids)

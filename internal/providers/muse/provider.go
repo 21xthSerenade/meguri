@@ -16,13 +16,15 @@ const DefaultModel = "muse-spark-1.3"
 
 // Metadata is the static registration data for Muse AI.
 var Metadata = providers.Metadata{
-	ID:           "muse",
-	Name:         "Muse AI",
-	Tier:         providers.TierPaid,
-	Auth:         providers.AuthAPIKey,
-	Capabilities: []providers.Capability{providers.CapChat},
-	Description:  "Muse AI (Meta Model API): Muse Spark and Muse Wonder models.",
-	PricingURL:   "",
+	ID:            "muse",
+	Name:          "Muse AI",
+	Tier:          providers.TierPaid,
+	Auth:          providers.AuthAPIKey,
+	Capabilities:  []providers.Capability{providers.CapChat},
+	Description:   "Muse AI (Meta Model API): Muse Spark and Muse Wonder models. A Meta account login is an unofficial OAuth lane besides the API key.",
+	PricingURL:    "",
+	OAuthLoginURL: "https://www.meta.ai",
+	RiskWarning:   "Unofficial OAuth via a Meta account login: the Meta login is not a public OAuth API for routers; use your own account.",
 }
 
 // Provider is the Muse AI provider: a providers.Base over the shared

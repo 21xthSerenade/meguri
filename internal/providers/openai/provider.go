@@ -16,13 +16,15 @@ const DefaultModel = "gpt-5"
 
 // Metadata is the static registration data for OpenAI.
 var Metadata = providers.Metadata{
-	ID:           "openai",
-	Name:         "OpenAI",
-	Tier:         providers.TierPaid,
-	Auth:         providers.AuthAPIKey,
-	Capabilities: []providers.Capability{providers.CapChat},
-	Description:  "OpenAI API: GPT models over the OpenAI chat-completions API.",
-	PricingURL:   "https://openai.com/api/pricing/",
+	ID:            "openai",
+	Name:          "OpenAI",
+	Tier:          providers.TierPaid,
+	Auth:          providers.AuthAPIKey,
+	Capabilities:  []providers.Capability{providers.CapChat},
+	Description:   "OpenAI API: GPT models over the OpenAI chat-completions API. The ChatGPT/Codex login is an unofficial OAuth lane for routers.",
+	PricingURL:    "https://openai.com/api/pricing/",
+	OAuthLoginURL: "https://chatgpt.com",
+	RiskWarning:   "Unofficial OAuth via the ChatGPT/Codex login: proxying a ChatGPT subscription can violate OpenAI terms and risk the account; use your own account.",
 }
 
 // Provider is the OpenAI provider: a providers.Base over the shared

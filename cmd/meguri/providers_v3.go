@@ -6,6 +6,7 @@ package main
 import (
 	_ "github.com/21xthSerenade/meguri/internal/providers/anthropic"
 	_ "github.com/21xthSerenade/meguri/internal/providers/antigravity"
+	_ "github.com/21xthSerenade/meguri/internal/providers/catalog"
 	_ "github.com/21xthSerenade/meguri/internal/providers/claudecode"
 	_ "github.com/21xthSerenade/meguri/internal/providers/custom"
 	_ "github.com/21xthSerenade/meguri/internal/providers/deepseek"

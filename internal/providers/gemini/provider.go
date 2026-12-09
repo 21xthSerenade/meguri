@@ -16,13 +16,15 @@ const DefaultModel = "gemini-2.5-flash"
 
 // Metadata is the static registration data for Gemini.
 var Metadata = providers.Metadata{
-	ID:           "gemini",
-	Name:         "Gemini",
-	Tier:         providers.TierFree,
-	Auth:         providers.AuthAPIKey,
-	Capabilities: []providers.Capability{providers.CapChat},
-	Description:  "Google Gemini API over its OpenAI-compatible endpoint.",
-	PricingURL:   "https://ai.google.dev/gemini-api/docs/pricing",
+	ID:            "gemini",
+	Name:          "Gemini",
+	Tier:          providers.TierFree,
+	Auth:          providers.AuthAPIKey,
+	Capabilities:  []providers.Capability{providers.CapChat},
+	Description:   "Google Gemini API over its OpenAI-compatible endpoint. The Gemini CLI Google login is an unofficial OAuth lane for routers.",
+	PricingURL:    "https://ai.google.dev/gemini-api/docs/pricing",
+	OAuthLoginURL: "https://accounts.google.com",
+	RiskWarning:   "Unofficial OAuth via Gemini CLI: the CLI login is not a public OAuth API for routers; use your own Google account.",
 }
 
 // Provider is the Gemini provider: a providers.Base over the shared
