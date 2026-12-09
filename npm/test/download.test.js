@@ -65,8 +65,8 @@ function withEnv(env, fn) {
   }
 }
 
-test('package version is 0.3.0', () => {
-  assert.equal(packageVersion(), '0.3.0');
+test('package version is 0.3.1', () => {
+  assert.equal(packageVersion(), '0.3.1');
 });
 
 test('detectPlatform maps Node platform/arch to release targets', () => {
@@ -145,10 +145,10 @@ test('detectPlatform rejects unsupported arch/platform', () => {
 });
 
 test('assetName uses .zip on Windows and .tar.gz elsewhere', () => {
-  assert.equal(assetName('0.3.0', { platform: 'linux', arch: 'amd64' }), 'meguri_0.3.0_linux_amd64.tar.gz');
-  assert.equal(assetName('0.3.0', { platform: 'android', arch: 'arm64' }), 'meguri_0.3.0_android_arm64.tar.gz');
-  assert.equal(assetName('0.3.0', { platform: 'darwin', arch: 'arm64' }), 'meguri_0.3.0_darwin_arm64.tar.gz');
-  assert.equal(assetName('0.3.0', { platform: 'windows', arch: 'amd64' }), 'meguri_0.3.0_windows_amd64.zip');
+  assert.equal(assetName('0.3.1', { platform: 'linux', arch: 'amd64' }), 'meguri_0.3.1_linux_amd64.tar.gz');
+  assert.equal(assetName('0.3.1', { platform: 'android', arch: 'arm64' }), 'meguri_0.3.1_android_arm64.tar.gz');
+  assert.equal(assetName('0.3.1', { platform: 'darwin', arch: 'arm64' }), 'meguri_0.3.1_darwin_arm64.tar.gz');
+  assert.equal(assetName('0.3.1', { platform: 'windows', arch: 'amd64' }), 'meguri_0.3.1_windows_amd64.zip');
 });
 
 // --- Fake release server -------------------------------------------------
@@ -160,7 +160,7 @@ function makeFakeRelease(t) {
   // Fake "binary": a shell script that echoes its arguments.
   const srcDir = path.join(dir, 'src');
   fs.mkdirSync(srcDir);
-  const script = '#!/bin/sh\necho "meguri-fake 0.3.0 args: $@"\n';
+  const script = '#!/bin/sh\necho "meguri-fake 0.3.1 args: $@"\n';
   fs.writeFileSync(path.join(srcDir, 'meguri'), script, { mode: 0o755 });
 
   const version = packageVersion();
@@ -217,10 +217,10 @@ test('ensureBinary downloads, verifies and extracts the binary', async (t) => {
     () => ensureBinary(),
   );
   assert.equal(bin, path.join(binDir, 'meguri'));
-  assert.equal(fs.readFileSync(path.join(binDir, '.meguri.version'), 'utf8').trim(), '0.3.0');
+  assert.equal(fs.readFileSync(path.join(binDir, '.meguri.version'), 'utf8').trim(), '0.3.1');
   assert.ok(fs.statSync(bin).mode & 0o111, 'binary must be executable');
   const out = execFileSync(bin, ['--version'], { encoding: 'utf8' });
-  assert.match(out, /meguri-fake 0\.3\.0 args: --version/);
+  assert.match(out, /meguri-fake 0\.3\.1 args: --version/);
   // Second call reuses the installed binary (no re-download).
   const again = await withEnv(
     { MEGURI_BIN_DIR: binDir, MEGURI_DOWNLOAD_BASE_URL: 'http://127.0.0.1:1' },
@@ -264,7 +264,7 @@ test('run.js downloads on first run and forwards args + exit code', async (t) =>
     MEGURI_DOWNLOAD_BASE_URL: fake.baseURL,
   });
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /meguri-fake 0\.3\.0 args: --version/);
+  assert.match(res.stdout, /meguri-fake 0\.3\.1 args: --version/);
   assert.ok(fs.existsSync(path.join(binDir, 'meguri')));
 });
 
@@ -304,7 +304,7 @@ test('install.js exits 1 in strict mode when the download fails', async (t) => {
 function makeWindowsZip(t, fixtureBytes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meguri-npm-zip-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const zipPath = path.join(dir, 'meguri_0.3.0_windows_amd64.zip');
+  const zipPath = path.join(dir, 'meguri_0.3.1_windows_amd64.zip');
   const fixturePath = path.join(dir, 'meguri.exe.fixture');
   fs.writeFileSync(fixturePath, fixtureBytes);
   execSync(
@@ -328,7 +328,7 @@ test('downloadBinary installs the Windows .zip asset end to end', async (t) => {
   const { dir, zipPath } = makeWindowsZip(t, fixture);
   const zipBytes = fs.readFileSync(zipPath);
   const sum = crypto.createHash('sha256').update(zipBytes).digest('hex');
-  const asset = 'meguri_0.3.0_windows_amd64.zip';
+  const asset = 'meguri_0.3.1_windows_amd64.zip';
   const server = http.createServer((req, res) => {
     if (req.url === `/${asset}`) {
       res.writeHead(200, { 'Content-Type': 'application/zip' });
@@ -357,6 +357,6 @@ test('downloadBinary installs the Windows .zip asset end to end', async (t) => {
   assert.deepEqual(fs.readFileSync(bin), fixture);
   assert.equal(
     fs.readFileSync(path.join(binDir, '.meguri.exe.version'), 'utf8').trim(),
-    '0.3.0',
+    '0.3.1',
   );
 });

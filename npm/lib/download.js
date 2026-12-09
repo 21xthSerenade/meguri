@@ -12,7 +12,7 @@
 //
 // Environment overrides (advanced / testing):
 //   MEGURI_DOWNLOAD_BASE_URL  base URL for releases, e.g.
-//     https://github.com/21xthSerenade/meguri/releases/download/v0.3.0
+//     https://github.com/21xthSerenade/meguri/releases/download/v0.3.1
 //     (default; point it at a mirror or a local test server)
 //   MEGURI_BIN_DIR            directory to store the downloaded binary
 //                             (default: <package>/bin, or ~/.cache/meguri
@@ -48,7 +48,7 @@ function packageVersion() {
   } catch {
     // Fall through to the hardcoded fallback.
   }
-  return '0.3.0';
+  return '0.3.1';
 }
 
 function packageRoot() {
@@ -77,7 +77,7 @@ function detectPlatform(opts = {}) {
   else {
     throw new Error(
       `meguri: unsupported CPU architecture "${arch}" (only x64 and arm64 have prebuilt binaries). ` +
-        'Build from source instead: go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0',
+        'Build from source instead: go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.1',
     );
   }
 
@@ -115,7 +115,7 @@ function detectPlatform(opts = {}) {
   }
   throw new Error(
     `meguri: unsupported platform "${platform}" (only Linux, macOS, Windows and Android arm64 have prebuilt binaries). ` +
-      'Build from source instead: go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0',
+      'Build from source instead: go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.1',
   );
 }
 
