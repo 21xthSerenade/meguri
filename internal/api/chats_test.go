@@ -461,3 +461,80 @@ func TestAttachmentUploadTooLarge(t *testing.T) {
 		t.Fatalf("over-cap upload status = %d, want 413: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAttachmentDeleteEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+	rec := doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/chats", `{"id":"chat-1"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d", rec.Code)
+	}
+	rec = doMultipart(t, srv, "/api/v3/chats/chat-1/attachments", "file", "note.txt", "text/plain", []byte("hello"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload status = %d: %s", rec.Code, rec.Body.String())
+	}
+	attID := decodeBody(t, rec)["id"].(string)
+	// Link it to a message, then delete it per-item (C33).
+	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/chats/chat-1/messages",
+		`{"role":"user","content":"hi","attachments":["`+attID+`"]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("message status = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, "127.0.0.1:1", "DELETE", "/api/v3/attachments/"+attID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if body := decodeBody(t, rec); body["deleted"] != true || body["filename"] != "note.txt" {
+		t.Fatalf("delete body = %v", body)
+	}
+	// Second delete is a 404.
+	rec = doReq(t, srv, "127.0.0.1:1", "DELETE", "/api/v3/attachments/"+attID, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("second delete status = %d, want 404", rec.Code)
+	}
+	// The message no longer references the deleted attachment.
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/chats/chat-1/messages", "")
+	msgs := decodeBody(t, rec)["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	if atts := msgs[0].(map[string]any)["attachments"].([]any); len(atts) != 0 {
+		t.Fatalf("message attachments after delete = %v, want empty", atts)
+	}
+	// Deleting a missing id is a 404, not a 500.
+	rec = doReq(t, srv, "127.0.0.1:1", "DELETE", "/api/v3/attachments/att_nope", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("delete missing status = %d, want 404", rec.Code)
+	}
+}
+
+func TestMessageWithMissingAttachmentShowsNotTransferred(t *testing.T) {
+	srv, _ := testServer(t)
+	rec := doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/chats", `{"id":"chat-1"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d", rec.Code)
+	}
+	// A message referencing an attachment id that has no row/file
+	// (e.g. its file did not travel in a backup) must show a clear
+	// marker, never silently drop the attachment (C25).
+	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/chats/chat-1/messages",
+		`{"role":"user","content":"where is my file?","attachments":["att_missing"]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("message status = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/chats/chat-1/messages", "")
+	msgs := decodeBody(t, rec)["messages"].([]any)
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	atts := msgs[0].(map[string]any)["attachments"].([]any)
+	if len(atts) != 1 {
+		t.Fatalf("attachments = %v, want the 1 missing id kept as a marker", atts)
+	}
+	marker := atts[0].(map[string]any)
+	if marker["id"] != "att_missing" || marker["not_transferred"] != true {
+		t.Fatalf("marker = %v, want id + not_transferred=true", marker)
+	}
+	if !strings.Contains(marker["note"].(string), "not transferred") {
+		t.Fatalf("marker note = %q, want a 'not transferred' note", marker["note"])
+	}
+}

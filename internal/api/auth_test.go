@@ -377,3 +377,143 @@ func TestAuthEndpointsWithoutService(t *testing.T) {
 		t.Fatalf("providers without auth service = %d, want 200", rec.Code)
 	}
 }
+
+func TestPairLANAndRedeemLocalhostGuard(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+
+	// C27: the LAN endpoint reports addresses + the manual guide.
+	rec := doAuthReq(t, srv, "GET", "/api/v3/auth/pair/lan", "", map[string]string{"Cookie": cookie})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair/lan status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	guide, _ := body["guide"].(string)
+	if !strings.Contains(guide, "--allow-lan") || !strings.Contains(guide, "NOT localhost") {
+		t.Fatalf("pair/lan guide = %q, want the --allow-lan + not-localhost instructions", guide)
+	}
+	if _, ok := body["lan_addresses"]; !ok {
+		t.Fatal("pair/lan response has no lan_addresses")
+	}
+
+	// A redeem POST from a localhost browser page is the new device
+	// talking to itself: rejected with a clear message, and the
+	// (non-existent) token is never touched.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/pair/redeem", `{"code":"123456"}`,
+		map[string]string{"Origin": "http://localhost:8080"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "redeem_localhost") {
+		t.Fatalf("localhost redeem = %d: %s, want 400 redeem_localhost", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "192.168") {
+		t.Fatalf("localhost redeem body does not tell the user what to type instead: %s", rec.Body.String())
+	}
+	// The same request without an Origin header reaches the normal
+	// path (no active token → 404), so curl/tests still work.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/pair/redeem", `{"code":"123456"}`, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("no-Origin redeem = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAuthSyncStatus(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+	rec := doAuthReq(t, srv, "GET", "/api/v3/auth/sync/status", "", map[string]string{"Cookie": cookie})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync/status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if note, _ := body["note"].(string); !strings.Contains(note, "incremental") {
+		t.Fatalf("sync status note = %q, want the honest incremental-sync note", note)
+	}
+	if body["auto_backup_ready"] != false {
+		t.Fatalf("sync status = %v, want auto_backup_ready=false before any export", body)
+	}
+	// Backup-now with no remembered key reports backed_up=false, not an error.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/sync/backup-now", "", map[string]string{"Cookie": cookie})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync/backup-now = %d: %s", rec.Code, rec.Body.String())
+	}
+	if body := decodeBody(t, rec); body["backed_up"] != false {
+		t.Fatalf("backup-now body = %v, want backed_up=false", body)
+	}
+}
+
+func TestAuthEmailSettingsEndpoints(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+	h := map[string]string{"Cookie": cookie}
+
+	// Nothing configured yet.
+	rec := doAuthReq(t, srv, "GET", "/api/v3/auth/email/settings", "", h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("email settings GET = %d", rec.Code)
+	}
+	if body := decodeBody(t, rec); body["configured"] != false {
+		t.Fatalf("email settings body = %v, want configured=false", body)
+	}
+	// Test send with nothing configured is a clear 400.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/email/test", `{"to":"to@example.com"}`, h)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "no email provider") {
+		t.Fatalf("email test with no config = %d: %s", rec.Code, rec.Body.String())
+	}
+	// Bad provider rejected.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/email/settings",
+		`{"provider":"pigeon","from":"me@example.com","secret":"x"}`, h)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad provider settings = %d, want 400", rec.Code)
+	}
+	// Save an SMTP config: stored, and the secret never comes back.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/email/settings",
+		`{"provider":"smtp","host":"127.0.0.1","port":1,"username":"u","from":"me@example.com","secret":"s3cret-password"}`, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save SMTP settings = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthReq(t, srv, "GET", "/api/v3/auth/email/settings", "", h)
+	body := decodeBody(t, rec)
+	if body["configured"] != true {
+		t.Fatalf("email settings body = %v, want configured=true", body)
+	}
+	settings := body["settings"].(map[string]any)
+	if settings["has_secret"] != true {
+		t.Fatalf("email settings = %v, want has_secret=true", settings)
+	}
+	if _, hasSecret := settings["secret"]; hasSecret {
+		t.Fatal("email settings response leaks the secret field")
+	}
+	// Test send fails (port 1 refuses) without leaking the secret.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/email/test", `{"to":"to@example.com"}`, h)
+	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "s3cret") {
+		t.Fatalf("SMTP test send = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAuthBackupsReencryptEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+	h := map[string]string{"Cookie": cookie}
+
+	// No local backup files on a memory DB: re-encrypt is a no-op success.
+	rec := doAuthReq(t, srv, "POST", "/api/v3/auth/backups/reencrypt",
+		`{"old_password":"password123","new_password":"password123"}`, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reencrypt = %d: %s", rec.Code, rec.Body.String())
+	}
+	if body := decodeBody(t, rec); body["files"] != float64(0) || body["reencrypted"] != float64(0) {
+		t.Fatalf("reencrypt body = %v, want files=0 reencrypted=0", body)
+	}
+	// New password must be the current login password.
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/backups/reencrypt",
+		`{"old_password":"password123","new_password":"something-else"}`, h)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("reencrypt with non-login new password = %d, want 401", rec.Code)
+	}
+	// The backup list is empty on a memory DB, not an error.
+	rec = doAuthReq(t, srv, "GET", "/api/v3/auth/backups", "", h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("backups list = %d: %s", rec.Code, rec.Body.String())
+	}
+	if body := decodeBody(t, rec); len(body["backups"].([]any)) != 0 {
+		t.Fatalf("backups body = %v, want an empty list", body)
+	}
+}

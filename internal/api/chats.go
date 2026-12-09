@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/21xthSerenade/meguri/internal/chat"
@@ -73,8 +74,10 @@ func attachmentToJSON(a db.Attachment) map[string]any {
 
 // expandMessageAttachments renders a message with its attachments
 // expanded to {id, filename, mime, size} objects, so a reloaded
-// chat can show what was attached. Ids whose file is gone are
-// dropped, never fatal.
+// chat can show what was attached. An attachment whose row or file
+// is gone is NEVER dropped silently (C25): it is rendered with
+// not_transferred=true and a clear note, so the user sees "file not
+// transferred" instead of wondering where their file went.
 func (s *Server) expandMessageAttachments(ctx context.Context, m db.ChatMessage) map[string]any {
 	out := chatMessageToJSON(m)
 	if len(m.Attachments) == 0 {
@@ -84,6 +87,18 @@ func (s *Server) expandMessageAttachments(ctx context.Context, m db.ChatMessage)
 	for _, id := range m.Attachments {
 		att, err := s.Chat.GetAttachment(ctx, id)
 		if err != nil {
+			expanded = append(expanded, map[string]any{
+				"id": id, "not_transferred": true,
+				"note": "file not transferred — this attachment did not travel in the backup/sync, or was deleted",
+			})
+			continue
+		}
+		if _, err := os.Stat(att.Path); err != nil {
+			expanded = append(expanded, map[string]any{
+				"id": att.ID, "filename": att.Filename, "mime": att.MIME, "size": att.Size,
+				"not_transferred": true,
+				"note":            "file not transferred — the file is missing on this device",
+			})
 			continue
 		}
 		expanded = append(expanded, map[string]any{
@@ -104,6 +119,24 @@ func writeChatNotFound(w http.ResponseWriter, err error) bool {
 	return false
 }
 
+// notifyAuthChange marks the device dirty for the debounced
+// auto-backup (C24): chats/messages/attachments changed locally.
+// No-op when auth is not wired.
+func (s *Server) notifyAuthChange() {
+	if s.Auth != nil {
+		s.Auth.NotifyChange()
+	}
+}
+
+// maybeCleanupUnlinked runs the throttled 24h unlinked-attachment
+// cleanup (C32) on the way through chat requests: first request
+// after (re)start, then at most hourly. No-op when chat is not wired.
+func (s *Server) maybeCleanupUnlinked(ctx context.Context) {
+	if s.Chat != nil {
+		_ = s.Chat.MaybeCleanupUnlinked(ctx)
+	}
+}
+
 // --- GET /api/v3/chats ---
 
 func (s *Server) handleChatsList(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +144,7 @@ func (s *Server) handleChatsList(w http.ResponseWriter, r *http.Request) {
 	if svc == nil {
 		return
 	}
+	s.maybeCleanupUnlinked(r.Context())
 	chats, err := svc.ListChats(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -160,6 +194,7 @@ func (s *Server) handleChatsCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	s.notifyAuthChange()
 	writeJSON(w, http.StatusCreated, chatToJSON(c))
 }
 
@@ -225,6 +260,7 @@ func (s *Server) handleChatPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	s.notifyAuthChange()
 	writeJSON(w, http.StatusOK, chatToJSON(c))
 }
 
@@ -242,6 +278,7 @@ func (s *Server) handleChatDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	s.notifyAuthChange()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
@@ -315,6 +352,7 @@ func (s *Server) handleChatMessagesCreate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	s.notifyAuthChange()
 	writeJSON(w, http.StatusCreated, chatMessageToJSON(m))
 }
 
@@ -376,6 +414,7 @@ func (s *Server) handleChatAttachmentUpload(w http.ResponseWriter, r *http.Reque
 	if svc == nil {
 		return
 	}
+	s.maybeCleanupUnlinked(r.Context())
 	chatID := r.PathValue("id")
 	if _, err := svc.GetChat(r.Context(), chatID); err != nil {
 		if writeChatNotFound(w, err) {
@@ -414,7 +453,29 @@ func (s *Server) handleChatAttachmentUpload(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
+	s.notifyAuthChange()
 	writeJSON(w, http.StatusCreated, attachmentToJSON(att))
+}
+
+// --- DELETE /api/v3/attachments/{id} (C33) ---
+//
+// Removes one attachment: its row, its file on disk, and its id
+// from any message that referenced it. The message itself stays.
+func (s *Server) handleAttachmentDelete(w http.ResponseWriter, r *http.Request) {
+	svc := s.requireChat(w)
+	if svc == nil {
+		return
+	}
+	att, err := svc.DeleteAttachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if writeChatNotFound(w, err) {
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	s.notifyAuthChange()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": att.ID, "filename": att.Filename})
 }
 
 // --- POST /api/v3/compare ---

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/21xthSerenade/meguri/internal/db"
 )
@@ -232,5 +233,108 @@ func TestDeleteChatRemovesFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(svc.AttachDir, "chat-1")); !os.IsNotExist(err) {
 		t.Fatalf("chat dir still on disk: %v", err)
+	}
+}
+
+func TestCleanupUnlinkedAttachments(t *testing.T) {
+	svc := testService(t)
+	ctx := context.Background()
+	if _, err := svc.CreateChat(ctx, db.Chat{ID: "chat-1"}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := svc.UploadAttachment(ctx, "chat-1", "old.txt", "text/plain", []byte("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := svc.UploadAttachment(ctx, "chat-1", "fresh.txt", "text/plain", []byte("fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, err := svc.UploadAttachment(ctx, "chat-1", "linked.txt", "text/plain", []byte("linked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Link one upload to a message, then backdate it past 24h too:
+	// linked attachments must survive regardless of age.
+	if _, err := svc.AddMessage(ctx, db.ChatMessage{
+		ChatID: "chat-1", Role: "user", Content: "hi", Attachments: []string{linked.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
+	for _, id := range []string{old.ID, linked.ID} {
+		if _, err := svc.DB.SQL().ExecContext(ctx, `UPDATE attachments SET created_at = ? WHERE id = ?`, past, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// C32: only the old UNLINKED upload goes.
+	n, err := svc.CleanupUnlinkedAttachments(ctx, UnlinkedAttachmentMaxAge)
+	if err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("cleanup removed %d, want 1 (the old unlinked upload)", n)
+	}
+	if _, err := svc.GetAttachment(ctx, old.ID); err == nil {
+		t.Fatal("old unlinked attachment row survived cleanup")
+	}
+	if _, err := os.Stat(filepath.Join(svc.AttachDir, "chat-1", old.ID+"-old.txt")); !os.IsNotExist(err) {
+		t.Fatal("old unlinked attachment file survived cleanup")
+	}
+	if _, err := svc.GetAttachment(ctx, fresh.ID); err != nil {
+		t.Fatal("fresh unlinked attachment was removed before 24h")
+	}
+	if _, err := svc.GetAttachment(ctx, linked.ID); err != nil {
+		t.Fatal("old LINKED attachment was removed by cleanup")
+	}
+	// Second run finds nothing left to do.
+	n, err = svc.CleanupUnlinkedAttachments(ctx, UnlinkedAttachmentMaxAge)
+	if err != nil || n != 0 {
+		t.Fatalf("second cleanup: n=%d err=%v, want 0", n, err)
+	}
+}
+
+func TestDeleteAttachmentRemovesRowFileAndDetaches(t *testing.T) {
+	svc := testService(t)
+	ctx := context.Background()
+	if _, err := svc.CreateChat(ctx, db.Chat{ID: "chat-1"}); err != nil {
+		t.Fatal(err)
+	}
+	att, err := svc.UploadAttachment(ctx, "chat-1", "note.txt", "text/plain", []byte("data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.AddMessage(ctx, db.ChatMessage{
+		ChatID: "chat-1", Role: "user", Content: "hi", Attachments: []string{att.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Attachments) != 1 {
+		t.Fatalf("message attachments = %v, want [%s]", msg.Attachments, att.ID)
+	}
+	// C33: row + file go, and the message stops referencing the id.
+	deleted, err := svc.DeleteAttachment(ctx, att.ID)
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if deleted.Filename != "note.txt" {
+		t.Fatalf("deleted = %+v", deleted)
+	}
+	if _, err := svc.GetAttachment(ctx, att.ID); err == nil {
+		t.Fatal("attachment row survived delete")
+	}
+	if _, err := os.Stat(deleted.Path); !os.IsNotExist(err) {
+		t.Fatal("attachment file survived delete")
+	}
+	m2, err := svc.DB.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m2.Attachments) != 0 {
+		t.Fatalf("message still references the deleted attachment: %v", m2.Attachments)
+	}
+	if _, err := svc.DeleteAttachment(ctx, att.ID); err == nil {
+		t.Fatal("deleting the same attachment twice succeeded")
 	}
 }

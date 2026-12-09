@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/21xthSerenade/meguri/internal/db"
@@ -41,6 +43,18 @@ var ErrUnsupportedType = errors.New("chat: unsupported file type (images png/jpg
 // ErrTooLarge is returned for uploads over MaxAttachmentBytes.
 var ErrTooLarge = errors.New("chat: file is over the 10 MB cap")
 
+// UnlinkedAttachmentMaxAge is how long an upload with no message
+// may sit around before cleanup removes it (C32): 24 hours. An
+// upload is linked to its message the moment the message is sent;
+// anything still unlinked a day later was abandoned (upload
+// cancelled, tab closed, send failed) and is garbage.
+const UnlinkedAttachmentMaxAge = 24 * time.Hour
+
+// AttachmentCleanupInterval is how often the periodic cleanup runs
+// (startup + hourly). MaybeCleanupUnlinked throttles handler-driven
+// runs to the same interval.
+const AttachmentCleanupInterval = time.Hour
+
 // Service is the thin chat facade over the db repository: it owns
 // the persistence rules (incognito, auto-titles) and the attachment
 // files on disk.
@@ -49,6 +63,11 @@ type Service struct {
 	// AttachDir is <data>/attachments; files live in
 	// <AttachDir>/<chat-id>/, never in the repo.
 	AttachDir string
+
+	// cleanupMu guards lastCleanup / cleanupRunning (C32).
+	cleanupMu      sync.Mutex
+	lastCleanup    time.Time
+	cleanupRunning bool
 }
 
 // NewService builds a Service over database, storing attachment
@@ -182,6 +201,97 @@ func (s *Service) SetMessagePinned(ctx context.Context, id string, pinned bool) 
 // GetAttachment returns one attachment row.
 func (s *Service) GetAttachment(ctx context.Context, id string) (db.Attachment, error) {
 	return s.DB.GetAttachment(ctx, id)
+}
+
+// DeleteAttachment removes one attachment (C33): its row, its file
+// on disk, and its id from any message that referenced it. The
+// message itself stays — only the file goes.
+func (s *Service) DeleteAttachment(ctx context.Context, id string) (db.Attachment, error) {
+	if err := checkID(id); err != nil {
+		return db.Attachment{}, err
+	}
+	att, err := s.DB.GetAttachment(ctx, id)
+	if err != nil {
+		return db.Attachment{}, err
+	}
+	if att.Path != "" {
+		_ = os.Remove(att.Path)
+	}
+	if err := s.DB.DeleteAttachment(ctx, id); err != nil {
+		return db.Attachment{}, err
+	}
+	// Detach even if the row delete raced: a dangling id on a
+	// message must never survive its file.
+	_ = s.DB.DetachAttachmentFromMessages(ctx, id)
+	return att, nil
+}
+
+// CleanupUnlinkedAttachments deletes attachments with no message_id
+// older than olderThan (C32) — uploads that were never sent —
+// removing both the row and the file on disk. Linked attachments
+// are never touched, however old they are. It returns how many
+// rows were removed.
+func (s *Service) CleanupUnlinkedAttachments(ctx context.Context, olderThan time.Duration) (int, error) {
+	cutoff := time.Now().Add(-olderThan)
+	atts, err := s.DB.ListUnlinkedAttachments(ctx, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, a := range atts {
+		if a.Path != "" {
+			_ = os.Remove(a.Path)
+		}
+		if err := s.DB.DeleteAttachment(ctx, a.ID); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// MaybeCleanupUnlinked runs the 24h unlinked cleanup at most once
+// per AttachmentCleanupInterval. Chat handlers call it on the way
+// through (list, upload) so cleanup happens on startup +
+// periodically without a dedicated goroutine: the first request
+// after (re)start cleans up, then at most hourly after that.
+func (s *Service) MaybeCleanupUnlinked(ctx context.Context) error {
+	s.cleanupMu.Lock()
+	if time.Since(s.lastCleanup) < AttachmentCleanupInterval {
+		s.cleanupMu.Unlock()
+		return nil
+	}
+	s.lastCleanup = time.Now()
+	s.cleanupMu.Unlock()
+	_, err := s.CleanupUnlinkedAttachments(ctx, UnlinkedAttachmentMaxAge)
+	return err
+}
+
+// StartCleanupLoop runs the 24h unlinked cleanup once at startup
+// and then every AttachmentCleanupInterval until ctx ends (C32).
+// Wire it from serve3 with the server context; handlers already
+// call MaybeCleanupUnlinked, so the loop is the belt to that
+// braces — either one alone keeps the directory clean.
+func (s *Service) StartCleanupLoop(ctx context.Context) {
+	s.cleanupMu.Lock()
+	if s.cleanupRunning {
+		s.cleanupMu.Unlock()
+		return
+	}
+	s.cleanupRunning = true
+	s.cleanupMu.Unlock()
+	go func() {
+		_, _ = s.CleanupUnlinkedAttachments(ctx, UnlinkedAttachmentMaxAge)
+		t := time.NewTicker(AttachmentCleanupInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_, _ = s.CleanupUnlinkedAttachments(ctx, UnlinkedAttachmentMaxAge)
+			}
+		}
+	}()
 }
 
 // ListAttachments returns a chat's attachments.

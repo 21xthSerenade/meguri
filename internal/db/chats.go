@@ -398,6 +398,124 @@ func (d *DB) ListAttachments(ctx context.Context, chatID string) ([]Attachment, 
 	return out, rows.Err()
 }
 
+// DeleteAttachment removes one attachment row. The caller removes
+// the file on disk and detaches the id from messages (see
+// internal/chat DeleteAttachment).
+func (d *DB) DeleteAttachment(ctx context.Context, id string) error {
+	res, err := d.sql.ExecContext(ctx, `DELETE FROM attachments WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("db: delete attachment %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("db: delete attachment %q: %w", id, err)
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ListUnlinkedAttachments returns attachments with no message_id
+// created before cutoff: uploads that were never sent (C32). The
+// caller deletes their files too.
+func (d *DB) ListUnlinkedAttachments(ctx context.Context, cutoff time.Time) ([]Attachment, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, chat_id, message_id, filename, mime, size, path, text_extract, created_at
+		FROM attachments WHERE message_id = '' AND created_at < ? ORDER BY created_at`, formatTime(cutoff))
+	if err != nil {
+		return nil, fmt.Errorf("db: list unlinked attachments: %w", err)
+	}
+	defer rows.Close()
+	out := []Attachment{}
+	for rows.Next() {
+		var a Attachment
+		var created string
+		if err := rows.Scan(&a.ID, &a.ChatID, &a.MessageID, &a.Filename, &a.MIME, &a.Size, &a.Path, &a.TextExtract, &created); err != nil {
+			return nil, fmt.Errorf("db: scan attachment: %w", err)
+		}
+		a.CreatedAt = parseTime(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// DetachAttachmentFromMessages strips one attachment id from every
+// message's attachments JSON array (per-item delete, C33): a deleted
+// file must not linger as a dangling id on its message.
+func (d *DB) DetachAttachmentFromMessages(ctx context.Context, id string) error {
+	rows, err := d.sql.QueryContext(ctx, `SELECT id, attachments FROM messages`)
+	if err != nil {
+		return fmt.Errorf("db: list message attachments: %w", err)
+	}
+	type pending struct {
+		msgID string
+		atts  []string
+	}
+	var updates []pending
+	for rows.Next() {
+		var msgID, attJSON string
+		if err := rows.Scan(&msgID, &attJSON); err != nil {
+			rows.Close()
+			return fmt.Errorf("db: scan message attachments: %w", err)
+		}
+		var atts []string
+		if attJSON != "" {
+			if err := json.Unmarshal([]byte(attJSON), &atts); err != nil {
+				continue
+			}
+		}
+		kept := atts[:0]
+		changed := false
+		for _, a := range atts {
+			if a == id {
+				changed = true
+				continue
+			}
+			kept = append(kept, a)
+		}
+		if changed {
+			updates = append(updates, pending{msgID: msgID, atts: kept})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("db: list message attachments: %w", err)
+	}
+	for _, u := range updates {
+		raw, err := json.Marshal(u.atts)
+		if err != nil {
+			return fmt.Errorf("db: marshal attachments: %w", err)
+		}
+		if _, err := d.sql.ExecContext(ctx, `UPDATE messages SET attachments = ? WHERE id = ?`, string(raw), u.msgID); err != nil {
+			return fmt.Errorf("db: detach attachment %q from message %q: %w", id, u.msgID, err)
+		}
+	}
+	return nil
+}
+
+// RestoreAttachment inserts one attachments row exactly as stored
+// (backup restore, C25), keeping its id and timestamps. INSERT OR
+// IGNORE: an attachment that already exists on this device keeps the
+// local row (and its local file).
+func (d *DB) RestoreAttachment(ctx context.Context, a Attachment) error {
+	if a.ID == "" || a.ChatID == "" {
+		return errors.New("db: attachment id and chat_id are required")
+	}
+	created := a.CreatedAt.UTC().Format(time.RFC3339)
+	if a.CreatedAt.IsZero() {
+		created = nowUTC()
+	}
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT OR IGNORE INTO attachments (id, chat_id, message_id, filename, mime, size, path, text_extract, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.ChatID, a.MessageID, a.Filename, a.MIME, a.Size, a.Path, a.TextExtract, created)
+	if err != nil {
+		return fmt.Errorf("db: restore attachment %q: %w", a.ID, err)
+	}
+	return nil
+}
+
 // SetAttachmentMessageID links an attachment to the message that sent
 // it (set when the user message is persisted).
 func (d *DB) SetAttachmentMessageID(ctx context.Context, id, messageID string) error {

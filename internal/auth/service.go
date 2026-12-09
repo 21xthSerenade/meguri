@@ -53,6 +53,9 @@ func (s *Service) firstUser(ctx context.Context) (db.LocalUser, error) {
 // completes immediately: no email verification, no server. It returns
 // the new user, the 12-word seed phrase (shown once — the UI must
 // display it and let the user copy it), and a fresh session token.
+// One account per device (C21): a second register is rejected with
+// ErrAccountExists — the data model has no per-user isolation, so a
+// second account would share the first account's data.
 func (s *Service) Register(ctx context.Context, name, email, password, deviceLabel string) (PublicUser, string, string, error) {
 	email = normalizeEmail(email)
 	if email == "" || !strings.Contains(email, "@") {
@@ -205,26 +208,31 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 }
 
 // PasswordChangeResult is what a password change returns besides an
-// error: a warning the UI must show. Backup files are encrypted
-// with a password-derived key and the server stores no backup key
-// material at all (by design — the password is the only thing that
-// opens a backup file), so there is nothing to re-encrypt when the
-// login password changes: old backups keep needing the old
-// password, always. The warning is returned, never silently
-// dropped, so an old backup is never orphaned without the user
-// knowing.
+// error: how many local backup files were re-encrypted under the new
+// password (C19), and a warning when some — or all — could not be.
+// When no local backup files exist there is nothing to re-encrypt,
+// so the warning is returned as before: old backups (exported files
+// the user downloaded) still need the old password.
 type PasswordChangeResult struct {
-	Warning string `json:"warning,omitempty"`
+	Warning     string `json:"warning,omitempty"`
+	Reencrypted int    `json:"reencrypted_backups,omitempty"`
+	Failed      int    `json:"reencrypt_failed,omitempty"`
 }
 
 // OldBackupsWarning is the warning every password change carries.
 const OldBackupsWarning = "Old backups are still encrypted with the old password — keep the old password somewhere safe, or export a new backup with the new password."
 
 // ChangePassword verifies the current password, sets a new one, and
-// signs out every other session. Backups exported with the old
-// password cannot be opened with the new one (the backup key is
-// derived from the password); the seed phrase is unaffected, it is
-// encrypted with the device key, not the password.
+// signs out every other session. It also re-encrypts the local
+// backup files (C19): the current password IS the old backup
+// password, so the files in <data>/backups/ are decrypted with it
+// and rewritten under the new password (fresh salt each). When
+// files were re-encrypted the warning clears — the backups open
+// with the new password now. When there are no local files the
+// warning stays (downloaded copies still need the old password);
+// when some files could not be opened the warning says how many.
+// The seed phrase is unaffected, it is encrypted with the device
+// key, not the password.
 func (s *Service) ChangePassword(ctx context.Context, token, currentPassword, newPassword string) (PasswordChangeResult, error) {
 	user, err := s.userForSession(ctx, token)
 	if err != nil {
@@ -248,7 +256,17 @@ func (s *Service) ChangePassword(ctx context.Context, token, currentPassword, ne
 		// Keep this session, drop the rest.
 		_ = s.db.DeleteAuthSessionsExcept(ctx, user.ID, sess.ID)
 	}
-	return PasswordChangeResult{Warning: OldBackupsWarning}, nil
+	res := PasswordChangeResult{Warning: OldBackupsWarning}
+	re, _ := s.ReencryptLocalBackups(ctx, currentPassword, newPassword)
+	res.Reencrypted, res.Failed = re.Reencrypted, re.Failed
+	switch {
+	case re.Reencrypted > 0 && re.Failed == 0:
+		// Every local backup now opens with the new password.
+		res.Warning = ""
+	case re.Failed > 0:
+		res.Warning = fmt.Sprintf("Re-encrypted %d backup(s) with the new password, but %d backup(s) could not be opened with the old password and still need it: %s", re.Reencrypted, re.Failed, OldBackupsWarning)
+	}
+	return res, nil
 }
 
 // SeedPhrase returns the stored 12-word phrase after re-authenticating
@@ -291,8 +309,11 @@ func (s *Service) RegenerateSeed(ctx context.Context, token, password string) (s
 // RecoverWithSeed resets the password using the 12-word phrase, for
 // the "forgot password" flow. The old password is not needed; all
 // sessions are deleted so every device signs in again with the new
-// password. Like ChangePassword it carries the old-backups warning:
-// backups exported under the old password still need it.
+// password. The old password is also NOT known here, so local
+// backups cannot be re-encrypted in this call — the warning stays,
+// and the user can re-encrypt later with
+// POST /api/v3/auth/backups/reencrypt once they remember the old
+// password (the endpoint takes the old password + the current one).
 func (s *Service) RecoverWithSeed(ctx context.Context, email, seed, newPassword string) (PasswordChangeResult, error) {
 	email = normalizeEmail(email)
 	user, err := s.db.GetLocalUserByEmail(ctx, email)

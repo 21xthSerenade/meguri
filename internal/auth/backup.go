@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/21xthSerenade/meguri/internal/crypto"
@@ -19,11 +23,16 @@ const SnapshotFormat = "meguri-backup-v1"
 
 // BackupMaxChatBytes is the per-chat size guard for snapshots: a
 // chat whose messages total more than this is skipped (listed in
-// SkippedChats) instead of failing the backup. Attachment files
-// themselves never travel in a snapshot — only the chat/message
-// rows; a restored message keeps its attachment ids, the files stay
-// on the device that uploaded them.
+// SkippedChats) instead of failing the backup.
 const BackupMaxChatBytes = 1 << 20
+
+// BackupAttachmentsMaxBytes is the TOTAL cap for attachment files in
+// one snapshot (C25): 10 MB across all attachments. Files that do
+// not fit — or whose file is missing on disk — are left out and
+// listed in SkippedAttachments, never silently dropped: a restored
+// message that still references one shows a "file not transferred"
+// marker in the chat view instead of losing the attachment quietly.
+const BackupAttachmentsMaxBytes = 10 << 20
 
 // Snapshot is everything a backup carries. Secrets (API keys, OAuth
 // tokens, the seed phrase) are stored encrypted under the BACKUP key
@@ -51,6 +60,13 @@ type Snapshot struct {
 	// still the browser-side half only (file export).
 	Chats        []SnapshotChat `json:"chats"`
 	SkippedChats []string       `json:"skipped_chats,omitempty"`
+	// Attachments carries the attachment FILES (C25), base64, up to
+	// BackupAttachmentsMaxBytes in total. SkippedAttachments lists
+	// the ids that did not travel (over the cap, or file missing on
+	// disk): their messages still carry the id, and the chat view
+	// marks them "file not transferred" instead of dropping them.
+	Attachments        []SnapshotAttachment `json:"attachments,omitempty"`
+	SkippedAttachments []string             `json:"skipped_attachments,omitempty"`
 	// Client is the browser-side half (offline draft chats from
 	// localStorage, UI prefs). The server never reads it; the UI
 	// restores it on import. A sync snapshot from RedeemPair has
@@ -84,6 +100,21 @@ type SnapshotChat struct {
 	CreatedAt string            `json:"created_at"`
 	UpdatedAt string            `json:"updated_at"`
 	Messages  []SnapshotMessage `json:"messages"`
+}
+
+// SnapshotAttachment is one attachment file inside a snapshot: the
+// row metadata plus the file bytes, base64. TextExtract travels too,
+// so a restored file never needs re-extraction.
+type SnapshotAttachment struct {
+	ID          string `json:"id"`
+	ChatID      string `json:"chat_id"`
+	MessageID   string `json:"message_id"`
+	Filename    string `json:"filename"`
+	MIME        string `json:"mime"`
+	Size        int64  `json:"size"`
+	Data        string `json:"data"` // base64 file bytes
+	TextExtract string `json:"text_extract"`
+	CreatedAt   string `json:"created_at"`
 }
 
 // SnapshotMessage is one messages row in a snapshot.
@@ -291,6 +322,7 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 	if err != nil {
 		return "", err
 	}
+	var includedChatIDs []string
 	for _, c := range chats {
 		msgs, err := s.db.ListMessages(ctx, c.ID)
 		if err != nil {
@@ -304,6 +336,7 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 			snap.SkippedChats = append(snap.SkippedChats, c.ID)
 			continue
 		}
+		includedChatIDs = append(includedChatIDs, c.ID)
 		sc := SnapshotChat{
 			ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model,
 			AgentMode: c.AgentMode, Incognito: c.Incognito,
@@ -319,11 +352,62 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 		}
 		snap.Chats = append(snap.Chats, sc)
 	}
+	// Attachment files (C25), for the chats that made it into the
+	// snapshot, up to BackupAttachmentsMaxBytes in total. A file
+	// that is missing on disk or does not fit is listed in
+	// SkippedAttachments — its message still references the id, so
+	// the restore side can mark it "file not transferred".
+	var attTotal int64
+	for _, chatID := range includedChatIDs {
+		atts, err := s.db.ListAttachments(ctx, chatID)
+		if err != nil {
+			return "", err
+		}
+		for _, a := range atts {
+			raw, err := readAttachmentFile(a.Path)
+			if err != nil {
+				snap.SkippedAttachments = append(snap.SkippedAttachments, a.ID)
+				continue
+			}
+			if attTotal+int64(len(raw)) > BackupAttachmentsMaxBytes {
+				snap.SkippedAttachments = append(snap.SkippedAttachments, a.ID)
+				continue
+			}
+			attTotal += int64(len(raw))
+			created := ""
+			if !a.CreatedAt.IsZero() {
+				created = a.CreatedAt.Format(time.RFC3339)
+			}
+			snap.Attachments = append(snap.Attachments, SnapshotAttachment{
+				ID: a.ID, ChatID: a.ChatID, MessageID: a.MessageID,
+				Filename: a.Filename, MIME: a.MIME, Size: int64(len(raw)),
+				Data:        base64.StdEncoding.EncodeToString(raw),
+				TextExtract: a.TextExtract, CreatedAt: created,
+			})
+		}
+	}
+	return encryptSnapshotBytes(snap, backupKey)
+}
+
+// readAttachmentFile reads one attachment file, refusing an empty or
+// relative path (a row must never pull an arbitrary file into a
+// backup).
+func readAttachmentFile(path string) ([]byte, error) {
+	if strings.TrimSpace(path) == "" || !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("auth: attachment has no usable file path")
+	}
+	return os.ReadFile(path)
+}
+
+// encryptSnapshotBytes marshals a snapshot and encrypts it under key,
+// returning base64 nonce||ciphertext — the same encoding
+// buildSnapshotBytes / ExportBackup / re-encryption all share.
+func encryptSnapshotBytes(snap Snapshot, key []byte) (string, error) {
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return "", fmt.Errorf("auth: marshal snapshot: %w", err)
 	}
-	enc, err := crypto.Encrypt(backupKey, raw)
+	enc, err := crypto.Encrypt(key, raw)
 	if err != nil {
 		return "", fmt.Errorf("auth: encrypt snapshot: %w", err)
 	}
@@ -340,6 +424,12 @@ func (s *Service) buildSnapshot(ctx context.Context, user db.LocalUser, backupKe
 // user. The key is PBKDF2(password, fresh salt); the password is the
 // only thing that opens the file again, so losing it loses the backup.
 // client is the browser-side half (chats, prefs) the UI supplies.
+//
+// The file is ALSO written to <data>/backups/ (when this device has
+// a data directory), so a password change can actually re-encrypt
+// it (C19) and the debounced auto-backup (C24) has something to
+// refresh. The derived key is remembered in memory only, so the
+// auto-backup can run without asking for the password again.
 func (s *Service) ExportBackup(ctx context.Context, token, password string, client json.RawMessage) (BackupFile, error) {
 	user, err := s.userForSession(ctx, token)
 	if err != nil {
@@ -360,17 +450,212 @@ func (s *Service) ExportBackup(ctx context.Context, token, password string, clie
 	if err != nil {
 		return BackupFile{}, err
 	}
+	s.setCachedBackupKey(key, salt)
 	_ = s.db.SetSetting(ctx, "auth:last_backup_at", time.Now().UTC().Format(time.RFC3339))
-	return BackupFile{
+	file := BackupFile{
 		Format: "meguri-backup-file-v1",
 		Salt:   base64.StdEncoding.EncodeToString(salt),
 		Data:   data,
-	}, nil
+	}
+	s.writeLocalBackupCopy(file)
+	return file, nil
+}
+
+// writeLocalBackupCopy stores one exported backup file under
+// <data>/backups/ (best effort: a failure here never fails the
+// export itself — the caller still gets the file to download).
+func (s *Service) writeLocalBackupCopy(file BackupFile) {
+	dir := s.backupDir()
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		return
+	}
+	name := "meguri-backup-" + time.Now().UTC().Format("20060102-150405") + ".json"
+	tmp := filepath.Join(dir, "."+name+".tmp")
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, filepath.Join(dir, name))
+}
+
+// LocalBackupInfo is one backup file found in <data>/backups/.
+type LocalBackupInfo struct {
+	Name       string    `json:"name"`
+	Size       int64     `json:"size"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
+// ListLocalBackups lists the backup files kept in <data>/backups/,
+// newest first. Empty (not an error) when the device has no data
+// directory or no local copies yet.
+func (s *Service) ListLocalBackups() ([]LocalBackupInfo, error) {
+	out := []LocalBackupInfo{}
+	dir := s.backupDir()
+	if dir == "" {
+		return out, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("auth: list local backups: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, LocalBackupInfo{Name: e.Name(), Size: info.Size(), ModifiedAt: info.ModTime().UTC()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedAt.After(out[j].ModifiedAt) })
+	return out, nil
+}
+
+// ReencryptResult counts what a backup re-encryption run did.
+type ReencryptResult struct {
+	Files       int      `json:"files"`
+	Reencrypted int      `json:"reencrypted"`
+	Failed      int      `json:"failed"`
+	FailedFiles []string `json:"failed_files,omitempty"`
+}
+
+// ReencryptLocalBackups rewrites every local backup file in
+// <data>/backups/ under a new password-derived key (C19): each file
+// is decrypted with oldPassword and re-encrypted with newPassword
+// under a fresh salt, written atomically (temp file + rename) so a
+// crash cannot leave a half-written backup. Files the old password
+// does not open are left untouched and counted in Failed. When
+// backup files exist but none could be opened, the old password is
+// wrong and an error is returned; when there are no local files at
+// all the result is empty and nil — there is simply nothing to
+// re-encrypt, and the caller keeps the old-backups warning.
+func (s *Service) ReencryptLocalBackups(ctx context.Context, oldPassword, newPassword string) (ReencryptResult, error) {
+	var res ReencryptResult
+	dir := s.backupDir()
+	if dir == "" {
+		return res, nil
+	}
+	if err := validPassword(newPassword); err != nil {
+		return res, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return res, nil
+		}
+		return res, fmt.Errorf("auth: list local backups: %w", err)
+	}
+	var newKey, newSalt []byte
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		res.Files++
+		path := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		var file BackupFile
+		if err := json.Unmarshal(raw, &file); err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		snap, _, err := s.DecryptBackupFile(file, oldPassword)
+		if err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		if newKey == nil {
+			newSalt, err = crypto.GenerateSalt(16)
+			if err != nil {
+				return res, fmt.Errorf("auth: backup salt: %w", err)
+			}
+			newKey, err = crypto.DeriveKey([]byte(newPassword), newSalt, crypto.DefaultIterations)
+			if err != nil {
+				return res, fmt.Errorf("auth: derive backup key: %w", err)
+			}
+		}
+		data, err := encryptSnapshotBytes(snap, newKey)
+		if err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		out, err := json.Marshal(BackupFile{
+			Format: "meguri-backup-file-v1",
+			Salt:   base64.StdEncoding.EncodeToString(newSalt),
+			Data:   data,
+		})
+		if err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		tmp := filepath.Join(dir, "."+e.Name()+".tmp")
+		if err := os.WriteFile(tmp, out, 0o600); err != nil {
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(tmp)
+			res.Failed++
+			res.FailedFiles = append(res.FailedFiles, e.Name())
+			continue
+		}
+		res.Reencrypted++
+	}
+	if res.Files > 0 && res.Reencrypted == 0 {
+		return res, errors.New("auth: the old password does not open the stored backups — check the old password and try again")
+	}
+	if res.Reencrypted > 0 {
+		// The rewritten files now open with the new password: the
+		// remembered key must follow, or the auto-backup would keep
+		// writing files under the old key.
+		s.setCachedBackupKey(newKey, newSalt)
+		_ = s.db.SetSetting(ctx, "auth:last_backup_at", time.Now().UTC().Format(time.RFC3339))
+	}
+	return res, nil
+}
+
+// ReencryptBackups is the endpoint-facing re-encryption (C19): the
+// caller proves the new password is the CURRENT login password
+// (so rewritten backups open with the password the user logs in
+// with now), then every local backup file is re-encrypted from the
+// old password to it. Use it after a seed recovery, where the old
+// password was never supplied and ChangePassword could not
+// re-encrypt anything.
+func (s *Service) ReencryptBackups(ctx context.Context, token, oldPassword, newPassword string) (ReencryptResult, error) {
+	user, err := s.userForSession(ctx, token)
+	if err != nil {
+		return ReencryptResult{}, err
+	}
+	if !VerifyPassword(newPassword, user.PasswordHash) {
+		return ReencryptResult{}, ErrInvalidCredentials
+	}
+	return s.ReencryptLocalBackups(ctx, oldPassword, newPassword)
 }
 
 // DecryptBackupFile opens a backup file with its password and returns
 // the plaintext snapshot plus the derived key (needed to re-encrypt
-// the snapshot's secrets for this device on import).
+// the snapshot's secrets for this device on import). The key is also
+// remembered in memory only, so the auto-backup (C24) can keep
+// working after an import without asking for the password again.
 func (s *Service) DecryptBackupFile(file BackupFile, password string) (Snapshot, []byte, error) {
 	if file.Format != "meguri-backup-file-v1" {
 		return Snapshot{}, nil, errors.New("auth: not a Meguri backup file")
@@ -387,6 +672,7 @@ func (s *Service) DecryptBackupFile(file BackupFile, password string) (Snapshot,
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
+	s.setCachedBackupKey(key, salt)
 	return snap, key, nil
 }
 
@@ -430,18 +716,25 @@ func (s *Service) decryptSnapshot(data string, key []byte) (Snapshot, error) {
 
 // ApplyResult counts what a restore applied.
 type ApplyResult struct {
-	UserID    string          `json:"user_id"`
-	Providers int             `json:"providers"`
-	Accounts  int             `json:"accounts"`
-	Tokens    int             `json:"tokens"`
-	Settings  int             `json:"settings"`
-	Budgets   int             `json:"budgets"`
-	Memories  int             `json:"memories"`
-	Quotas    int             `json:"quotas"`
-	Usage     int             `json:"usage_events"`
-	Chats     int             `json:"chats"`
-	Messages  int             `json:"messages"`
-	Client    json.RawMessage `json:"client,omitempty"`
+	UserID    string `json:"user_id"`
+	Providers int    `json:"providers"`
+	Accounts  int    `json:"accounts"`
+	Tokens    int    `json:"tokens"`
+	Settings  int    `json:"settings"`
+	Budgets   int    `json:"budgets"`
+	Memories  int    `json:"memories"`
+	Quotas    int    `json:"quotas"`
+	Usage     int    `json:"usage_events"`
+	Chats     int    `json:"chats"`
+	Messages  int    `json:"messages"`
+	// Attachments counts the attachment files restored (C25);
+	// SkippedAttachments lists attachment ids whose file did not
+	// travel (over the snapshot cap, missing on the source device,
+	// or unrestorable here) — their messages still reference the
+	// id, and the chat view marks them "file not transferred".
+	Attachments        int             `json:"attachments"`
+	SkippedAttachments []string        `json:"skipped_attachments,omitempty"`
+	Client             json.RawMessage `json:"client,omitempty"`
 }
 
 // ApplySnapshot restores a decrypted snapshot into this device's
@@ -574,12 +867,33 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 		}
 		res.Usage++
 	}
+	// Chats + messages (C24 sync semantics): last-write-wins per
+	// chat row, per-chat merge for messages. A chat row is replaced
+	// only when the incoming copy is newer (updated_at); when the
+	// local copy is newer or equal it is kept — but the messages
+	// still merge either way (INSERT OR IGNORE by id), so a chat
+	// that grew on both devices keeps both sides' messages instead
+	// of losing one side.
 	for _, sc := range snap.Chats {
 		created, _ := time.Parse(time.RFC3339, sc.CreatedAt)
 		updated, _ := time.Parse(time.RFC3339, sc.UpdatedAt)
-		if err := s.db.RestoreChat(ctx, db.Chat{
+		agentMode := sc.AgentMode
+		if agentMode == "" {
+			agentMode = "auto"
+		}
+		if existing, err := s.db.GetChat(ctx, sc.ID); err == nil {
+			if updated.After(existing.UpdatedAt) {
+				if err := s.db.UpdateChat(ctx, db.Chat{
+					ID: sc.ID, Title: sc.Title, Folder: sc.Folder, Model: sc.Model,
+					AgentMode: agentMode, Incognito: sc.Incognito,
+				}); err != nil {
+					return ApplyResult{}, fmt.Errorf("auth: restore chat %q: %w", sc.ID, err)
+				}
+			}
+			// else: local row is newer — keep it, merge messages below.
+		} else if err := s.db.RestoreChat(ctx, db.Chat{
 			ID: sc.ID, Title: sc.Title, Folder: sc.Folder, Model: sc.Model,
-			AgentMode: sc.AgentMode, Incognito: sc.Incognito,
+			AgentMode: agentMode, Incognito: sc.Incognito,
 			CreatedAt: created, UpdatedAt: updated,
 		}); err != nil {
 			return ApplyResult{}, fmt.Errorf("auth: restore chat %q: %w", sc.ID, err)
@@ -597,8 +911,99 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 			res.Messages++
 		}
 	}
+	// Attachment files (C25): write each snapshot attachment back
+	// under <data>/attachments/<chat-id>/ and restore its row, so
+	// the restored message's file actually opens. A file that
+	// cannot be restored is listed in SkippedAttachments — the
+	// message keeps the id, and the chat view marks it "file not
+	// transferred" instead of dropping it silently. Attachments the
+	// snapshot itself skipped (snap.SkippedAttachments) are carried
+	// into the result the same way.
+	seenSkipped := map[string]bool{}
+	for _, sa := range snap.Attachments {
+		if !s.restoreSnapshotAttachment(ctx, sa, &res) {
+			if !seenSkipped[sa.ID] {
+				seenSkipped[sa.ID] = true
+				res.SkippedAttachments = append(res.SkippedAttachments, sa.ID)
+			}
+		}
+	}
+	for _, id := range snap.SkippedAttachments {
+		if !seenSkipped[id] {
+			seenSkipped[id] = true
+			res.SkippedAttachments = append(res.SkippedAttachments, id)
+		}
+	}
 	_ = s.db.SetSetting(ctx, "auth:last_restore_at", time.Now().UTC().Format(time.RFC3339))
 	return res, nil
+}
+
+// restoreSnapshotAttachment writes one snapshot attachment's file
+// and row. It returns false when the file could not be restored
+// (bad data, no attachment directory, unwritable disk); the caller
+// lists the id as skipped. A row that already exists is kept
+// (INSERT OR IGNORE) — but only after the file is written, so the
+// row never points at a file that is not there.
+func (s *Service) restoreSnapshotAttachment(ctx context.Context, sa SnapshotAttachment, res *ApplyResult) bool {
+	raw, err := base64.StdEncoding.DecodeString(sa.Data)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	dir := s.attachDir()
+	if dir == "" {
+		return false
+	}
+	chatDir := filepath.Join(dir, sa.ChatID)
+	if err := os.MkdirAll(chatDir, 0o755); err != nil {
+		return false
+	}
+	filename := sanitizeSnapshotFilename(sa.Filename)
+	path := filepath.Join(chatDir, sa.ID+"-"+filename)
+	if _, err := s.db.GetAttachment(ctx, sa.ID); err != nil {
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			return false
+		}
+	} else if _, err := os.Stat(path); err != nil {
+		// Row exists but its file is gone (e.g. an earlier partial
+		// restore): rewrite the file so the row is usable again.
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			return false
+		}
+	}
+	created, _ := time.Parse(time.RFC3339, sa.CreatedAt)
+	if err := s.db.RestoreAttachment(ctx, db.Attachment{
+		ID: sa.ID, ChatID: sa.ChatID, MessageID: sa.MessageID,
+		Filename: filename, MIME: sa.MIME, Size: int64(len(raw)),
+		Path: path, TextExtract: sa.TextExtract, CreatedAt: created,
+	}); err != nil {
+		_ = os.Remove(path)
+		return false
+	}
+	res.Attachments++
+	return true
+}
+
+// sanitizeSnapshotFilename strips directories and unsafe characters
+// from a filename that arrived in a backup, so a crafted snapshot
+// can never write outside its chat's attachment directory.
+func sanitizeSnapshotFilename(name string) string {
+	name = filepath.Base(name)
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" || out == "." || out == ".." {
+		out = "file"
+	}
+	if len(out) > 100 {
+		out = out[:100]
+	}
+	return out
 }
 
 // LastBackupAt / LastRestoreAt read the timestamps the UI shows in

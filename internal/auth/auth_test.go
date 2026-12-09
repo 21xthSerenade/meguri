@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,29 @@ import (
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
 )
+
+// testFileService is testService with a real database file under a
+// temp data dir, so the file-backed features (local backup copies,
+// attachment restore) have a <data>/backups + <data>/attachments
+// to work with. The third return is the data dir.
+func testFileService(t *testing.T) (*Service, *db.DB, string) {
+	t.Helper()
+	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "meguri.db"))
+	if err != nil {
+		t.Fatalf("open file db: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	svc, err := New(database, key)
+	if err != nil {
+		t.Fatalf("new auth service: %v", err)
+	}
+	return svc, database, dir
+}
 
 func testService(t *testing.T) (*Service, *db.DB) {
 	t.Helper()
@@ -616,5 +641,372 @@ func TestBackupIncludesUsageAndChats(t *testing.T) {
 	}
 	if len(events) != 1 {
 		t.Fatalf("usage events after double restore = %d, want 1", len(events))
+	}
+}
+
+func TestPairStatusAutoRegeneratesAfterExpiry(t *testing.T) {
+	ctx := context.Background()
+	svc, database := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	// Never generated: status stays inactive (Generate is manual-only).
+	st, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if st.Active {
+		t.Fatalf("status with no token generated: %+v, want inactive", st)
+	}
+
+	info, err := svc.GeneratePair(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expire the token: drop the active row, insert an expired one.
+	userID := mustUserID(t, ctx, svc)
+	if err := database.DeleteActivePairTokensForUser(ctx, userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateAuthPairToken(ctx, db.AuthPairToken{
+		ID: "expired-1", UserID: userID, CodeHash: sha256Hex("123456"),
+		Token: "tok-expired", ExpiresAt: time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// C18: PairStatus must auto-generate a fresh token, not return
+	// Active:false — "after 5 minutes it changes by itself".
+	st2, err := svc.PairStatus(ctx, token)
+	if err != nil {
+		t.Fatalf("status after expiry: %v", err)
+	}
+	if !st2.Active || !st2.Regenerated || st2.Code == info.Code || len(st2.Code) != 6 {
+		t.Fatalf("status after expiry: %+v (old code %q)", st2, info.Code)
+	}
+	// And the regenerated code actually redeems (single use, as usual).
+	if _, err := svc.RedeemPair(ctx, st2.Code, ""); err != nil {
+		t.Fatalf("redeem regenerated code: %v", err)
+	}
+}
+
+func TestRegisterSecondAccountExplainsOnePerDevice(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err := svc.Register(ctx, "Other", "other@example.com", "password123", "T")
+	if err != ErrAccountExists {
+		t.Fatalf("second register: err=%v, want ErrAccountExists", err)
+	}
+	if !strings.Contains(err.Error(), "one local account per device") {
+		t.Fatalf("second register error %q does not explain the one-account-per-device limit", err.Error())
+	}
+}
+
+func TestChangePasswordReencryptsLocalBackups(t *testing.T) {
+	ctx := context.Background()
+	svc, _, dir := testFileService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	// Export with the login password, so the local copy in
+	// <data>/backups/ is openable with the old password.
+	file, err := svc.ExportBackup(ctx, token, "password123", nil)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	backups, err := svc.ListLocalBackups()
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("local backups = %v err=%v, want 1", backups, err)
+	}
+	res, err := svc.ChangePassword(ctx, token, "password123", "newpassword456")
+	if err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+	if res.Reencrypted != 1 || res.Failed != 0 || res.Warning != "" {
+		t.Fatalf("change password result = %+v, want 1 re-encrypted, no warning", res)
+	}
+	// The LOCAL copy now opens with the new password, not the old.
+	raw, err := os.ReadFile(filepath.Join(dir, "backups", backups[0].Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var local BackupFile
+	if err := json.Unmarshal(raw, &local); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.DecryptBackupFile(local, "password123"); err == nil {
+		t.Fatal("re-encrypted local backup still opens with the old password")
+	}
+	if _, _, err := svc.DecryptBackupFile(local, "newpassword456"); err != nil {
+		t.Fatalf("re-encrypted local backup does not open with the new password: %v", err)
+	}
+	// The DOWNLOADED copy the user already has is untouched — only
+	// local files are rewritten, and that is honest, not magic.
+	if _, _, err := svc.DecryptBackupFile(file, "password123"); err != nil {
+		t.Fatalf("downloaded copy should still open with the old password: %v", err)
+	}
+}
+
+func TestReencryptBackupsEndpointLogic(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := testFileService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+	if _, err := svc.ExportBackup(ctx, token, "password123", nil); err != nil {
+		t.Fatal(err)
+	}
+	// New password must be the current login password.
+	if _, err := svc.ReencryptBackups(ctx, token, "password123", "not-the-login-password"); err != ErrInvalidCredentials {
+		t.Fatalf("re-encrypt with a non-login new password: err=%v, want ErrInvalidCredentials", err)
+	}
+	// Wrong old password: nothing re-encrypted, clear error.
+	if _, err := svc.ReencryptBackups(ctx, token, "wrong-old-password", "password123"); err == nil || !strings.Contains(err.Error(), "old password") {
+		t.Fatalf("re-encrypt with wrong old password: err=%v", err)
+	}
+	// Right pair: works (same password both sides is a fresh-salt rewrite).
+	res, err := svc.ReencryptBackups(ctx, token, "password123", "password123")
+	if err != nil {
+		t.Fatalf("re-encrypt: %v", err)
+	}
+	if res.Reencrypted != 1 {
+		t.Fatalf("re-encrypt result = %+v, want 1", res)
+	}
+}
+
+func TestBackupIncludesAttachmentsAndRestores(t *testing.T) {
+	ctx := context.Background()
+	svc, database, dir := testFileService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	// Chat 1: a small attachment that must travel.
+	chat1, err := database.CreateChat(ctx, db.Chat{Title: "with file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attDir1 := filepath.Join(dir, "attachments", chat1.ID)
+	if err := os.MkdirAll(attDir1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	smallID := db.NewID("att_")
+	smallPath := filepath.Join(attDir1, smallID+"-note.txt")
+	if err := os.WriteFile(smallPath, []byte("hello attachment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateAttachment(ctx, db.Attachment{
+		ID: smallID, ChatID: chat1.ID, Filename: "note.txt", MIME: "text/plain",
+		Size: 16, Path: smallPath, TextExtract: "hello attachment",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{
+		ChatID: chat1.ID, Role: "user", Content: "see file", Attachments: []string{smallID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Chat 2: attachment row whose file is missing on disk — skipped, listed.
+	chat2, err := database.CreateChat(ctx, db.Chat{Title: "missing file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingID := db.NewID("att_")
+	if _, err := database.CreateAttachment(ctx, db.Attachment{
+		ID: missingID, ChatID: chat2.ID, Filename: "gone.txt", MIME: "text/plain",
+		Size: 10, Path: filepath.Join(dir, "attachments", chat2.ID, "nope.txt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{
+		ChatID: chat2.ID, Role: "user", Content: "gone file", Attachments: []string{missingID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Chat 3: an oversize attachment — over the 10 MB total cap, skipped, listed.
+	chat3, err := database.CreateChat(ctx, db.Chat{Title: "oversize"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attDir3 := filepath.Join(dir, "attachments", chat3.ID)
+	if err := os.MkdirAll(attDir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bigID := db.NewID("att_")
+	bigPath := filepath.Join(attDir3, bigID+"-big.bin")
+	if err := os.WriteFile(bigPath, make([]byte, BackupAttachmentsMaxBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateAttachment(ctx, db.Attachment{
+		ID: bigID, ChatID: chat3.ID, Filename: "big.bin", MIME: "text/plain",
+		Size: BackupAttachmentsMaxBytes + 1, Path: bigPath,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateMessage(ctx, db.ChatMessage{
+		ChatID: chat3.ID, Role: "user", Content: "big file", Attachments: []string{bigID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := svc.ExportBackup(ctx, token, "backup-password", nil)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	snap, _, err := svc.DecryptBackupFile(file, "backup-password")
+	if err != nil {
+		t.Fatalf("decrypt backup: %v", err)
+	}
+	if len(snap.Attachments) != 1 || snap.Attachments[0].ID != smallID {
+		t.Fatalf("snapshot attachments = %d, want the 1 small file", len(snap.Attachments))
+	}
+	raw, err := base64.StdEncoding.DecodeString(snap.Attachments[0].Data)
+	if err != nil || string(raw) != "hello attachment" {
+		t.Fatalf("snapshot attachment data = %q err=%v", raw, err)
+	}
+	skipped := map[string]bool{}
+	for _, id := range snap.SkippedAttachments {
+		skipped[id] = true
+	}
+	if !skipped[missingID] || !skipped[bigID] {
+		t.Fatalf("skipped attachments = %v, want missing + oversize ids", snap.SkippedAttachments)
+	}
+
+	// Restore on a fresh device: the small file arrives with its
+	// bytes; the skipped ones stay referenced by their messages
+	// (so the UI can mark them "file not transferred").
+	svc2, database2, _ := testFileService(t)
+	res, err := svc2.ApplySnapshot(ctx, snap, mustBackupKey(t, file, "backup-password"))
+	if err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+	if res.Attachments != 1 {
+		t.Fatalf("apply result attachments = %d, want 1", res.Attachments)
+	}
+	got, err := database2.GetAttachment(ctx, smallID)
+	if err != nil {
+		t.Fatalf("restored attachment row: %v", err)
+	}
+	restored, err := os.ReadFile(got.Path)
+	if err != nil || string(restored) != "hello attachment" {
+		t.Fatalf("restored file = %q err=%v", restored, err)
+	}
+	msgs, err := database2.ListMessages(ctx, chat2.ID)
+	if err != nil || len(msgs) != 1 || len(msgs[0].Attachments) != 1 || msgs[0].Attachments[0] != missingID {
+		t.Fatalf("restored message for the missing file lost its attachment id: %+v err=%v", msgs, err)
+	}
+}
+
+func TestAutoBackupOnChange(t *testing.T) {
+	ctx := context.Background()
+	svc, database, dir := testFileService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	// No remembered backup key yet: nothing to back up with.
+	if ok, err := svc.AutoBackupNow(ctx); ok || err != nil {
+		t.Fatalf("auto-backup without a key: ok=%v err=%v", ok, err)
+	}
+	if _, err := svc.ExportBackup(ctx, token, "backup-password", nil); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := database.CreateChat(ctx, db.Chat{Title: "after export"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.NotifyChange()
+	st := svc.SyncStatus(ctx)
+	if !st.Dirty || !st.AutoBackupReady {
+		t.Fatalf("sync status = %+v, want dirty + auto-backup ready", st)
+	}
+	if !strings.Contains(st.Note, "incremental") {
+		t.Fatalf("sync status note %q does not say what incremental sync still lacks", st.Note)
+	}
+	ok, err := svc.AutoBackupNow(ctx)
+	if !ok || err != nil {
+		t.Fatalf("auto-backup now: ok=%v err=%v", ok, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "backups", "auto-backup.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bf BackupFile
+	if err := json.Unmarshal(raw, &bf); err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := svc.DecryptBackupFile(bf, "backup-password")
+	if err != nil {
+		t.Fatalf("decrypt auto-backup: %v", err)
+	}
+	found := false
+	for _, c := range snap.Chats {
+		if c.ID == chat.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("auto-backup snapshot does not contain the chat created after the export")
+	}
+	if svc.LastAutoBackupAt(ctx) == "" {
+		t.Fatal("last auto-backup timestamp was not recorded")
+	}
+	if st := svc.SyncStatus(ctx); st.Dirty {
+		t.Fatal("device is still dirty after a successful auto-backup")
+	}
+}
+
+func TestEmailSettingsRoundtripAndTestSend(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := testService(t)
+	if _, _, _, err := svc.Register(ctx, "A", "a@example.com", "password123", "T"); err != nil {
+		t.Fatal(err)
+	}
+	token := mustLogin(t, ctx, svc)
+
+	if _, found, _ := svc.GetEmailSettings(ctx); found {
+		t.Fatal("email settings found before anything was saved")
+	}
+	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || !strings.Contains(err.Error(), "no email provider") {
+		t.Fatalf("test send with no config: err=%v", err)
+	}
+	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{Provider: "pigeon"}, "secret"); err == nil {
+		t.Fatal("unknown email provider was accepted")
+	}
+	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{Provider: EmailProviderSMTP, Port: 587, From: "me@example.com"}, "secret"); err == nil {
+		t.Fatal("SMTP without a host was accepted")
+	}
+	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{
+		Provider: EmailProviderSMTP, Host: "127.0.0.1", Port: 1,
+		Username: "u", From: "me@example.com",
+	}, "s3cret-password"); err != nil {
+		t.Fatalf("save SMTP settings: %v", err)
+	}
+	cfg, found, err := svc.GetEmailSettings(ctx)
+	if err != nil || !found || !cfg.HasSecret || cfg.Host != "127.0.0.1" {
+		t.Fatalf("stored email settings = %+v found=%v err=%v", cfg, found, err)
+	}
+	// The test send fails fast (port 1 refuses the connection) and
+	// never leaks the secret in its error.
+	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("SMTP test send: err=%v", err)
+	}
+	// Supabase stores, but sending says plainly it is not implemented.
+	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{
+		Provider: EmailProviderSupabase, SupabaseURL: "https://example.supabase.co",
+	}, "svc-key"); err != nil {
+		t.Fatalf("save Supabase settings: %v", err)
+	}
+	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || !strings.Contains(err.Error(), "not implemented") {
+		t.Fatalf("Supabase test send: err=%v", err)
 	}
 }

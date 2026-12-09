@@ -13,9 +13,15 @@
 // API requires a session (see internal/api). The OpenAI-compatible
 // /v1 API stays localhost-only either way — loopback is its auth.
 //
-// One local account per device: Meguri is a single-user localhost app,
-// and a second account on the same device would only confuse which
-// data belongs to whom. The error message says so.
+// One local account per device (C21): Meguri is a single-user
+// localhost app, and GOAL.md does not define multi-account use —
+// every table (chats, memories, provider accounts) is device-global
+// with no per-user isolation, so a second account on the same device
+// would silently share (or overwrite) the first account's data. The
+// limit is therefore enforced here, with an error message that says
+// so plainly and tells the user what to do instead. Multi-account
+// support would need a per-user data-isolation schema change and is
+// explicitly out of scope for the Auth/Sync slice; see Register.
 package auth
 
 import (
@@ -24,6 +30,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -51,8 +58,10 @@ var ErrNoAccount = errors.New("auth: no local account on this device")
 var ErrInvalidCredentials = errors.New("auth: wrong email or password")
 
 // ErrAccountExists is returned when registering while an account
-// already exists on this device.
-var ErrAccountExists = errors.New("auth: an account already exists on this device — sign in instead")
+// already exists on this device (C21: one local account per device,
+// by design — GOAL.md never defines multi-account use and the data
+// model has no per-user isolation).
+var ErrAccountExists = errors.New("auth: an account already exists on this device — Meguri allows one local account per device, so sign in to that account instead; to use a different account, restore its backup on a device that has no account yet")
 
 // ErrNoActiveToken is returned by RedeemPair when no pairing token is
 // active on the old device.
@@ -76,6 +85,98 @@ type Service struct {
 
 	mu       sync.Mutex
 	attempts map[string]*attemptWindow // login rate limiting, per email
+
+	// backupDirOverride / attachDirOverride pin the on-disk backup
+	// and attachment directories (tests and serve3 wiring). When
+	// empty they are derived from the database file's directory:
+	// <data>/backups and <data>/attachments, matching
+	// config.PathsForDir. An in-memory database has no directory, so
+	// both stay empty and file-backed features become no-ops.
+	backupDirOverride string
+	attachDirOverride string
+
+	// cachedBackupKey is the password-derived backup key from the
+	// last export/import in THIS process, kept in memory only, never
+	// on disk. It lets the debounced auto-backup (C24) re-encrypt a
+	// fresh snapshot without asking for the password again; a
+	// restart forgets it, and auto-backup pauses until the user
+	// exports or imports a backup again.
+	backupKeyMu      sync.Mutex
+	cachedBackupKey  []byte
+	cachedBackupSalt []byte
+
+	// syncMu guards the auto-backup dirty flag + loop starter (C24).
+	syncMu          sync.Mutex
+	syncDirty       bool
+	syncLoopStarted bool
+}
+
+// SetBackupDir pins the directory local backup files live in.
+// SetAttachDir pins the directory attachment files live in.
+// SetDataDir pins both at once (<dir>/backups, <dir>/attachments).
+// All three are optional: without them the directories are derived
+// from the database file's location.
+func (s *Service) SetBackupDir(dir string) { s.backupDirOverride = dir }
+func (s *Service) SetAttachDir(dir string) { s.attachDirOverride = dir }
+func (s *Service) SetDataDir(dir string) {
+	s.backupDirOverride = filepath.Join(dir, "backups")
+	s.attachDirOverride = filepath.Join(dir, "attachments")
+}
+
+// dataDir returns the directory holding the SQLite file, or "" for an
+// in-memory database.
+func (s *Service) dataDir() string {
+	if s.db == nil {
+		return ""
+	}
+	p := s.db.Path()
+	if p == "" || p == ":memory:" {
+		return ""
+	}
+	return filepath.Dir(p)
+}
+
+// backupDir is where local backup files are kept, or "" when the
+// database is in-memory (no file-backed backups then).
+func (s *Service) backupDir() string {
+	if s.backupDirOverride != "" {
+		return s.backupDirOverride
+	}
+	if d := s.dataDir(); d != "" {
+		return filepath.Join(d, "backups")
+	}
+	return ""
+}
+
+// attachDir is where attachment files live, or "" when the database
+// is in-memory.
+func (s *Service) attachDir() string {
+	if s.attachDirOverride != "" {
+		return s.attachDirOverride
+	}
+	if d := s.dataDir(); d != "" {
+		return filepath.Join(d, "attachments")
+	}
+	return ""
+}
+
+// setCachedBackupKey remembers a password-derived backup key in
+// memory only (see the cachedBackupKey field comment).
+func (s *Service) setCachedBackupKey(key, salt []byte) {
+	s.backupKeyMu.Lock()
+	defer s.backupKeyMu.Unlock()
+	s.cachedBackupKey = append([]byte(nil), key...)
+	s.cachedBackupSalt = append([]byte(nil), salt...)
+}
+
+// getCachedBackupKey returns the remembered key + salt, or (nil, nil).
+func (s *Service) getCachedBackupKey() ([]byte, []byte) {
+	s.backupKeyMu.Lock()
+	defer s.backupKeyMu.Unlock()
+	if len(s.cachedBackupKey) == 0 {
+		return nil, nil
+	}
+	return append([]byte(nil), s.cachedBackupKey...), append([]byte(nil), s.cachedBackupSalt...)
 }
 
 type attemptWindow struct {

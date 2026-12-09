@@ -192,6 +192,32 @@ func (d *DB) ListAllActivePairTokens(ctx context.Context) ([]AuthPairToken, erro
 	return out, rows.Err()
 }
 
+// ListExpiredPairTokens returns the user's pairing tokens that
+// expired unused. PairStatus uses this to tell "a token existed and
+// died" (auto-regenerate a fresh one, C18) apart from "the user never
+// generated one" (stay inactive — Generate is manual-only).
+func (d *DB) ListExpiredPairTokens(ctx context.Context, userID string) ([]AuthPairToken, error) {
+	rows, err := d.sql.QueryContext(ctx, `
+		SELECT id, user_id, code_hash, token, created_at, expires_at, used_at
+		FROM auth_pair_tokens WHERE user_id = ? AND used_at = '' AND expires_at < ?
+		ORDER BY created_at`, userID, nowUTC())
+	if err != nil {
+		return nil, fmt.Errorf("db: list expired pair tokens: %w", err)
+	}
+	defer rows.Close()
+	out := []AuthPairToken{}
+	for rows.Next() {
+		var t AuthPairToken
+		var created, expires, used string
+		if err := rows.Scan(&t.ID, &t.UserID, &t.CodeHash, &t.Token, &created, &expires, &used); err != nil {
+			return nil, fmt.Errorf("db: scan pair token: %w", err)
+		}
+		t.CreatedAt, t.ExpiresAt, t.UsedAt = parseTime(created), parseTime(expires), parseTime(used)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // DeleteAuthPairToken removes one pairing token (burn / single use).
 func (d *DB) DeleteAuthPairToken(ctx context.Context, id string) error {
 	_, err := d.sql.ExecContext(ctx, `DELETE FROM auth_pair_tokens WHERE id = ?`, id)

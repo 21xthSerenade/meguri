@@ -14,7 +14,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/21xthSerenade/meguri/internal/auth"
@@ -203,7 +205,13 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		authError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "warning": res.Warning})
+	// C19: report how many local backups were re-encrypted, so the
+	// UI can say "your backups now open with the new password"
+	// instead of only showing the warning.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "warning": res.Warning,
+		"reencrypted_backups": res.Reencrypted, "reencrypt_failed": res.Failed,
+	})
 }
 
 type seedRequest struct {
@@ -362,6 +370,40 @@ type redeemRequest struct {
 	Email string `json:"email"` // optional: empty works, matching confirms, different rejects
 }
 
+// isLoopbackBrowserOrigin reports whether the request came from a
+// browser page served from localhost (C27). A redeem POST from a
+// page whose Origin/Referer is localhost can only be the new device
+// talking to ITSELF — the user typed localhost instead of the old
+// device's LAN address — because a real cross-device redeem arrives
+// from a page served by the old device's LAN address. Requests with
+// no Origin/Referer at all (curl, tests, non-browser clients) are
+// allowed through: the check only fires when a browser proves it is
+// talking to itself.
+func isLoopbackBrowserOrigin(r *http.Request) bool {
+	for _, h := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		if strings.TrimSpace(h) == "" {
+			continue
+		}
+		u, err := url.Parse(h)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(u.Host)
+		if err != nil {
+			host = u.Host
+		}
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
+const redeemLocalhostMessage = "This pairing request reached this device itself (localhost), so it cannot pair with another device. On the NEW device, open the OLD device's LAN address instead — e.g. http://192.168.1.10:8080 — not localhost, and enter the code there. Start the old device with --allow-lan first; its LAN address is at GET /api/v3/auth/pair/lan."
+
 // handleAuthPairRedeem spends a pairing token from a NEW device: it
 // only takes a code (+ optional email) and never generates or shows
 // one. Success returns the account and the encrypted sync snapshot;
@@ -372,7 +414,7 @@ type redeemRequest struct {
 // Access-Control-Allow-Origin: *. That is safe here by design: the
 // endpoint's credential is the single-use 6-digit code (one wrong
 // guess burns the token), and the snapshot it returns is encrypted
-// with a key derived from that code.
+// with a key derived from that code. (C23: kept as-is, by design.)
 func (s *Server) handleAuthPairRedeem(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuth(w) {
 		return
@@ -388,6 +430,14 @@ func (s *Server) handleAuthPairRedeem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
 		return
 	}
+	// C27: a browser redeem from a localhost page is the new device
+	// talking to itself. Reject it with a message that says exactly
+	// what to type instead, before the code is even checked (a
+	// self-hit must never burn the real token).
+	if isLoopbackBrowserOrigin(r) {
+		writeError(w, http.StatusBadRequest, "redeem_localhost", redeemLocalhostMessage)
+		return
+	}
 	var req redeemRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -398,6 +448,194 @@ func (s *Server) handleAuthPairRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": res.User, "snapshot": res.Snapshot})
+}
+
+// handleAuthPairLAN returns this server's LAN addresses + the
+// manual pairing guide (C27): what the new device must type when
+// there is no mDNS discovery. allow_lan says whether this server
+// even accepts LAN remotes right now.
+func (s *Server) handleAuthPairLAN(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	addrs := auth.LANAddresses()
+	if addrs == nil {
+		addrs = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"lan_addresses": addrs,
+		"allow_lan":     s.AllowLAN,
+		"guide":         auth.LANPairGuide,
+	})
+}
+
+// --- local backups: re-encrypt + list (C19) ---
+
+type reencryptBackupsRequest struct {
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
+// handleAuthBackupsReencrypt rewrites the local backup files under
+// the current login password. The old password opens the stored
+// files; the new password must be the password the user logs in
+// with now (checked against the stored hash), so rewritten backups
+// open with the login password. Use it after a seed recovery, where
+// the password change itself never saw the old password.
+func (s *Server) handleAuthBackupsReencrypt(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	_, token, ok := s.sessionUser(w, r)
+	if !ok {
+		return
+	}
+	var req reencryptBackupsRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.Auth.ReencryptBackups(r.Context(), token, req.OldPassword, req.NewPassword)
+	if err != nil {
+		authError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "files": res.Files,
+		"reencrypted": res.Reencrypted, "failed": res.Failed,
+		"failed_files": res.FailedFiles,
+	})
+}
+
+// handleAuthBackupsList lists the backup files kept in
+// <data>/backups/ (exports + auto-backups), newest first.
+func (s *Server) handleAuthBackupsList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	list, err := s.Auth.ListLocalBackups()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": list})
+}
+
+// --- BYO email verification settings (C22) ---
+
+type emailSettingsRequest struct {
+	Provider    string `json:"provider"` // smtp | resend | supabase
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Username    string `json:"username"`
+	From        string `json:"from"`
+	UseTLS      bool   `json:"use_tls"`
+	SupabaseURL string `json:"supabase_url"`
+	Secret      string `json:"secret"` // SMTP password or API key; never returned
+}
+
+// handleAuthEmailSettingsGet returns the stored BYO email config
+// (never the secret) and whether anything is configured.
+func (s *Server) handleAuthEmailSettingsGet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	cfg, found, err := s.Auth.GetEmailSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"configured": found, "settings": cfg})
+}
+
+// handleAuthEmailSettingsPost stores the BYO email config
+// (SMTP/Resend/Supabase), secret encrypted with the device key.
+func (s *Server) handleAuthEmailSettingsPost(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	_, token, ok := s.sessionUser(w, r)
+	if !ok {
+		return
+	}
+	var req emailSettingsRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	err := s.Auth.SaveEmailSettings(r.Context(), token, auth.EmailSettings{
+		Provider: auth.EmailProvider(req.Provider), Host: req.Host, Port: req.Port,
+		Username: req.Username, From: req.From, UseTLS: req.UseTLS,
+		SupabaseURL: req.SupabaseURL,
+	}, req.Secret)
+	if err != nil {
+		authError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type emailTestRequest struct {
+	To string `json:"to"`
+}
+
+// handleAuthEmailTest sends a test verification email through the
+// configured BYO provider, proving the settings work.
+func (s *Server) handleAuthEmailTest(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	_, token, ok := s.sessionUser(w, r)
+	if !ok {
+		return
+	}
+	var req emailTestRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.Auth.SendTestEmail(r.Context(), token, req.To); err != nil {
+		writeError(w, http.StatusBadRequest, "email_send_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// --- continuous sync status (C24) ---
+
+// handleAuthSyncStatus reports pairing + auto-backup state, with
+// the honest note about what incremental sync still lacks.
+func (s *Server) handleAuthSyncStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Auth.SyncStatus(r.Context()))
+}
+
+// handleAuthSyncBackupNow writes an auto-backup immediately
+// (Settings "Back up now", and the app-close hook in serve3).
+func (s *Server) handleAuthSyncBackupNow(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	backedUp, err := s.Auth.AutoBackupNow(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "backed_up": backedUp,
+		"last_auto_backup_at": s.Auth.LastAutoBackupAt(r.Context()),
+	})
 }
 
 // --- backup / restore ---
@@ -428,10 +666,11 @@ func (s *Server) handleAuthBackupExport(w http.ResponseWriter, r *http.Request) 
 }
 
 type backupImportRequest struct {
-	Password string           `json:"password"`
-	File     *auth.BackupFile `json:"file"`
-	Snapshot string           `json:"snapshot"` // base64 encrypted snapshot (pair-sync)
-	Key      string           `json:"key"`      // base64 key for Snapshot (derived from the code)
+	Password   string           `json:"password"`
+	File       *auth.BackupFile `json:"file"`
+	Snapshot   string           `json:"snapshot"`    // base64 encrypted snapshot (pair-sync)
+	Key        string           `json:"key"`         // base64 key for Snapshot (derived from the code)
+	PeerOrigin string           `json:"peer_origin"` // old device's origin, for sync status (pair-sync only)
 }
 
 // handleAuthBackupImport restores a backup. Two forms:
@@ -493,6 +732,14 @@ func (s *Server) handleAuthBackupImport(w http.ResponseWriter, r *http.Request) 
 		authError(w, err)
 		return
 	}
+	// C24: a pair-snapshot import IS the auto-download after pairing
+	// — record where it came from so sync status can show it, and
+	// mark the device dirty so the auto-backup picks the restored
+	// data up on its next run.
+	if req.Snapshot != "" && req.PeerOrigin != "" {
+		_ = s.Auth.RecordPeer(r.Context(), req.PeerOrigin)
+	}
+	s.Auth.NotifyChange()
 	if !hasUser {
 		// Fresh device: sign the restored account in right away.
 		if token, err := s.Auth.CreateSessionForUser(r.Context(), res.UserID, auth.DeviceLabel(r)); err == nil {

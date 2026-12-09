@@ -108,9 +108,12 @@ func (s *Service) newPairToken(ctx context.Context, userID string) (PairTokenInf
 
 // PairStatus returns the active token for the signed-in user, if any.
 // An EXPIRED token is burned and a fresh one is generated
-// automatically, so the Settings page never shows a dead code: after
-// 5 minutes the code changes by itself. A token is never generated
-// just because the page was opened — only an expired one is replaced.
+// automatically (C18, GOAL.md: "Setelah 5 menit habis, otomatis
+// berubah / generate ulang"), so the Settings page never shows a dead
+// code: after 5 minutes the code changes by itself. A token is never
+// generated just because the page was opened — only an expired one is
+// replaced. When the user never generated a token at all, the status
+// stays inactive: Generate is manual-only, exactly as specified.
 //
 // Restart: the code survives a server restart inside its 5-minute
 // window. The plaintext code is kept in memory for display, and a
@@ -124,6 +127,10 @@ func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, 
 	if err != nil {
 		return PairTokenInfo{}, err
 	}
+	// Remember whether a token existed before the expired ones are
+	// swept: that is what distinguishes "expired, regenerate" from
+	// "never generated, stay inactive".
+	expired, _ := s.db.ListExpiredPairTokens(ctx, user.ID)
 	_ = s.db.DeleteExpiredPairTokens(ctx)
 	active, err := s.db.ListActivePairTokens(ctx, user.ID)
 	if err != nil {
@@ -131,6 +138,16 @@ func (s *Service) PairStatus(ctx context.Context, token string) (PairTokenInfo, 
 	}
 	if len(active) == 0 {
 		_ = s.clearPairCode(ctx)
+		if len(expired) > 0 {
+			// The user's token died of old age: generate its
+			// replacement automatically, with the new code + countdown.
+			info, err := s.newPairToken(ctx, user.ID)
+			if err != nil {
+				return PairTokenInfo{}, err
+			}
+			info.Regenerated = true
+			return info, nil
+		}
 		return PairTokenInfo{Active: false}, nil
 	}
 	// The code itself is not stored, only its hash — but the UI needs

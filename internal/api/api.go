@@ -177,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/chats/{id}/messages", s.handleChatMessagesCreate)
 	mux.HandleFunc("PATCH /api/v3/chats/{id}/messages/{message_id}", s.handleChatMessagePatch)
 	mux.HandleFunc("POST /api/v3/chats/{id}/attachments", s.handleChatAttachmentUpload)
+	mux.HandleFunc("DELETE /api/v3/attachments/{id}", s.handleAttachmentDelete) // C33 per-item delete
 	mux.HandleFunc("POST /api/v3/compare", s.handleCompare)
 	// Local auth + sync (v0.3.0 Auth/Sync slice).
 	mux.HandleFunc("GET /api/v3/auth/status", s.handleAuthStatus)
@@ -194,6 +195,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v3/auth/pair/redeem", s.handleAuthPairRedeem) // POST + OPTIONS (CORS preflight from a second device)
 	mux.HandleFunc("POST /api/v3/auth/backup/export", s.handleAuthBackupExport)
 	mux.HandleFunc("POST /api/v3/auth/backup/import", s.handleAuthBackupImport)
+	mux.HandleFunc("POST /api/v3/auth/backups/reencrypt", s.handleAuthBackupsReencrypt) // C19
+	mux.HandleFunc("GET /api/v3/auth/backups", s.handleAuthBackupsList)                 // C19
+	mux.HandleFunc("GET /api/v3/auth/email/settings", s.handleAuthEmailSettingsGet)     // C22
+	mux.HandleFunc("POST /api/v3/auth/email/settings", s.handleAuthEmailSettingsPost)   // C22
+	mux.HandleFunc("POST /api/v3/auth/email/test", s.handleAuthEmailTest)               // C22
+	mux.HandleFunc("GET /api/v3/auth/sync/status", s.handleAuthSyncStatus)              // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)      // C24
+	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                    // C27
 	return s.localhostOnly(s.authGate(mux), s.Logger)
 }
 
