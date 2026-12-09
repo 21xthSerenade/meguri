@@ -65,11 +65,6 @@ func NewFrankfurterFetcher() *FrankfurterFetcher {
 	return &FrankfurterFetcher{http: &http.Client{Timeout: 15 * time.Second}, baseURL: "https://api.frankfurter.dev"}
 }
 
-// NewFrankfurterFetcherWithClient injects an HTTP client (tests).
-func NewFrankfurterFetcherWithClient(c *http.Client) *FrankfurterFetcher {
-	return &FrankfurterFetcher{http: c, baseURL: "https://api.frankfurter.dev"}
-}
-
 // NewFrankfurterFetcherWithBaseURL injects client and base URL (tests).
 func NewFrankfurterFetcherWithBaseURL(c *http.Client, baseURL string) *FrankfurterFetcher {
 	return &FrankfurterFetcher{http: c, baseURL: baseURL}
@@ -120,11 +115,6 @@ type ExchangeRateAPIFetcher struct {
 // NewExchangeRateAPIFetcher builds the fallback FX fetcher.
 func NewExchangeRateAPIFetcher() *ExchangeRateAPIFetcher {
 	return &ExchangeRateAPIFetcher{http: &http.Client{Timeout: 15 * time.Second}, baseURL: "https://api.exchangerate-api.com"}
-}
-
-// NewExchangeRateAPIFetcherWithClient injects an HTTP client (tests).
-func NewExchangeRateAPIFetcherWithClient(c *http.Client) *ExchangeRateAPIFetcher {
-	return &ExchangeRateAPIFetcher{http: c, baseURL: "https://api.exchangerate-api.com"}
 }
 
 // NewExchangeRateAPIFetcherWithBaseURL injects client and base URL (tests).

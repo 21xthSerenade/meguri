@@ -1,7 +1,5 @@
 package providers
 
-import "time"
-
 // EvaluateHealth turns a provider's raw state into the honest status
 // shown in Settings > Providers. It never claims Ready without a
 // successful upstream call.
@@ -22,9 +20,4 @@ func EvaluateHealth(disabled, hasCredential, lastOK bool, lastErr error) HealthS
 		return HealthNotConnected
 	}
 	return HealthNotConnected
-}
-
-// NewHealth builds a Health snapshot for display.
-func NewHealth(status HealthStatus, detail string) Health {
-	return Health{Status: status, Detail: detail, CheckedAt: time.Now()}
 }

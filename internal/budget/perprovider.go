@@ -30,13 +30,6 @@ func (l *Ledger) Add(providerID string, cost float64, known bool) {
 	}
 }
 
-// Spent returns one provider's recorded spend.
-func (l *Ledger) Spent(providerID string) float64 {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	return l.spent[providerID]
-}
-
 // UnknownCount returns how many of a provider's requests had an
 // unknown price (and so are missing from the spend).
 func (l *Ledger) UnknownCount(providerID string) int {

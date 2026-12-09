@@ -22,12 +22,3 @@ func CostOf(u providers.Usage, p pricing.Price) (cost float64, known bool) {
 		float64(u.CompletionTokens)/1e6*p.Output
 	return cost, true
 }
-
-// CostOfTokens is CostOf for raw token counts.
-func CostOfTokens(prompt, cachedPrompt, completion int, p pricing.Price) (float64, bool) {
-	return CostOf(providers.Usage{
-		PromptTokens:       prompt,
-		CompletionTokens:   completion,
-		CachedPromptTokens: cachedPrompt,
-	}, p)
-}

@@ -111,18 +111,6 @@ type Service struct {
 	syncLoopStarted bool
 }
 
-// SetBackupDir pins the directory local backup files live in.
-// SetAttachDir pins the directory attachment files live in.
-// SetDataDir pins both at once (<dir>/backups, <dir>/attachments).
-// All three are optional: without them the directories are derived
-// from the database file's location.
-func (s *Service) SetBackupDir(dir string) { s.backupDirOverride = dir }
-func (s *Service) SetAttachDir(dir string) { s.attachDirOverride = dir }
-func (s *Service) SetDataDir(dir string) {
-	s.backupDirOverride = filepath.Join(dir, "backups")
-	s.attachDirOverride = filepath.Join(dir, "attachments")
-}
-
 // dataDir returns the directory holding the SQLite file, or "" for an
 // in-memory database.
 func (s *Service) dataDir() string {
@@ -195,9 +183,6 @@ func New(database *db.DB, deviceKey []byte) (*Service, error) {
 	}
 	return &Service{db: database, deviceKey: deviceKey, attempts: map[string]*attemptWindow{}}, nil
 }
-
-// DB exposes the store for handlers that need it (backup timestamps).
-func (s *Service) DB() *db.DB { return s.db }
 
 // --- small helpers ---
 
