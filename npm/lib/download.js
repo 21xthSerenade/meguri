@@ -271,13 +271,22 @@ function runCommand(cmd, args, opts = {}) {
 }
 
 // Extract the archive into destDir. Uses the system `tar` (present on
-// macOS, Linux and Termux; Windows 10+ ships tar.exe) and falls back to
-// PowerShell Expand-Archive for .zip on Windows.
+// macOS, Linux and Termux; Windows 10+ ships bsdtar, which reads .zip)
+// and falls back to `unzip` and then PowerShell Expand-Archive for
+// .zip on Windows. GNU tar cannot read .zip, so the unzip fallback is
+// what makes the Windows path work on Linux/macOS too (and is what the
+// test suite exercises there); on real Windows tar.exe handles it first.
 function extractArchive(archivePath, destDir, target) {
   const bin = binaryName(target.platform);
   if (target.platform === 'windows') {
     try {
       runCommand('tar', ['-xf', archivePath, '-C', destDir]);
+      if (fs.existsSync(path.join(destDir, bin))) return;
+    } catch {
+      // Fall through to unzip, then PowerShell.
+    }
+    try {
+      runCommand('unzip', ['-o', '-q', archivePath, '-d', destDir]);
       if (fs.existsSync(path.join(destDir, bin))) return;
     } catch {
       // Fall through to PowerShell.

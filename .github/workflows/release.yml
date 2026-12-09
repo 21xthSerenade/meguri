@@ -24,6 +24,45 @@ permissions:
   contents: write
 
 jobs:
+  # Prove the wrapper and the binary actually run on Windows and macOS
+  # (Gap 4): npm test exercises the Windows .zip extract path there
+  # (tar.exe on Windows, unzip fallback on macOS/Linux), and a locally
+  # built binary proves `meguri -version` runs on each OS. This job
+  # runs on every tag push, before the release job publishes anything.
+  test:
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: npm test (wrapper incl. Windows .zip extract)
+        run: npm test
+
+      - name: Build the binary for this OS and run it
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o meguri-test ./cmd/meguri
+          ./meguri-test -version
+
+      - name: npm pack contains the wrapper
+        shell: bash
+        run: |
+          npm pack
+          tar -tzf meguri-*.tgz | grep -E 'package/npm/(lib/download\.js|run\.js|install\.js)$'
+
   build:
     name: build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
@@ -100,7 +139,7 @@ jobs:
 
   release:
     name: publish GitHub Release
-    needs: build
+    needs: [build, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

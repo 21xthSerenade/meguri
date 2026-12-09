@@ -40,6 +40,8 @@ const {
   detectPlatform,
   assetName,
   ensureBinary,
+  extractArchive,
+  downloadBinary,
 } = require('../lib/download');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
@@ -288,4 +290,73 @@ test('install.js exits 1 in strict mode when the download fails', async (t) => {
     MEGURI_POSTINSTALL_STRICT: '1',
   });
   assert.equal(res.status, 1, res.stdout + res.stderr);
+});
+
+// --- Windows .zip (Gap 4) -------------------------------------------------
+//
+// The release asset for Windows is a real .zip (meguri.exe inside).
+// GNU tar cannot read .zip, so extractArchive must fall through to
+// `unzip` (or PowerShell on real Windows). These tests build a real
+// .zip with Python's zipfile (no new dependency) and prove the
+// Windows path end to end on Linux; the PowerShell branch itself can
+// only run on Windows and is covered by the CI test job instead.
+
+function makeWindowsZip(t, fixtureBytes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meguri-npm-zip-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const zipPath = path.join(dir, 'meguri_0.3.0_windows_amd64.zip');
+  const fixturePath = path.join(dir, 'meguri.exe.fixture');
+  fs.writeFileSync(fixturePath, fixtureBytes);
+  execSync(
+    `python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED).write(sys.argv[2],'meguri.exe')" ${JSON.stringify(zipPath)} ${JSON.stringify(fixturePath)}`,
+  );
+  return { dir, zipPath };
+}
+
+test('extractArchive unpacks a real Windows .zip (tar fails, unzip saves it)', (t) => {
+  const fixture = Buffer.from('MZ-fake-meguri.exe-bytes-0123456789');
+  const { dir, zipPath } = makeWindowsZip(t, fixture);
+  const dest = path.join(dir, 'out');
+  fs.mkdirSync(dest);
+  extractArchive(zipPath, dest, { platform: 'windows', arch: 'amd64' });
+  const got = fs.readFileSync(path.join(dest, 'meguri.exe'));
+  assert.deepEqual(got, fixture);
+});
+
+test('downloadBinary installs the Windows .zip asset end to end', async (t) => {
+  const fixture = Buffer.from('MZ-fake-meguri.exe-bytes-0123456789');
+  const { dir, zipPath } = makeWindowsZip(t, fixture);
+  const zipBytes = fs.readFileSync(zipPath);
+  const sum = crypto.createHash('sha256').update(zipBytes).digest('hex');
+  const asset = 'meguri_0.3.0_windows_amd64.zip';
+  const server = http.createServer((req, res) => {
+    if (req.url === `/${asset}`) {
+      res.writeHead(200, { 'Content-Type': 'application/zip' });
+      res.end(zipBytes);
+    } else if (req.url === '/SHA256SUMS.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(`${sum}  ${asset}\n`);
+    } else {
+      res.writeHead(404);
+      res.end('not found');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseURL = `http://127.0.0.1:${server.address().port}`;
+  const binDir = path.join(dir, 'bin');
+  const bin = await withEnv(
+    {
+      MEGURI_PLATFORM: 'windows',
+      MEGURI_BIN_DIR: binDir,
+      MEGURI_DOWNLOAD_BASE_URL: baseURL,
+    },
+    () => downloadBinary(),
+  );
+  assert.equal(bin, path.join(binDir, 'meguri.exe'));
+  assert.deepEqual(fs.readFileSync(bin), fixture);
+  assert.equal(
+    fs.readFileSync(path.join(binDir, '.meguri.exe.version'), 'utf8').trim(),
+    '0.3.0',
+  );
 });
