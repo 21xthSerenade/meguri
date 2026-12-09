@@ -43,7 +43,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/ui"
 )
 
-func runServe3(configPath, listen, dataDir string) {
+func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	log.Printf("meguri %s — localhost AI router, Core Go", app.Version)
 	ctx := context.Background()
 
@@ -75,8 +75,11 @@ func runServe3(configPath, listen, dataDir string) {
 	if err := config.ValidateConfig(cfg); err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	if err := requireLoopbackListen(cfg.Listen); err != nil {
+	if err := requireLoopbackListen(cfg.Listen, allowLAN); err != nil {
 		log.Fatalf("v0.3.0 serves localhost only: %v", err)
+	}
+	if allowLAN {
+		log.Printf("WARNING: --allow-lan is on: the dashboard is reachable from your local network (%s). Anyone on the same Wi-Fi can reach the login page; the dashboard API still requires a session once a local account exists, and /v1 stays reachable from the LAN too. Turn it off (drop --allow-lan) when pairing is done.", cfg.Listen)
 	}
 
 	// 2. App: data dirs + SQLite + migrations.
@@ -212,6 +215,10 @@ func runServe3(configPath, listen, dataDir string) {
 	if err != nil {
 		log.Fatalf("api: %v", err)
 	}
+	// --allow-lan (Gap 3): the API middleware must accept private-LAN
+	// remotes too, or a second phone could bind the port but never get
+	// a reply. Public (non-private) remotes are still rejected.
+	srv.SetAllowLAN(allowLAN)
 	// Shared memory (v0.3.0 Memory slice): the app starts empty, no
 	// sample memories. The keeper LLM is wired only when the user
 	// enabled it in memory settings; otherwise the keeper runs in
@@ -326,15 +333,21 @@ func runServe3(configPath, listen, dataDir string) {
 }
 
 // requireLoopbackListen refuses any listen address that is not
-// localhost: v0.3.0 never exposes accounts or keys on the LAN.
-func requireLoopbackListen(listen string) error {
+// localhost, unless allowLAN is set: with --allow-lan a LAN address
+// (0.0.0.0 or a private IP) is accepted so a second physical phone
+// can reach the server for pairing/sync. Without the flag the old
+// loopback-only refusal stays exactly as before.
+func requireLoopbackListen(listen string, allowLAN bool) error {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
 		return fmt.Errorf("invalid listen address %q: %w", listen, err)
 	}
 	if host == "" {
-		// ":8080" binds all interfaces: not allowed for v0.3.0.
-		return fmt.Errorf("listen %q binds all interfaces; use 127.0.0.1:PORT", listen)
+		// ":8080" binds all interfaces.
+		if allowLAN {
+			return nil
+		}
+		return fmt.Errorf("listen %q binds all interfaces; use 127.0.0.1:PORT, or pass --allow-lan to bind the LAN", listen)
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
@@ -343,10 +356,16 @@ func requireLoopbackListen(listen string) error {
 		}
 		return fmt.Errorf("listen host %q is not a loopback address", host)
 	}
-	if !ip.IsLoopback() {
-		return fmt.Errorf("listen host %q is not a loopback address", host)
+	if ip.IsLoopback() {
+		return nil
 	}
-	return nil
+	if allowLAN && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+		return nil
+	}
+	if allowLAN {
+		return fmt.Errorf("listen host %q is not a loopback or private-LAN address; --allow-lan only opens the local network, never the public internet", host)
+	}
+	return fmt.Errorf("listen host %q is not a loopback address; pass --allow-lan to bind the LAN", host)
 }
 
 func displayListen(listen string) string {
@@ -361,12 +380,13 @@ func displayListen(listen string) string {
 }
 
 // serve3Flags parses `meguri serve3` flags.
-func serve3Flags(args []string) (configPath, listen, dataDir string, showVersion bool) {
+func serve3Flags(args []string) (configPath, listen, dataDir string, allowLAN, showVersion bool) {
 	fs := flag.NewFlagSet("serve3", flag.ExitOnError)
 	configPathPtr := fs.String("config", "meguri.yaml", "path to the YAML config file")
-	listenPtr := fs.String("listen", "", "listen address, must be localhost (overrides config)")
+	listenPtr := fs.String("listen", "", "listen address (localhost by default; a LAN address needs --allow-lan, overrides config)")
 	dataDirPtr := fs.String("data-dir", "", "data directory (default per-OS app data dir)")
+	allowLANPtr := fs.Bool("allow-lan", false, "allow the server to bind a LAN address and accept requests from private-LAN devices (for pairing/sync with a second phone); off by default, localhost-only")
 	showVersionPtr := fs.Bool("version", false, "print the version and exit")
 	_ = fs.Parse(args)
-	return *configPathPtr, *listenPtr, *dataDirPtr, *showVersionPtr
+	return *configPathPtr, *listenPtr, *dataDirPtr, *allowLANPtr, *showVersionPtr
 }

@@ -512,7 +512,7 @@ h1{font-size:22px;margin:12px 0 8px}p{color:#9aa0a6;line-height:1.5}</style></he
 // OAuthCallbackHandler returns the GET /oauth/callback handler for
 // serve3's root mux, loopback-enforced (it creates an account).
 func (s *Server) OAuthCallbackHandler() http.Handler {
-	return localhostOnly(http.HandlerFunc(s.handleOAuthCallbackPage), s.Logger)
+	return s.localhostOnly(http.HandlerFunc(s.handleOAuthCallbackPage), s.Logger)
 }
 
 // --- device flow: start / poll / QR ---

@@ -66,12 +66,12 @@ func main() {
 		}
 		runServe(*configPath, *listen)
 	case "serve3":
-		configPath, listen, dataDir, showVersion := serve3Flags(args[1:])
+		configPath, listen, dataDir, allowLAN, showVersion := serve3Flags(args[1:])
 		if showVersion {
 			fmt.Printf("meguri %s\n", app.Version)
 			os.Exit(0)
 		}
-		runServe3(configPath, listen, dataDir)
+		runServe3(configPath, listen, dataDir, allowLAN)
 	case "chat":
 		fs := flag.NewFlagSet("chat", flag.ExitOnError)
 		configPath := fs.String("config", "meguri.yaml", "path to the YAML config file")

@@ -55,7 +55,18 @@ type Server struct {
 	// base and BYO providers report oauth_not_configured.
 	OAuthCfg   *OAuthFlowConfig
 	oauthFlows *oauthFlowStore
+	// AllowLAN (v0.3.0, Gap 3): set by `meguri serve3 --allow-lan`.
+	// When false (default) only loopback remotes are served, exactly
+	// as before. When true, private-LAN remotes (RFC 1918 /
+	// link-local) are also served so a second phone on the same
+	// Wi-Fi can pair/sync; public remotes are still rejected, and
+	// the auth gate still requires a session for /api/v3/* once a
+	// local account exists.
+	AllowLAN bool
 }
+
+// SetAllowLAN enables (or disables) private-LAN remotes.
+func (s *Server) SetAllowLAN(allow bool) { s.AllowLAN = allow }
 
 // SetMemory wires the shared-memory service after construction.
 // NewServer's signature is unchanged so existing tests keep working.
@@ -151,7 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v3/auth/pair/redeem", s.handleAuthPairRedeem) // POST + OPTIONS (CORS preflight from a second device)
 	mux.HandleFunc("POST /api/v3/auth/backup/export", s.handleAuthBackupExport)
 	mux.HandleFunc("POST /api/v3/auth/backup/import", s.handleAuthBackupImport)
-	return localhostOnly(s.authGate(mux), s.Logger)
+	return s.localhostOnly(s.authGate(mux), s.Logger)
 }
 
 // authGate requires a dashboard session once a local account exists.
@@ -192,18 +203,32 @@ func (s *Server) authGate(next http.Handler) http.Handler {
 	})
 }
 
+// remoteAllowed is the localhost/LAN rule behind localhostOnly:
+// loopback always, private/link-local only when allowLAN is set,
+// anything else never.
+func remoteAllowed(ip net.IP, allowLAN bool) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	return allowLAN && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
 // localhostOnly rejects every request whose remote address is not a
-// loopback address (127.0.0.0/8 or ::1).
-func localhostOnly(next http.Handler, logger *observability.Logger) http.Handler {
+// loopback address (127.0.0.0/8 or ::1) — or, with --allow-lan, not a
+// private-LAN address either.
+func (s *Server) localhostOnly(next http.Handler, logger *observability.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
 			host = r.RemoteAddr
 		}
 		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
+		if !remoteAllowed(ip, s.AllowLAN) {
 			logger.Warn("rejected non-localhost request", observability.F("remote", r.RemoteAddr), observability.F("path", r.URL.Path))
-			writeError(w, http.StatusForbidden, "forbidden", "meguri only serves localhost")
+			writeError(w, http.StatusForbidden, "forbidden", "meguri only serves localhost (pass --allow-lan to open the local network)")
 			return
 		}
 		next.ServeHTTP(w, r)

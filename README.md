@@ -94,6 +94,21 @@ Then start it — v0.3.0 runs with `serve3`:
 meguri serve3
 ```
 
+Two phones, one account (pairing/sync): by default the server is
+localhost-only, so a second physical phone cannot reach it. On the
+first phone, start it on the LAN only for the pairing step, then turn
+LAN off again:
+
+```sh
+meguri serve3 --listen 0.0.0.0:8080 --allow-lan
+# second phone: open http://<first-phone-LAN-IP>:8080/ and redeem the
+# 6-digit code from Settings > Account & Sync (the dashboard API still
+# needs a session once a local account exists). Without --allow-lan
+# the same --listen address refuses to start, and public IPs are
+# never accepted even with the flag. No SSH tunnel is needed; if you
+# prefer no LAN at all, use ssh -L 8080:127.0.0.1:8080 <host> instead.
+```
+
 ## Quickstart
 
 Build from source instead:
