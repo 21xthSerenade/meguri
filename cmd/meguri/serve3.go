@@ -44,7 +44,7 @@ import (
 )
 
 func runServe3(configPath, listen, dataDir string) {
-	log.Printf("meguri %s (v0.3.0-dev) — localhost AI router, Core Go", app.Version)
+	log.Printf("meguri %s — localhost AI router, Core Go", app.Version)
 	ctx := context.Background()
 
 	// 1. Config (v0.2.1 YAML: listen + aliases). Missing file is fine:

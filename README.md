@@ -56,7 +56,47 @@ you ──► Meguri (localhost:8080) ──► Groq / Gemini / OpenAI / Anthrop
 - **Boring on purpose** — small packages, one job each, no framework
   magic. See [Architecture](#architecture).
 
+## Install
+
+Pick one — all three install the same Go binary, no Go toolchain and no
+compile step on your machine, and no Node runtime runs while Meguri runs.
+
+**npm** (easiest if you already have Node 18+):
+
+```sh
+npm install -g meguri
+meguri -version   # prints: meguri 0.3.0
+```
+
+The npm package is a thin wrapper: it downloads the prebuilt binary for
+your platform (Linux, macOS, Windows, Android arm64) from
+[GitHub Releases](https://github.com/21xthSerenade/meguri/releases) and
+verifies its SHA-256 checksum first. If your npm setup blocks postinstall
+scripts, the download simply happens on the first `meguri` run instead.
+On Termux the wrapper picks the Android arm64 binary automatically; set
+`MEGURI_PLATFORM=linux` to use the Linux arm64 binary instead.
+
+**Go** (if you have a Go toolchain):
+
+```sh
+go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0
+```
+
+**Direct download:** grab the `meguri_0.3.0_<os>_<arch>.tar.gz`
+(`.zip` on Windows) and `SHA256SUMS.txt` from
+[GitHub Releases](https://github.com/21xthSerenade/meguri/releases),
+verify the checksum (`sha256sum -c SHA256SUMS.txt`), unpack it, and put
+the `meguri` binary on your `PATH`.
+
+Then start it — v0.3.0 runs with `serve3`:
+
+```sh
+meguri serve3
+```
+
 ## Quickstart
+
+Build from source instead:
 
 ```sh
 git clone https://github.com/21xthSerenade/meguri

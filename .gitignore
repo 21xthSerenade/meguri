@@ -9,6 +9,10 @@ meguri.yml
 /meguri-*
 dist/
 
+# npm wrapper: downloaded prebuilt binary + packed tarball (never commit)
+/bin/
+meguri-*.tgz
+
 # Local state (usage counts, request log)
 /data/
 

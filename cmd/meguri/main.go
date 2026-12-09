@@ -37,7 +37,7 @@ import (
 )
 
 // version is the Meguri release this binary belongs to.
-const version = "0.2.1"
+const version = "0.3.0"
 
 func main() {
 	log.SetFlags(0)
@@ -68,7 +68,7 @@ func main() {
 	case "serve3":
 		configPath, listen, dataDir, showVersion := serve3Flags(args[1:])
 		if showVersion {
-			fmt.Printf("meguri %s (v0.3.0-dev)\n", app.Version)
+			fmt.Printf("meguri %s\n", app.Version)
 			os.Exit(0)
 		}
 		runServe3(configPath, listen, dataDir)

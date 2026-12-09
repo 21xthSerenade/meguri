@@ -22,8 +22,8 @@ func testConfig() *config.Config {
 }
 
 func TestVersion(t *testing.T) {
-	if app.Version != "v0.3.0-dev" {
-		t.Fatalf("Version = %q, want v0.3.0-dev", app.Version)
+	if app.Version != "v0.3.0" {
+		t.Fatalf("Version = %q, want v0.3.0", app.Version)
 	}
 	if app.PrevVersion != "v0.2.1" {
 		t.Fatalf("PrevVersion = %q, want v0.2.1", app.PrevVersion)
@@ -43,7 +43,7 @@ func TestNewStartShutdownMemory(t *testing.T) {
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if !bytes.Contains(buf.Bytes(), []byte("v0.3.0-dev")) {
+	if !bytes.Contains(buf.Bytes(), []byte("v0.3.0")) {
 		t.Fatalf("startup log must mention the version: %s", buf.String())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

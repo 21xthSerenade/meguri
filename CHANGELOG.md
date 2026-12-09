@@ -10,6 +10,60 @@ Core Go revamp, from v0.2.1. Work in progress on branch
 `revamp/v0.3.0-core`. Nothing in this section is released yet, and no
 tag has been created for it.
 
+### Added (npm wrapper slice, v0.3.0)
+
+- npm wrapper (`npm install -g meguri`, package `meguri` 0.3.0, MIT,
+  zero dependencies, Node 18+): `package.json` + `npm/install.js`
+  (postinstall) + `npm/run.js` (the `meguri` bin) + `npm/lib/download.js`
+  download the prebuilt Go binary for the user's platform from GitHub
+  Releases and verify it against `SHA256SUMS.txt` before installing it
+  (fail closed: no checksum file, or a checksum mismatch, means no
+  install). No Go install, no compile on the user device, and no Node
+  runtime runs while Meguri itself runs. Platforms: Linux amd64/arm64,
+  macOS amd64/arm64, Windows amd64/arm64 (`.zip`), Android arm64
+  (Termux is auto-detected; `MEGURI_PLATFORM=linux` forces the Linux
+  arm64 binary instead). The wrapper survives npm setups that block
+  postinstall scripts: postinstall is best-effort (a failed download
+  warns and the install still succeeds) and `npm/run.js` downloads the
+  binary on first run as a fallback.
+- GitHub Release workflow (`.github/workflows/release.yml`, runs on a
+  `v*.*.*` tag push): builds all 7 platform binaries with
+  `CGO_ENABLED=0`, packs them as
+  `meguri_<version>_<os>_<arch>.tar.gz` / `.zip`, writes
+  `SHA256SUMS.txt`, and publishes the release. It fails fast if the tag
+  does not match the version in the Go source (`cmd/meguri/main.go`,
+  `internal/app/version.go`).
+- Alternatives to npm, documented in the README Install section:
+  `go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0` and a
+  direct GitHub Releases binary download (with checksum verification).
+- Version strings bumped to 0.3.0 for the release (`cmd/meguri/main.go`,
+  `internal/app.Version`; the two hardcoded `(v0.3.0-dev)` prints in
+  `serve3 -version` / startup log now print `app.Version` only).
+- Tests: `npm test` (9 tests, `node --test`, no dependencies) covers
+  platform detection incl. Termux/Android, asset names, download +
+  checksum verify + extract against a local fake release server,
+  checksum-mismatch / missing-checksum refusal, first-run download via
+  `run.js`, and postinstall warn-and-continue vs strict mode.
+- Honest gaps in this slice: the package has NOT been published to npm
+  yet (publishing is the coordinator's / Arief's step, after the tag).
+  Checked 2026-12-09: the name `meguri` is free on the npm registry
+  (`npm view meguri` returns 404), so no rename is needed. No real
+  `npm install -g meguri` from the public registry has been run; the
+  simulation used a local tarball (`npm pack` + global install from the
+  file, both with `--ignore-scripts` and with scripts on) plus a local
+  release server serving the real linux/amd64 binary — both paths work
+  end to end (first-run download, checksum verify, extract, `meguri
+  0.3.0`, cached reuse). All 7 platform binaries build (`linux/amd64`,
+  `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`,
+  `windows/arm64`, `android/arm64`, all `CGO_ENABLED=0`). Still
+  untested here: the Windows `.zip` extract path (PowerShell
+  Expand-Archive fallback) and actually running the macOS / Windows /
+  Android binaries — only the linux/amd64 binary was executed.
+  Extraction needs a system `tar` on Unix (preinstalled on macOS /
+  most Linux distros, `pkg install tar` on Termux). The GitHub Release
+  workflow itself has not run yet (it only runs on a `v*.*.*` tag push,
+  which the coordinator does after this slice).
+
 ### Added (Auth/Sync slice, v0.3.0-dev)
 
 - Local account, no central server (`internal/auth/`, migration
