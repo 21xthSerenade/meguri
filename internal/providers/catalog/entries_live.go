@@ -362,4 +362,103 @@ var liveEntries = []Entry{
 		Kind:         KindOpenAI,
 		StubReason:   "Cloudflare Workers AI needs your account ID: set the endpoint to https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1",
 	},
+	// Model families served live by the Hugging Face router
+	// (https://router.huggingface.co/v1, OpenAI-compatible). The
+	// account key is the user's Hugging Face token; the description
+	// keeps saying "served by Hugging Face" so the tile is never
+	// mistaken for a standalone provider API.
+	{
+		ID:           "phi",
+		Name:         "Microsoft Phi",
+		Tier:         providers.TierFree,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Microsoft Phi is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("microsoft/phi-4", 16384),
+		},
+	},
+	{
+		ID:           "gemma",
+		Name:         "Gemma",
+		Tier:         providers.TierFree,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Google Gemma is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("google/gemma-2-9b-it", 8192),
+			chatModel("google/gemma-2-27b-it", 8192),
+		},
+	},
+	{
+		ID:           "mixtral",
+		Name:         "Mixtral · Mistral",
+		Tier:         providers.TierFree,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Mistral Mixtral is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("mistralai/Mixtral-8x7B-Instruct-v0.1", 32768),
+		},
+	},
+	{
+		ID:           "commandr",
+		Name:         "Command R · Cohere",
+		Tier:         providers.TierCheap,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Cohere Command R is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("CohereForAI/c4ai-command-r-plus-08-2024", 128000),
+			chatModel("CohereForAI/c4ai-command-r-08-2024", 128000),
+		},
+	},
+	{
+		ID:           "aya",
+		Name:         "Aya · Cohere",
+		Tier:         providers.TierFree,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Cohere Aya is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("CohereForAI/aya-expanse-8b", 8192),
+			chatModel("CohereForAI/aya-expanse-32b", 8192),
+		},
+	},
+	{
+		ID:           "falcon",
+		Name:         "Falcon · TII",
+		Tier:         providers.TierFree,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "TII Falcon is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("tiiuae/falcon-7b-instruct", 2048),
+		},
+	},
+	{
+		ID:           "solar",
+		Name:         "Solar · Upstage",
+		Tier:         providers.TierCheap,
+		Auth:         providers.AuthAPIKey,
+		Capabilities: []providers.Capability{providers.CapChat},
+		Description:  "Upstage Solar is a model family served by Hugging Face (router.huggingface.co/v1, OpenAI-compatible). The account key is your Hugging Face token.",
+		BaseURL:      "https://router.huggingface.co/v1",
+		Kind:         KindOpenAI,
+		StaticModels: []providers.ModelInfo{
+			chatModel("upstage/SOLAR-10.7B-Instruct-v1.0", 4096),
+		},
+	},
 }

@@ -29,7 +29,7 @@
     apiMode: LS.get("meguri.apiMode", "chat"),     // chat | responses
     chats: LS.get("meguri.chats.v1", []),
     activeChatId: LS.get("meguri.activeChat", null),
-    health: null, providers: [], accounts: [], quota: null, budget: null,
+    health: null, providers: [], providerCount: null, accounts: [], quota: null, budget: null,
     pricing: {}, rotation: null, models: [], integrations: null,
     view: "chat", page: null, pageArg: null,
     provFilter: "all", provQuery: "", modelQuery: "",
@@ -70,7 +70,7 @@
   function refreshAll() {
     return Promise.all([
       api("/api/v3/health").then(function (r) { S.health = r; }).catch(function () { S.health = null; }),
-      api("/api/v3/providers").then(function (r) { S.providers = r.providers || []; }).catch(function () { S.providers = []; }),
+      api("/api/v3/providers").then(function (r) { S.providers = r.providers || []; S.providerCount = r.count || null; }).catch(function () { S.providers = []; S.providerCount = null; }),
       api("/api/v3/accounts").then(function (r) { S.accounts = r.accounts || []; }).catch(function () { S.accounts = []; }),
       api("/api/v3/quota").then(function (r) { S.quota = r; }).catch(function () { S.quota = null; }),
       api("/api/v3/budget").then(function (r) { S.budget = r; }).catch(function () { S.budget = null; }),
@@ -219,6 +219,10 @@
     return found;
   }
   function accountsFor(providerId) { return S.accounts.filter(function (a) { return a.provider_id === providerId; }); }
+  // providerCount is the mockup count (65) from the API, not the
+  // registry length (67: anthropic + custom are extra, not mockup
+  // tiles). Falls back to the list length when the API is old.
+  function providerCount() { return (S.providerCount && S.providerCount.mockup) || S.providers.length; }
   function quotaFor(accountId) {
     if (!S.quota) return null;
     var found = null;
@@ -1244,11 +1248,11 @@
     body.innerHTML =
       '<p class="menu-group">' + esc(t("groupAccounts")) + "</p>" +
       menuItem("👤", t("secAccount"), t("secAccountSub"), "#/settings/account") +
-      menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: S.providers.length }), "#/settings/providers") +
+      menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: providerCount() }), "#/settings/providers") +
       menuItem("📊", t("secQuota"), t("secQuotaSub", { n: fmtNum(q) }), "#/settings/quota") +
       menuItem("💰", t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget") +
       '<p class="menu-group">' + esc(t("groupRouter")) + "</p>" +
-      menuItem("🔄", t("secRotation"), t("secRotationSub", { n: S.providers.length }), "#/settings/rotation") +
+      menuItem("🔄", t("secRotation"), t("secRotationSub", { n: providerCount() }), "#/settings/rotation") +
       menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator") +
       '<p class="menu-group">' + esc(t("groupConnections")) + "</p>" +
       menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations") +

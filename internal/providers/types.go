@@ -231,6 +231,80 @@ type ChatBackend interface {
 	HasCredential() bool
 }
 
+// --- Media backends (v0.3.0 Gap 1) ---
+//
+// Providers that are media-only (Stability, ElevenLabs, Runway)
+// implement one of these alongside ChatBackend. Their Chat refuses
+// with a "media-only" message; the /v1 image/audio/video endpoints
+// call the media method instead. A backend implements only the
+// capability it actually has.
+
+// ImageRequest is one image-generation request.
+type ImageRequest struct {
+	Prompt string
+	Model  string // engine/model id; "" means the provider default
+	Size   string // e.g. "1024x1024"; "" means the provider default
+	N      int    // images; 0 or 1 means one
+}
+
+// ImageData is one generated image.
+type ImageData struct {
+	B64           string `json:"b64_json,omitempty"`
+	URL           string `json:"url,omitempty"`
+	RevisedPrompt string `json:"revised_prompt,omitempty"`
+}
+
+// ImageResponse is the generated images.
+type ImageResponse struct {
+	Images []ImageData
+}
+
+// ImageBackend generates images.
+type ImageBackend interface {
+	GenerateImage(ctx context.Context, req ImageRequest) (ImageResponse, error)
+}
+
+// SpeechRequest is one text-to-speech request.
+type SpeechRequest struct {
+	Input  string
+	Model  string // voice model id; "" means the provider default
+	Voice  string // voice id; "" means the provider default voice
+	Format string // "mp3", "wav", ...; "" means mp3
+}
+
+// SpeechResponse is the synthesized audio bytes.
+type SpeechResponse struct {
+	Audio       []byte
+	ContentType string
+}
+
+// SpeechBackend synthesizes speech.
+type SpeechBackend interface {
+	TextToSpeech(ctx context.Context, req SpeechRequest) (SpeechResponse, error)
+}
+
+// VideoRequest is one video-generation request.
+type VideoRequest struct {
+	Prompt   string
+	Model    string // "" means the provider default
+	ImageB64 string // optional first-frame image (base64 PNG/JPEG, no data URI prefix)
+	Duration int    // seconds; 0 means the provider default
+}
+
+// VideoResponse is one video task state.
+type VideoResponse struct {
+	TaskID   string `json:"id"`
+	Status   string `json:"status"` // queued | processing | succeeded | failed
+	VideoURL string `json:"video_url,omitempty"`
+}
+
+// VideoBackend generates video asynchronously: GenerateVideo starts
+// the task, VideoStatus polls it.
+type VideoBackend interface {
+	GenerateVideo(ctx context.Context, req VideoRequest) (VideoResponse, error)
+	VideoStatus(ctx context.Context, taskID string) (VideoResponse, error)
+}
+
 // Base is the shared Provider implementation: metadata + static model
 // list + a ChatBackend. One-provider folders stay thin: they build a
 // Base with their metadata, static fallback models and backend.
@@ -345,6 +419,27 @@ func (b *Base) Test(ctx context.Context) error {
 // internal/quota.
 func (b *Base) Quota(ctx context.Context) (QuotaSnapshot, error) {
 	return QuotaSnapshot{Provider: b.meta.ID, Known: false}, nil
+}
+
+// ImageBackend returns the media image backend when this provider
+// has one (Stability AI); the second value is false otherwise.
+func (b *Base) ImageBackend() (ImageBackend, bool) {
+	ib, ok := b.backend.(ImageBackend)
+	return ib, ok
+}
+
+// SpeechBackend returns the media speech backend when this provider
+// has one (ElevenLabs); the second value is false otherwise.
+func (b *Base) SpeechBackend() (SpeechBackend, bool) {
+	sb, ok := b.backend.(SpeechBackend)
+	return sb, ok
+}
+
+// VideoBackend returns the media video backend when this provider
+// has one (Runway); the second value is false otherwise.
+func (b *Base) VideoBackend() (VideoBackend, bool) {
+	vb, ok := b.backend.(VideoBackend)
+	return vb, ok
 }
 
 // Health reports the honest connection state: Disabled, No key yet,

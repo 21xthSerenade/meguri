@@ -11,6 +11,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/db"
 	"github.com/21xthSerenade/meguri/internal/providers"
+	"github.com/21xthSerenade/meguri/internal/providers/catalog"
 	"github.com/21xthSerenade/meguri/internal/router"
 )
 
@@ -21,12 +22,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.App != nil {
 		version = app.Version
 	}
+	ids := providers.DefaultRegistry().IDs()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    "ok",
-		"version":   version,
-		"uptime":    time.Since(app.StartedAt()).String(),
-		"accounts":  len(s.Accounts.All()),
-		"providers": len(providers.DefaultRegistry().IDs()),
+		"status":         "ok",
+		"version":        version,
+		"uptime":         time.Since(app.StartedAt()).String(),
+		"accounts":       len(s.Accounts.All()),
+		"providers":      len(catalog.MockupIDs(ids)),
+		"registry_total": len(ids),
+		"providers_note": "65 mockup providers + anthropic (second Claude auth path) + custom (user-defined)",
 	})
 }
 
@@ -76,9 +80,18 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			"health":          string(p.Health()),
 			"accounts":        accountCount,
 			"models":          len(p.Models()),
+			"mockup":          !catalog.IsExtraID(id),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+	ids := reg.IDs()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers": out,
+		"count": map[string]any{
+			"mockup":         len(catalog.MockupIDs(ids)),
+			"registry_total": len(ids),
+			"note":           "65 mockup providers + anthropic (second Claude auth path) + custom (user-defined)",
+		},
+	})
 }
 
 // --- dashboard: accounts ---

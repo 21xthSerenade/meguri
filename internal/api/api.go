@@ -77,10 +77,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/responses", s.handleResponses)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("POST /v1/embeddings", s.handleUnsupported(providers.CapEmbedding))
-	mux.HandleFunc("POST /v1/images/generations", s.handleUnsupported(providers.CapImage))
+	mux.HandleFunc("POST /v1/images/generations", s.handleImages)
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.handleUnsupported(providers.CapAudio))
-	mux.HandleFunc("POST /v1/audio/speech", s.handleUnsupported(providers.CapAudio))
-	mux.HandleFunc("POST /v1/videos", s.handleUnsupported(providers.CapVideo))
+	mux.HandleFunc("POST /v1/audio/speech", s.handleSpeech)
+	mux.HandleFunc("POST /v1/videos", s.handleVideos)
+	mux.HandleFunc("GET /v1/videos/{id}", s.handleVideoStatus)
 	mux.HandleFunc("POST /v1/search", s.handleUnsupported(providers.CapSearch))
 	mux.HandleFunc("POST /v1/fetch", s.handleUnsupported(providers.CapFetch))
 	// Dashboard API.
@@ -477,7 +478,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 // for the other service kinds exist so clients get an honest answer
 // instead of a 404: 400 when no connected provider offers the
 // capability at all, 501 when one does but the backend is not wired
-// yet (a later slice adds the backend method).
+// yet (a later slice adds the backend method). Image, speech and
+// video are wired (see media.go); embeddings, search and fetch are
+// still 501s.
 func (s *Server) handleUnsupported(cap providers.Capability) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		for _, a := range s.Accounts.Enabled() {

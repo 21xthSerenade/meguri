@@ -28,4 +28,15 @@ var disabledEntries = []Entry{
 		DisabledReason: "self-serve Endpoints API sunset 1 Aug 2024; LLM serving is enterprise-only now",
 		StubReason:     "Anyscale Endpoints was sunset on 1 Aug 2024; the self-serve API no longer exists",
 	},
+	{
+		ID:             "yi",
+		Name:           "Yi · 01.AI",
+		Tier:           providers.TierFree,
+		Auth:           providers.AuthAPIKey,
+		Capabilities:   []providers.Capability{providers.CapChat},
+		Description:    "01.AI Yi API. The documented endpoint https://api.lingyiwanwu.com/v1 answered 404 (and /v1/models 410 Gone) on the 2026-12-09 probe, so the API is discontinued or moved; no replacement endpoint is verified.",
+		Kind:           KindDisabled,
+		DisabledReason: "01.AI Yi API discontinued: https://api.lingyiwanwu.com/v1/models answered 410 Gone on the 2026-12-09 probe (and /v1 404)",
+		StubReason:     "01.AI Yi API endpoint https://api.lingyiwanwu.com/v1 answered 404 / 410 Gone on the 2026-12-09 probe; the API appears discontinued or moved",
+	},
 }
