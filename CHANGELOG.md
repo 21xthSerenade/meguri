@@ -66,20 +66,72 @@ features outside the spec were added; MCP was removed entirely
   not in the spec, goal, or mockup. Agent Mode internal tools
   (read/write/run/fetch) are unchanged.
 
+### Added (continuation session, 2026-12-09 23:11 WIB)
+
+- Format Translator (`internal/translator`): real request/response
+  translation between OpenAI, Anthropic, Gemini and Codex formats,
+  with format detection, `/api/v3/translator/settings` + `/api/v3/
+  translator/translate`, auto-translate hook in `/v1/chat/completions`
+  (non-OpenAI bodies translated in, translated back; streaming
+  translated formats honestly 400), plus `/v1/messages` (Anthropic)
+  and `/v1beta/models/{model}:generateContent` (Gemini) endpoints.
+  The Translator Settings page is wired end to end, with a test
+  playground.
+- RTK Token Saver + Caveman (`internal/tokensaver`): RTK compresses
+  old turns (system + last 4 turns kept whole, older turns
+  condensed with a `[condensed]` marker, no turn dropped), Caveman
+  adds a short-reply system instruction level 1-5. Settings in
+  SQLite (`/api/v3/tokensaver`), applied in chat completions,
+  responses and translated handlers, stats in the `meguri.tokensaver`
+  meta (saved tokens and percent are estimates, chars / 4, labelled
+  as such). The Hemat Token page is wired and shows the last
+  measured saving.
+- Proxy Pools (`internal/proxy`): minimal implementation, OFF by
+  default, http/https only (SOCKS5 rejected), sequential/random
+  rotation, per-pool test, Risk Notice in the UI. The provider HTTP
+  client uses the configured proxy per request.
+- MITM Bridge: deliberately NOT implemented. The UI and API label it
+  "not available" with the reason (it would need a local CA and
+  decrypting traffic on the device); nothing claims it works.
+- Tunnel / Cloud Sync: labelled honestly — no tunnel is implemented
+  and there is no central server (local-first per spec). The API
+  returns available:false with the reason, warning and the
+  `--allow-lan` / SSH alternative. Pair-code snapshot sync and
+  local auto-backup are unchanged.
+- Voice: real Web Speech API — dictation from the composer mic
+  button (SpeechRecognition, honest "unsupported" toast where the
+  browser has no engine), read-aloud button on assistant messages
+  and a test-voice button in Conversation settings. All
+  device-local; nothing is sent to a server.
+- Update check: `/api/v3/updates` reads the latest GitHub release
+  (10s timeout, honest error when offline or when no release exists
+  yet); Settings > Tentang > Check for updates shows it, with a
+  link to GitHub Releases.
+- Supabase email sending (C22): the BYO email test now sends through
+  Supabase Auth `POST /auth/v1/otp` with the stored project key;
+  Supabase sends its own OTP template (not Meguri's custom text).
+- Attribution (D3.3): "Adapted from 9Router (MIT)" comments added to
+  the router (selector/tiers/combo), provider registry and quota
+  tracker, where the ported logic lives.
+
 ### Still open in v0.3.1 (honest gaps)
 
-- Format Translator, RTK Token Saver + Caveman: UI pages exist but
-  are still not wired to a backend. They are in the spec and must
-  be implemented before v0.3.1 is called complete; the mockup
-  (Hemat Token + Format Translator pages) is the reference.
-- Proxy Pools / MITM Bridge / Tunnel / Cloud Sync / Voice / in-app
-  update check: still UI-only or labelled, not implemented. MITM
-  will not be implemented (no safe implementation); it needs an
-  honest "not available" label.
 - Windows/macOS/Android binaries have still never actually run;
   LAN sync between two phones, keeper rotation and the memory
   extractor with a real provider account, and compare/attach
   end-to-end in a real browser are still unproven live.
+- `/v1/search` remains an honest 501 (no provider offers a search
+  backend; nothing was invented).
+- C24 incremental push/pull between devices is not built (it needs a
+  long-lived sync credential; the pair code is single-use by design).
+  C27 mDNS/SSDP discovery is not built (no mDNS library in go.mod).
+  Agent Mode has no native provider tool calling (`ChatRequest` has
+  no Tools field); the structured/fenced fallback is the honest one.
+- B02: 5 providers have no Simple Icons logo (`blackbox`, `amazonq`,
+  `commandr`, `phi`, `octoai`) and use a letter tile, which is the
+  correct fallback per spec. B12/B13: no public quota/price endpoint
+  for most providers; covered by manual limit + manual price
+  override, never invented numbers.
 
 ## [0.3.0] — 2026-12-09
 
