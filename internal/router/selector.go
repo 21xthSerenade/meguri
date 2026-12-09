@@ -1,3 +1,6 @@
+// Selector resolves a model to ordered (account, model)
+// candidates: aliases, same-provider first, Smart 3-tier
+// fallback. Adapted from 9Router (MIT), adapted to Go for Meguri.
 package router
 
 import (

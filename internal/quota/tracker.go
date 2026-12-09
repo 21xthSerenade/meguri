@@ -1,3 +1,6 @@
+// Package quota tracks real-time usage per account (GOAL.md:
+// Real-time Quota tracking, adapted from 9Router (MIT), adapted
+// to Go for Meguri). Counts come only from upstream usage reports.
 package quota
 
 import (

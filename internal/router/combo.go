@@ -1,3 +1,5 @@
+// Smart Combos chain providers into one virtual provider.
+// Adapted from 9Router (MIT), adapted to Go for Meguri.
 package router
 
 import "sync"

@@ -1,3 +1,6 @@
+// The provider registry (60+ providers, OAuth / API key /
+// cookie kinds) follows 9Router's provider model.
+// Adapted from 9Router (MIT), adapted to Go for Meguri.
 package providers
 
 import (

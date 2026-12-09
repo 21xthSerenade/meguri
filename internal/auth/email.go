@@ -28,12 +28,12 @@ import (
 // with the device key and never returned by the API.
 //
 // What is implemented: storing the config, and sending a test
-// verification email via SMTP (plain + STARTTLS + implicit TLS)
-// and via Resend's HTTPS API. Supabase config is stored, but
-// sending through Supabase is NOT implemented yet — Supabase sends
-// mail through its own Auth service, not a generic SMTP/API call,
-// and wiring it needs a Supabase project flow of its own; the test
-// endpoint says so plainly instead of pretending.
+// verification email via SMTP (plain + STARTTLS + implicit TLS),
+// via Resend's HTTPS API, and via Supabase Auth's OTP endpoint
+// (POST {url}/auth/v1/otp with the stored anon/service key).
+// Supabase sends its own OTP template: the test proves the project
+// key and mail setup work, but the subject/body are Supabase's, not
+// Meguri's custom test message.
 
 // EmailProvider is which BYO service sends the mail.
 type EmailProvider string
@@ -43,8 +43,8 @@ const (
 	EmailProviderSMTP EmailProvider = "smtp"
 	// EmailProviderResend sends via Resend's HTTPS API.
 	EmailProviderResend EmailProvider = "resend"
-	// EmailProviderSupabase stores a Supabase project (sending not
-	// implemented yet — see the file comment).
+	// EmailProviderSupabase sends via the Supabase Auth OTP
+	// endpoint (the project sends its own OTP template).
 	EmailProviderSupabase EmailProvider = "supabase"
 )
 
@@ -134,8 +134,8 @@ func (s *Service) SaveEmailSettings(ctx context.Context, token string, cfg Email
 
 // SendTestEmail sends a test verification email to the given
 // address through the configured BYO provider, proving the
-// settings work before the user relies on them. Supabase returns
-// a clear not-implemented error (config is stored, sending is not).
+// settings work before the user relies on them. Supabase sends
+// its own OTP template (see sendSupabase).
 func (s *Service) SendTestEmail(ctx context.Context, token, to string) error {
 	if _, err := s.userForSession(ctx, token); err != nil {
 		return err
@@ -166,7 +166,7 @@ func (s *Service) SendTestEmail(ctx context.Context, token, to string) error {
 	case EmailProviderResend:
 		return sendResend(cfg, stored, to, subject, body)
 	case EmailProviderSupabase:
-		return errors.New("auth: sending mail through Supabase is not implemented yet — the Supabase settings are stored, but use SMTP or Resend to send the test email")
+		return sendSupabase(cfg, stored, to)
 	default:
 		return errors.New("auth: unknown email provider in stored settings")
 	}
@@ -271,6 +271,57 @@ func sendResend(cfg EmailSettings, apiKey, to, subject, body string) error {
 			return fmt.Errorf("auth: Resend rejected the test email (%d): %s", resp.StatusCode, decoded.Message)
 		}
 		return fmt.Errorf("auth: Resend rejected the test email (HTTP %d)", resp.StatusCode)
+	}
+	return nil
+}
+
+// sendSupabase asks the user's Supabase project to email a sign-in
+// OTP to the address, via Supabase Auth's POST /auth/v1/otp
+// endpoint (apikey + Bearer = the stored project key). Supabase
+// sends its own OTP template with its own subject/body — Meguri
+// cannot customise that text — so the test proves the project key
+// and the project's mail setup work, and the recipient gets a real
+// sign-in code they can ignore. A non-2xx answer is returned
+// honestly with Supabase's message when it has one.
+func sendSupabase(cfg EmailSettings, apiKey, to string) error {
+	base := strings.TrimRight(strings.TrimSpace(cfg.SupabaseURL), "/")
+	if base == "" {
+		return errors.New("auth: Supabase project URL is required")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"email":       to,
+		"create_user": false,
+	})
+	if err != nil {
+		return fmt.Errorf("auth: Supabase request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/auth/v1/otp", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("auth: Supabase request: %w", err)
+	}
+	req.Header.Set("apikey", apiKey)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("auth: Supabase request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		var decoded struct {
+			Message string `json:"msg"`
+			Error   string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&decoded)
+		msg := decoded.Message
+		if msg == "" {
+			msg = decoded.Error
+		}
+		if msg != "" {
+			return fmt.Errorf("auth: Supabase rejected the test email (%d): %s", resp.StatusCode, msg)
+		}
+		return fmt.Errorf("auth: Supabase rejected the test email (HTTP %d)", resp.StatusCode)
 	}
 	return nil
 }

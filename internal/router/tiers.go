@@ -1,5 +1,9 @@
 // Package router is the v0.3.0 account-aware router.
 //
+// Adapted from 9Router (MIT), adapted to Go for Meguri: the
+// Smart 3-tier fallback, Round Robin and Smart Combos follow
+// 9Router's routing model; the quota/budget recording is Meguri's.
+//
 // It replaces the v0.2.1 provider-only failover (internal/provider +
 // the old Router in router.go, kept intact for the v0.2.1 CLI/server)
 // with selection over ACCOUNTS: per-provider Round Robin, same-provider

@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1000,13 +1002,46 @@ func TestEmailSettingsRoundtripAndTestSend(t *testing.T) {
 	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("SMTP test send: err=%v", err)
 	}
-	// Supabase stores, but sending says plainly it is not implemented.
+	// Supabase: the OTP endpoint is called against a local fake
+	// Supabase server, which must see the apikey + Bearer headers
+	// and the email, and answer 200.
+	var gotKey, gotEmail string
+	fakeSupabase := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/v1/otp" || r.Method != http.MethodPost {
+			t.Errorf("supabase: unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		gotKey = r.Header.Get("apikey")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotEmail, _ = body["email"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer fakeSupabase.Close()
 	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{
-		Provider: EmailProviderSupabase, SupabaseURL: "https://example.supabase.co",
+		Provider: EmailProviderSupabase, SupabaseURL: fakeSupabase.URL,
 	}, "svc-key"); err != nil {
 		t.Fatalf("save Supabase settings: %v", err)
 	}
-	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || !strings.Contains(err.Error(), "not implemented") {
+	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err != nil {
 		t.Fatalf("Supabase test send: err=%v", err)
+	}
+	if gotKey != "svc-key" || gotEmail != "to@example.com" {
+		t.Errorf("supabase request wrong: key=%q email=%q", gotKey, gotEmail)
+	}
+	// A Supabase that rejects the OTP is reported honestly.
+	badSupabase := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"msg":"invalid email"}`))
+	}))
+	defer badSupabase.Close()
+	if err := svc.SaveEmailSettings(ctx, token, EmailSettings{
+		Provider: EmailProviderSupabase, SupabaseURL: badSupabase.URL,
+	}, "svc-key"); err != nil {
+		t.Fatalf("save Supabase settings (bad): %v", err)
+	}
+	if err := svc.SendTestEmail(ctx, token, "to@example.com"); err == nil || !strings.Contains(err.Error(), "invalid email") {
+		t.Fatalf("Supabase rejection should surface its message: err=%v", err)
 	}
 }
