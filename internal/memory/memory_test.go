@@ -262,15 +262,44 @@ func TestStaleArchiveRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Archived != 1 {
-		t.Fatalf("archived = %d, want 1", run.Archived)
+	// C3: the rules keeper proposes the archive, it never applies
+	// it. The run reports one proposal and zero archived.
+	if run.Proposals != 1 {
+		t.Fatalf("proposals = %d, want 1", run.Proposals)
+	}
+	if run.Archived != 0 {
+		t.Fatalf("archived = %d, want 0 (proposal-only)", run.Archived)
 	}
 	got, err := s.Get(ctx, old.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got.Status != "active" {
+		t.Fatalf("status = %q, want active before approval", got.Status)
+	}
+	// Approving the propose_archive archives it (not deleted).
+	events, err := s.ListEvents(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proposal MemoryEvent
+	for _, ev := range events {
+		if ev.Action == "propose_archive" {
+			proposal = ev
+		}
+	}
+	if proposal.ID == 0 {
+		t.Fatalf("no propose_archive in %+v", events)
+	}
+	if err := k.ApplyProposal(ctx, proposal); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get(ctx, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Status != "archived" {
-		t.Fatalf("status = %q, want archived (not deleted)", got.Status)
+		t.Fatalf("status = %q, want archived (not deleted) after approval", got.Status)
 	}
 }
 

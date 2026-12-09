@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/memory", s.handleMemoryCreate)
 	mux.HandleFunc("PATCH /api/v3/memory/{id}", s.handleMemoryPatch)
 	mux.HandleFunc("DELETE /api/v3/memory/{id}", s.handleMemoryDelete)
+	mux.HandleFunc("POST /api/v3/memory/bulk-archive", s.handleMemoryBulkArchive)
 	mux.HandleFunc("GET /api/v3/memory/export", s.handleMemoryExport)
 	mux.HandleFunc("GET /api/v3/memory/events", s.handleMemoryEvents)
 	mux.HandleFunc("POST /api/v3/memory/events/{id}/review", s.handleMemoryEventReview)
@@ -343,8 +344,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		s.persistAssistantMessage(ctx, req.ChatID, "assistant", res.Response.Content, res.Response.Provider, "", res.Response.Model)
 	}
 	// Front-AI auto-write: candidate facts from the user's message
-	// become unreviewed proposals (never applied silently).
-	s.extractMemoryProposals(ctx, userContent)
+	// AND the assistant's reply become unreviewed proposals (never
+	// applied silently).
+	s.extractMemoryProposals(ctx, userContent, res.Response.Content)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + newRequestID(),
 		"object":  "chat.completion",
@@ -436,7 +438,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, model 
 		s.persistAssistantMessage(r.Context(), chatID, "assistant", content, res.Response.Provider, "", res.Response.Model)
 	}
 	// Front-AI auto-write (same as the non-stream path).
-	s.extractMemoryProposals(r.Context(), lastUserContent(chatReq.Messages))
+	s.extractMemoryProposals(r.Context(), lastUserContent(chatReq.Messages), content)
 	// The UI slice needs the same serving-account metadata on streams
 	// as on plain completions (which account/model answered, quota
 	// percent for the 80-90% warning label). It is sent as one final

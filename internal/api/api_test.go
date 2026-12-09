@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -404,7 +405,8 @@ func TestMemoryAPI(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatal("memoryContextFor mutated the input slice")
 	}
-	// Keeper rules run merges the duplicate.
+	// Keeper rules run proposes the merge (C3: it never applies
+	// anything itself).
 	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/memory/keeper/run",
 		`{"mode":"rules"}`)
 	if rec.Code != http.StatusOK {
@@ -414,8 +416,37 @@ func TestMemoryAPI(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&run); err != nil {
 		t.Fatal(err)
 	}
-	if run["merged"].(float64) != 1 {
-		t.Fatalf("keeper merged = %v, want 1", run["merged"])
+	if run["merged"].(float64) != 0 || run["proposals"].(float64) != 1 {
+		t.Fatalf("keeper merged = %v proposals = %v, want 0/1", run["merged"], run["proposals"])
+	}
+	if run["created_at"] == nil || run["created_at"] != run["started_at"] {
+		t.Fatalf("keeper run created_at = %v, want the run start (C7)", run["created_at"])
+	}
+	// Both memories are still active until the proposal is approved.
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory?status=active&limit=50", "")
+	var active map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&active); err != nil {
+		t.Fatal(err)
+	}
+	if active["count"].(float64) != 2 {
+		t.Fatalf("active count = %v, want 2 before approval", active["count"])
+	}
+	// The review queue holds only the proposal (C2).
+	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory/events?proposals_only=true", "")
+	var queue map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&queue); err != nil {
+		t.Fatal(err)
+	}
+	if queue["count"].(float64) != 1 {
+		t.Fatalf("review queue count = %v, want 1: %v", queue["count"], queue["events"])
+	}
+	proposalID := queue["events"].([]any)[0].(map[string]any)["id"].(float64)
+	// Approving the proposal applies the merge.
+	rec = doReq(t, srv, "127.0.0.1:1", "POST",
+		"/api/v3/memory/events/"+strconv.Itoa(int(proposalID))+"/review",
+		`{"reviewed":true,"apply":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d: %s", rec.Code, rec.Body.String())
 	}
 	// Events show the merge log.
 	rec = doReq(t, srv, "127.0.0.1:1", "GET", "/api/v3/memory/events?limit=50", "")

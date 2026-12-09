@@ -221,17 +221,18 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	// a reply. Public (non-private) remotes are still rejected.
 	srv.SetAllowLAN(allowLAN)
 	// Shared memory (v0.3.0 Memory slice): the app starts empty, no
-	// sample memories. The keeper LLM is wired only when the user
-	// enabled it in memory settings; otherwise the keeper runs in
-	// rules mode only and LLM runs fail honestly.
+	// sample memories. The keeper LLM is wired through a provider so
+	// a settings change re-wires it at once with no restart (C6):
+	// enabling LLM keeper (or changing its model) in Settings >
+	// Memori takes effect on the next keeper run.
 	memSvc := memory.NewService(a.DB)
 	srv.SetMemory(memSvc)
-	if st, err := memSvc.Settings(ctx); err == nil && st.KeeperLLMEnabled {
+	memSvc.KeeperChatFuncProvider = func(_ context.Context, st memory.Settings) memory.ChatFunc {
 		keeperModel := strings.TrimSpace(st.KeeperModel)
 		if keeperModel == "" {
 			keeperModel = "auto"
 		}
-		memSvc.SetChatFunc(func(chatCtx context.Context, model, prompt string) (string, error) {
+		return func(chatCtx context.Context, model, prompt string) (string, error) {
 			if strings.TrimSpace(model) == "" {
 				model = keeperModel
 			}
@@ -243,8 +244,33 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 				return "", err
 			}
 			return res.Response.Content, nil
-		})
+		}
 	}
+	// Front-AI auto-write, LLM path (C5): candidate facts are
+	// extracted from each chat turn by the connected chat model
+	// (model "auto" through the same rotation). It costs one extra
+	// model call per chat turn; with no account connected the call
+	// fails and the extractor falls back to its rules honestly.
+	memSvc.LLMExtract = func(ctx context.Context, userText, assistantText string) ([]memory.Memory, error) {
+		res, err := engine.Chat(ctx, "auto", providers.ChatRequest{
+			Model:    "auto",
+			Messages: []providers.Message{{Role: "user", Content: memory.LLMExtractPrompt(userText, assistantText)}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return memory.ParseExtractedFacts(res.Response.Content)
+	}
+	if err := memSvc.ApplyKeeperLLMSettings(ctx); err != nil {
+		a.Logger.Warn("keeper llm settings failed", observability.F("err", err))
+	}
+	// Keeper scheduler (C4): the rules keeper runs automatically on
+	// the stored schedule (daily by default, weekly if set) and
+	// records its last run, which the settings API exposes. Runs are
+	// proposal-only, so a scheduled run never changes a memory
+	// without approval. Stops when the server shuts down.
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	memory.NewScheduler(memSvc).Start(schedCtx)
 	// Agent Mode (v0.3.0 Agent Mode slice): plan-and-execute runs
 	// with a permission gate, local workspace under the data dir,
 	// Git integrations encrypted with the device key. The model
@@ -331,6 +357,7 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	log.Println("shutting down…")
+	schedCancel()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)

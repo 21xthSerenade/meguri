@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/21xthSerenade/meguri/internal/db"
 )
@@ -35,16 +36,77 @@ func TestKeeperDedupeMerge(t *testing.T) {
 	if run.Status != "ok" {
 		t.Fatalf("run status = %q: %s", run.Status, run.Error)
 	}
-	if run.Merged != 1 || run.Superseded != 1 {
-		t.Fatalf("merged=%d superseded=%d, want 1/1", run.Merged, run.Superseded)
+	// C3: the rules keeper proposes, it never applies. Nothing is
+	// merged or superseded by the run itself; one proposal is made.
+	if run.Merged != 0 || run.Superseded != 0 {
+		t.Fatalf("merged=%d superseded=%d, want 0/0 (rules keeper is proposal-only)", run.Merged, run.Superseded)
 	}
-	// Higher-importance b survives; a is superseded, not deleted.
+	if run.Proposals != 1 {
+		t.Fatalf("proposals=%d, want 1", run.Proposals)
+	}
+	// Both memories are still active with their original content.
+	for _, id := range []string{a.ID, b.ID} {
+		got, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "active" {
+			t.Fatalf("%s status = %q, want active (proposal must not apply itself)", id, got.Status)
+		}
+	}
+	// Event log: one unreviewed propose_merge naming the survivor,
+	// and NO merge/supersede event from the keeper.
+	events, err := s.ListEvents(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposalFound := false
+	for _, ev := range events {
+		if ev.Action == "merge" || ev.Action == "supersede" {
+			t.Fatalf("keeper applied a %q event without approval: %+v", ev.Action, ev)
+		}
+		if ev.Action == "propose_merge" && ev.MemoryID == a.ID {
+			if ev.Reviewed {
+				t.Fatalf("proposal %d already reviewed", ev.ID)
+			}
+			if !strings.Contains(ev.Reason, b.ID) && !strings.Contains(ev.BeforeText, b.ID) {
+				t.Fatalf("proposal does not name survivor %s: %+v", b.ID, ev)
+			}
+			proposalFound = true
+		}
+	}
+	if !proposalFound {
+		t.Fatalf("no propose_merge in events %+v", events)
+	}
+	// The run itself was recorded, with its proposal count.
+	runs, err := s.ListKeeperRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Proposals != 1 || runs[0].Mode != "rules" {
+		t.Fatalf("keeper runs = %+v", runs)
+	}
+	// Approving the proposal applies the merge: the lower-importance
+	// memory is superseded.
+	events, err = s.ListEvents(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proposal MemoryEvent
+	for _, ev := range events {
+		if ev.Action == "propose_merge" {
+			proposal = ev
+		}
+	}
+	if err := k.ApplyProposal(ctx, proposal); err != nil {
+		t.Fatal(err)
+	}
 	gotA, err := s.Get(ctx, a.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if gotA.Status != "superseded" {
-		t.Fatalf("loser status = %q, want superseded", gotA.Status)
+		t.Fatalf("loser status = %q, want superseded after approval", gotA.Status)
 	}
 	gotB, err := s.Get(ctx, b.ID)
 	if err != nil {
@@ -52,35 +114,6 @@ func TestKeeperDedupeMerge(t *testing.T) {
 	}
 	if gotB.Status != "active" {
 		t.Fatalf("survivor status = %q, want active", gotB.Status)
-	}
-	// Event log: a merge event (reviewed=1, deterministic rule) and a
-	// supersede event, both naming the survivor.
-	events, err := s.ListEvents(ctx, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mergeFound, supersedeFound := false, false
-	for _, ev := range events {
-		if ev.Action == "merge" && ev.MemoryID == a.ID && ev.Reviewed {
-			if !strings.Contains(ev.Reason, b.ID) {
-				t.Fatalf("merge reason does not name survivor: %q", ev.Reason)
-			}
-			mergeFound = true
-		}
-		if ev.Action == "supersede" && ev.MemoryID == a.ID {
-			supersedeFound = true
-		}
-	}
-	if !mergeFound || !supersedeFound {
-		t.Fatalf("merge=%v supersede=%v in events %+v", mergeFound, supersedeFound, events)
-	}
-	// The run itself was recorded.
-	runs, err := s.ListKeeperRuns(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(runs) != 1 || runs[0].Merged != 1 || runs[0].Mode != "rules" {
-		t.Fatalf("keeper runs = %+v", runs)
 	}
 }
 
@@ -332,5 +365,198 @@ func TestKeeperLLMNonRetryableErrorFailsAtOnce(t *testing.T) {
 	}
 	if run.Attempts != 1 {
 		t.Fatalf("run attempts = %d, want 1", run.Attempts)
+	}
+}
+
+func TestKeeperRulesArchiveIsProposal(t *testing.T) {
+	s, k, ctx := testKeeperStore(t)
+	// Stale: low importance, created long ago. CreatedAt is set at
+	// insert time, so backdate it directly in SQLite.
+	m := mustCreate(t, s, ctx, "fact", "Arief once tried a brand of tea in 2019", 0.1)
+	old := time.Now().UTC().AddDate(0, 0, -120).Format(time.RFC3339)
+	if _, err := s.DB().SQL().ExecContext(ctx,
+		`UPDATE memories SET created_at = ?, updated_at = ? WHERE id = ?`, old, old, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	run, err := k.RunRules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Proposals != 1 {
+		t.Fatalf("proposals = %d, want 1", run.Proposals)
+	}
+	if run.Archived != 0 {
+		t.Fatalf("archived = %d, want 0 (rules keeper is proposal-only)", run.Archived)
+	}
+	// Still active: nothing was archived without approval.
+	got, err := s.Get(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "active" {
+		t.Fatalf("status = %q, want active before approval", got.Status)
+	}
+	// One unreviewed propose_archive event.
+	events, err := s.ListEvents(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proposal MemoryEvent
+	for _, ev := range events {
+		if ev.Action == "propose_archive" {
+			proposal = ev
+		}
+		if ev.Action == "archive" {
+			t.Fatalf("keeper archived without approval: %+v", ev)
+		}
+	}
+	if proposal.ID == 0 {
+		t.Fatalf("no propose_archive in %+v", events)
+	}
+	if proposal.Reviewed {
+		t.Fatalf("proposal %d already reviewed", proposal.ID)
+	}
+	// Approving archives it (row stays, status archived).
+	if err := k.ApplyProposal(ctx, proposal); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Get(ctx, m.ID)
+	if got.Status != "archived" {
+		t.Fatalf("status = %q, want archived after approval", got.Status)
+	}
+}
+
+func TestKeeperRunRecordsModelAttemptsAndArchived(t *testing.T) {
+	s, k, ctx := testKeeperStore(t)
+	mustCreate(t, s, ctx, "fact", "Arief likes tea", 0.5)
+	tried := []string{}
+	k.ChatFunc = func(ctx context.Context, model, prompt string) (string, error) {
+		tried = append(tried, model)
+		if model == "test-model" {
+			return "", errors.New("provider: quota exceeded for this account")
+		}
+		return "[]", nil
+	}
+	k.Candidates = func(ctx context.Context) ([]string, error) {
+		return []string{"healthy-model", "third-model"}, nil
+	}
+	run, err := k.RunLLM(ctx, "test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The recorded run (not just the returned one) must carry the
+	// serving model and the attempt count, so the UI/history can
+	// show what actually happened (C14/B14).
+	runs, err := s.ListKeeperRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(runs))
+	}
+	rec := runs[0]
+	if rec.Model != "healthy-model" {
+		t.Fatalf("recorded model = %q, want healthy-model", rec.Model)
+	}
+	if rec.Attempts != 2 || run.Attempts != 2 {
+		t.Fatalf("recorded attempts = %d (returned %d), want 2", rec.Attempts, run.Attempts)
+	}
+	if len(tried) != 2 || tried[1] != "healthy-model" {
+		t.Fatalf("tried = %v, want rotation to healthy-model as 2nd attempt", tried)
+	}
+	// Archived counts survive the round-trip too (migration 0010):
+	// a run recorded with Archived=3 reads back as 3.
+	if err := s.RecordKeeperRun(ctx, KeeperRun{
+		ID: "kr_testarch", Mode: "rules", Status: "ok",
+		Archived: 3, Attempts: 1,
+		StartedAt:  time.Now().UTC(),
+		FinishedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err = s.ListKeeperRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range runs {
+		if r.ID == "kr_testarch" {
+			found = true
+			if r.Archived != 3 {
+				t.Fatalf("recorded archived = %d, want 3", r.Archived)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("archived test run missing from %+v", runs)
+	}
+}
+
+func TestKeeperDue(t *testing.T) {
+	now := time.Now().UTC()
+	if !KeeperDue(time.Time{}, "daily", now) {
+		t.Fatal("never run must be due")
+	}
+	if !KeeperDue(now.Add(-25*time.Hour), "daily", now) {
+		t.Fatal("last run 25h ago must be due on daily")
+	}
+	if KeeperDue(now.Add(-23*time.Hour), "daily", now) {
+		t.Fatal("last run 23h ago must not be due on daily")
+	}
+	if KeeperDue(now.Add(-25*time.Hour), "weekly", now) {
+		t.Fatal("last run 25h ago must not be due on weekly")
+	}
+	if !KeeperDue(now.Add(-8*24*time.Hour), "weekly", now) {
+		t.Fatal("last run 8 days ago must be due on weekly")
+	}
+	if KeeperDue(now.Add(time.Hour), "daily", now) {
+		t.Fatal("last run in the future must not be due")
+	}
+	if !KeeperDue(now.Add(-25*time.Hour), "bogus", now) {
+		t.Fatal("unknown schedule must fall back to daily (25h due)")
+	}
+	if KeeperDue(now.Add(-23*time.Hour), "bogus", now) {
+		t.Fatal("unknown schedule must fall back to daily (23h not due)")
+	}
+}
+
+func TestSchedulerRunDueRespectsSchedule(t *testing.T) {
+	database, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	svc := NewService(database)
+	ctx := context.Background()
+	sch := NewScheduler(svc)
+	mustCreate(t, svc.Store, ctx, "fact", "Arief likes tea", 0.5)
+	// First run: due (never run), runs the rules keeper.
+	ran, err := sch.RunDue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ran {
+		t.Fatal("first RunDue must run")
+	}
+	// Second run right after: not due, nothing happens.
+	ran, err = sch.RunDue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran {
+		t.Fatal("second RunDue must not run within the interval")
+	}
+	// Weekly schedule with a run just now: still not due.
+	st, _ := svc.Settings(ctx)
+	st.KeeperSchedule = "weekly"
+	if err := svc.SaveSettings(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	ran, err = sch.RunDue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran {
+		t.Fatal("RunDue must not run on weekly right after a run")
 	}
 }

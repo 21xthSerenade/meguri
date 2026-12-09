@@ -36,10 +36,14 @@ const MaxKeeperAttempts = 3
 type ChatFunc func(ctx context.Context, model, prompt string) (string, error)
 
 // Keeper is the back/keeper AI: it tidies shared memory async and
-// periodically, never per message. Rules mode is deterministic and
-// applies its merges itself (every action logged, reviewed=1 because
-// a rule, not a judgement, made the call). LLM mode only ever writes
-// proposals (reviewed=0); the user applies or rejects them.
+// periodically, never per message. NOTHING the keeper finds is
+// applied by itself: rules mode and LLM mode alike only ever write
+// proposals (reviewed=0) — dedupe becomes propose_merge, stale
+// becomes propose_archive — and the user applies or rejects them in
+// Settings > Memori. That is what the mockup promises ("Keeper tidak
+// mengubah apa pun sebelum Anda menyetujui") and what the UI claims
+// ("It never changes anything before you approve it"). Every
+// proposal is logged; approvals are applied by ApplyProposal.
 type Keeper struct {
 	Store *Store
 	// ChatFunc, when set, serves LLM mode. Nil means LLM mode is
@@ -56,32 +60,38 @@ type Keeper struct {
 func NewKeeper(store *Store) *Keeper { return &Keeper{Store: store} }
 
 // RunRules runs the deterministic keeper: dedupe near-duplicates,
-// then archive stale low-importance memories. It records a keeper
-// run and returns it. It never hard-deletes anything.
+// then propose archiving stale low-importance memories. It records
+// a keeper run and returns it. Nothing is applied: every finding is
+// a proposal (reviewed=0) for the user to approve, and
+// run.Merged/Superseded/Archived stay 0 — they only count what was
+// actually applied, which for a rules run is nothing. It never
+// hard-deletes anything.
 func (k *Keeper) RunRules(ctx context.Context) (KeeperRun, error) {
 	started := time.Now().UTC()
 	run := KeeperRun{ID: newID("kr_"), Mode: "rules", Status: "ok", StartedAt: started}
-	merged, superseded, err := k.dedupe(ctx)
+	proposals, err := k.dedupe(ctx)
 	if err != nil {
 		return k.finishRun(ctx, run, err)
 	}
-	run.Merged += merged
-	run.Superseded += superseded
+	run.Proposals += proposals
 	archived, err := k.archiveStale(ctx)
 	if err != nil {
 		return k.finishRun(ctx, run, err)
 	}
-	run.Archived = archived
+	run.Proposals += archived
 	return k.finishRun(ctx, run, nil)
 }
 
-// dedupe merges near-duplicate active memories pairwise. The survivor
-// is the higher-importance one (newer on a tie); the loser becomes
-// superseded and the merge is logged with reviewed=1.
-func (k *Keeper) dedupe(ctx context.Context) (merged, superseded int, err error) {
+// dedupe proposes merging near-duplicate active memories pairwise.
+// The survivor is the higher-importance one (newer on a tie); the
+// proposal names the loser (MemoryID) and the survivor
+// (BeforeText). Nothing is superseded here: the user approves the
+// propose_merge event, and only then does ApplyProposal supersede
+// the loser.
+func (k *Keeper) dedupe(ctx context.Context) (proposals int, err error) {
 	active, err := k.Store.List(ctx, ListFilter{Status: "active", Limit: 200})
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	dead := make(map[string]bool)
 	for i := 0; i < len(active); i++ {
@@ -97,24 +107,19 @@ func (k *Keeper) dedupe(ctx context.Context) (merged, superseded int, err error)
 				continue
 			}
 			survivor, loser := pickSurvivor(active[i], active[j])
-			if _, err := k.Store.Supersede(ctx, loser.ID, "keeper",
-				fmt.Sprintf("duplicate of %s (token Jaccard %.2f)", survivor.ID, sim)); err != nil {
-				return merged, superseded, fmt.Errorf("memory: keeper dedupe supersede %q: %w", loser.ID, err)
-			}
 			if _, err := k.Store.LogEvent(ctx, MemoryEvent{
-				MemoryID: loser.ID, Action: "merge", Actor: "keeper",
-				BeforeText: loser.Content, AfterText: survivor.Content,
-				Reason:   fmt.Sprintf("merged into %s (token Jaccard %.2f)", survivor.ID, sim),
-				Reviewed: true,
+				MemoryID: loser.ID, Action: "propose_merge", Actor: "keeper",
+				BeforeText: survivor.ID, AfterText: loser.Content,
+				Reason:   fmt.Sprintf("possible duplicate of %s (token Jaccard %.2f) — needs your approval", survivor.ID, sim),
+				Reviewed: false,
 			}); err != nil {
-				return merged, superseded, err
+				return proposals, err
 			}
 			dead[loser.ID] = true
-			merged++
-			superseded++
+			proposals++
 		}
 	}
-	return merged, superseded, nil
+	return proposals, nil
 }
 
 // pickSurvivor returns (survivor, loser): higher importance wins,
@@ -132,16 +137,19 @@ func pickSurvivor(a, b Memory) (Memory, Memory) {
 	return b, a
 }
 
-// archiveStale archives active memories older than StaleAfterDays
-// with importance below StaleImportanceBelow that were never
-// accessed (or not accessed in that long). It never deletes.
+// archiveStale proposes archiving active memories older than
+// StaleAfterDays with importance below StaleImportanceBelow that
+// were never accessed (or not accessed in that long). Nothing is
+// archived here: each candidate becomes a propose_archive event
+// (reviewed=0) and only an approved one is archived by
+// ApplyProposal. It never deletes.
 func (k *Keeper) archiveStale(ctx context.Context) (int, error) {
 	active, err := k.Store.List(ctx, ListFilter{Status: "active", Limit: 200})
 	if err != nil {
 		return 0, err
 	}
 	cutoff := time.Now().AddDate(0, 0, -StaleAfterDays)
-	archived := 0
+	proposals := 0
 	for _, m := range active {
 		if m.Importance >= StaleImportanceBelow {
 			continue
@@ -152,13 +160,17 @@ func (k *Keeper) archiveStale(ctx context.Context) (int, error) {
 		if !m.LastAccessed.IsZero() && m.LastAccessed.After(cutoff) {
 			continue
 		}
-		if _, err := k.Store.Archive(ctx, m.ID, "keeper",
-			fmt.Sprintf("stale: older than %d days, importance %.2f, not accessed recently", StaleAfterDays, m.Importance)); err != nil {
-			return archived, fmt.Errorf("memory: keeper archive %q: %w", m.ID, err)
+		if _, err := k.Store.LogEvent(ctx, MemoryEvent{
+			MemoryID: m.ID, Action: "propose_archive", Actor: "keeper",
+			BeforeText: m.Content,
+			Reason:     fmt.Sprintf("stale: older than %d days, importance %.2f, not accessed recently — needs your approval", StaleAfterDays, m.Importance),
+			Reviewed:   false,
+		}); err != nil {
+			return proposals, fmt.Errorf("memory: keeper propose archive %q: %w", m.ID, err)
 		}
-		archived++
+		proposals++
 	}
-	return archived, nil
+	return proposals, nil
 }
 
 // llmProposal is one proposal parsed from the keeper LLM's JSON.
@@ -361,11 +373,12 @@ func parseLLMProposals(raw string) ([]llmProposal, error) {
 // The caller marks the proposal reviewed afterwards and logs the
 // approve event. It returns an error for non-proposal events.
 //
-// Proposal encoding (see RunLLM): propose_merge has the survivor id
+// Proposal encoding (see RunLLM / RunRules): propose_merge has the survivor id
 // in BeforeText; propose_correct with AfterText set is a content
 // correction (BeforeText holds the old content); propose_correct
 // with BeforeText holding another memory id and empty AfterText is
-// a supersede proposal.
+// a supersede proposal; propose_archive archives the memory in
+// MemoryID (BeforeText holds its content for review).
 func (k *Keeper) ApplyProposal(ctx context.Context, ev MemoryEvent) error {
 	if ev.Reviewed {
 		return errors.New("memory: proposal already reviewed")
@@ -407,6 +420,11 @@ func (k *Keeper) ApplyProposal(ctx context.Context, ev MemoryEvent) error {
 		}
 		_, err := k.Store.Supersede(ctx, ev.MemoryID, "user",
 			fmt.Sprintf("approved supersede in favour of %s (proposal %d): %s", ev.BeforeText, ev.ID, ev.Reason))
+		return err
+	case "propose_archive":
+		// Stale proposal from the rules keeper: archive the memory.
+		_, err := k.Store.Archive(ctx, ev.MemoryID, "user",
+			fmt.Sprintf("approved archive (proposal %d): %s", ev.ID, ev.Reason))
 		return err
 	default:
 		return fmt.Errorf("memory: event %d (%s) is not a proposal", ev.ID, ev.Action)

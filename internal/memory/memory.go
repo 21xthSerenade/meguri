@@ -19,9 +19,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -37,6 +39,72 @@ var (
 	ValidStatuses = []string{"active", "superseded", "archived"}
 	ValidActors   = []string{"user", "front", "keeper", "system"}
 )
+
+// ProposalActions are the memory_events actions that are keeper /
+// front-AI proposals: unreviewed (reviewed=0) until the user
+// approves or rejects them. Ordinary create/update/archive events
+// are NOT proposals and must never appear in the review queue (C2).
+var ProposalActions = []string{"propose_create", "propose_merge", "propose_correct", "propose_archive"}
+
+// IsProposalAction reports whether an event action is a proposal
+// awaiting user review.
+func IsProposalAction(action string) bool {
+	for _, a := range ProposalActions {
+		if a == action {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeImportance converts an importance value to the canonical
+// 0-1 scale. Values in [0, 1] pass through unchanged; values in
+// (1, 5] are the UI's 1-5 slider scale and map linearly onto 0-1
+// (1 -> 0, 3 -> 0.5, 5 -> 1). Anything else is rejected.
+func NormalizeImportance(v float64) (float64, error) {
+	if v >= 0 && v <= 1 {
+		return v, nil
+	}
+	if v > 1 && v <= 5 {
+		return (v - 1) / 4, nil
+	}
+	return 0, fmt.Errorf("memory: importance must be between 0 and 1, or 1 and 5 on the UI scale")
+}
+
+// NormalizeImportanceJSON converts one raw JSON importance value to
+// the canonical 0-1 scale. A JSON integer literal (what the UI sends:
+// parseInt of a 1-5 slider, and save-to-memory's literal 3) is read
+// on the 1-5 scale, so 1 means least important (0.0). A JSON decimal
+// (0.5, 1.0) is read on the 0-1 scale, so 1.0 means most important.
+// The two scales are only distinguishable by the literal, which is
+// why this takes the raw JSON instead of a float64.
+func NormalizeImportanceJSON(raw json.RawMessage) (float64, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0, errors.New("memory: importance must not be null")
+	}
+	if strings.ContainsAny(s, ".eE") {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return 0, fmt.Errorf("memory: importance %q is not a number", s)
+		}
+		if v < 0 || v > 1 {
+			return 0, errors.New("memory: importance must be between 0 and 1")
+		}
+		return v, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("memory: importance %q is not a number", s)
+	}
+	if n < 0 || n > 5 {
+		return 0, errors.New("memory: importance must be between 0 and 1, or 1 and 5 on the UI scale")
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return float64(n-1) / 4, nil
+}
 
 // MaxContentChars caps one memory: long-term facts stay short and the
 // context budget stays meaningful.
@@ -354,6 +422,53 @@ func (s *Store) Archive(ctx context.Context, id, actor, reason string) (Memory, 
 	return after, nil
 }
 
+// BulkArchive archives every memory with the given status (and,
+// when kind is non-empty, only that kind), returning the archived
+// ids. This is bulk-ARCHIVE, never bulk-delete: rows stay in the
+// table with status archived and each one gets its own archive
+// event, so the user can list and review them afterwards (C9).
+func (s *Store) BulkArchive(ctx context.Context, fromStatus, kind string) ([]string, error) {
+	if fromStatus == "" {
+		fromStatus = "active"
+	}
+	if !validStatus(fromStatus) {
+		return nil, fmt.Errorf("memory: unknown status %q", fromStatus)
+	}
+	if kind != "" && !validKind(kind) {
+		return nil, fmt.Errorf("memory: unknown kind %q", kind)
+	}
+	targets, err := s.List(ctx, ListFilter{Kind: kind, Status: fromStatus, Limit: 200})
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, m := range targets {
+		if _, err := s.Archive(ctx, m.ID, "user", "bulk archive"); err != nil {
+			return ids, fmt.Errorf("memory: bulk archive %q: %w", m.ID, err)
+		}
+		ids = append(ids, m.ID)
+	}
+	// List is capped at 200 rows; archive in batches until nothing
+	// with that status is left (bounded: 50 batches is far above
+	// any real memory store).
+	for len(targets) == 200 && len(ids) < 10000 {
+		targets, err = s.List(ctx, ListFilter{Kind: kind, Status: fromStatus, Limit: 200})
+		if err != nil {
+			return ids, err
+		}
+		if len(targets) == 0 {
+			break
+		}
+		for _, m := range targets {
+			if _, err := s.Archive(ctx, m.ID, "user", "bulk archive"); err != nil {
+				return ids, fmt.Errorf("memory: bulk archive %q: %w", m.ID, err)
+			}
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids, nil
+}
+
 // Supersede marks a memory superseded by another one (the keeper's
 // dedupe outcome), logs a supersede event, and never deletes the row.
 func (s *Store) Supersede(ctx context.Context, id, actor, reason string) (Memory, error) {
@@ -504,15 +619,48 @@ func (s *Store) GetEvent(ctx context.Context, id int64) (MemoryEvent, error) {
 // ListEvents returns the newest events first. Limit clamps to 1..200
 // (default 50).
 func (s *Store) ListEvents(ctx context.Context, limit int) ([]MemoryEvent, error) {
+	return s.ListEventsFiltered(ctx, ListEventsFilter{Limit: limit})
+}
+
+// ListEventsFilter narrows ListEventsFiltered: Actions restricts to
+// those actions (empty means all); Reviewed, when non-nil, restricts
+// to reviewed (true) or unreviewed (false) events.
+type ListEventsFilter struct {
+	Actions  []string
+	Reviewed *bool
+	Limit    int
+}
+
+// ListEventsFiltered returns the newest events first, optionally
+// filtered by action and reviewed flag. The review queue is
+// Actions=ProposalActions + Reviewed=false: ordinary create/update/
+// archive events never match it (C2).
+func (s *Store) ListEventsFiltered(ctx context.Context, f ListEventsFilter) ([]MemoryEvent, error) {
+	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	var args []any
+	where := "WHERE 1=1"
+	if len(f.Actions) > 0 {
+		placeholders := make([]string, len(f.Actions))
+		for i, a := range f.Actions {
+			placeholders[i] = "?"
+			args = append(args, a)
+		}
+		where += " AND action IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+	if f.Reviewed != nil {
+		where += " AND reviewed = ?"
+		args = append(args, boolToInt(*f.Reviewed))
+	}
+	args = append(args, limit)
 	rows, err := s.db.SQL().QueryContext(ctx, `
 		SELECT id, memory_id, action, actor, before_text, after_text, reason, reviewed, created_at
-		FROM memory_events ORDER BY id DESC LIMIT ?`, limit)
+		FROM memory_events `+where+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("memory: list events: %w", err)
 	}
@@ -550,15 +698,16 @@ func (s *Store) MarkEventReviewed(ctx context.Context, id int64, reviewed bool) 
 	return nil
 }
 
-// RecordKeeperRun persists a finished keeper run.
+// RecordKeeperRun persists a finished keeper run, including how
+// many memories it archived (migration 0010).
 func (s *Store) RecordKeeperRun(ctx context.Context, run KeeperRun) error {
 	if run.ID == "" {
 		run.ID = newID("kr_")
 	}
 	_, err := s.db.SQL().ExecContext(ctx, `
-		INSERT INTO keeper_runs (id, mode, model, status, merged, superseded, proposals, attempts, error, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.Mode, run.Model, run.Status, run.Merged, run.Superseded, run.Proposals, run.Attempts, run.Error,
+		INSERT INTO keeper_runs (id, mode, model, status, merged, superseded, proposals, archived, attempts, error, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.Mode, run.Model, run.Status, run.Merged, run.Superseded, run.Proposals, run.Archived, run.Attempts, run.Error,
 		run.StartedAt.Format(time.RFC3339), run.FinishedAt.Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("memory: record keeper run: %w", err)
@@ -576,7 +725,7 @@ func (s *Store) ListKeeperRuns(ctx context.Context, limit int) ([]KeeperRun, err
 		limit = 200
 	}
 	rows, err := s.db.SQL().QueryContext(ctx, `
-		SELECT id, mode, model, status, merged, superseded, proposals, attempts, error, started_at, finished_at
+		SELECT id, mode, model, status, merged, superseded, proposals, archived, attempts, error, started_at, finished_at
 		FROM keeper_runs ORDER BY started_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("memory: list keeper runs: %w", err)
@@ -587,7 +736,7 @@ func (s *Store) ListKeeperRuns(ctx context.Context, limit int) ([]KeeperRun, err
 		var run KeeperRun
 		var started, finished string
 		if err := rows.Scan(&run.ID, &run.Mode, &run.Model, &run.Status, &run.Merged,
-			&run.Superseded, &run.Proposals, &run.Attempts, &run.Error, &started, &finished); err != nil {
+			&run.Superseded, &run.Proposals, &run.Archived, &run.Attempts, &run.Error, &started, &finished); err != nil {
 			return nil, fmt.Errorf("memory: scan keeper run: %w", err)
 		}
 		run.StartedAt = parseTime(started)

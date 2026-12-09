@@ -477,8 +477,11 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	results := s.Engine.Compare(r.Context(), req.Models, providers.ChatRequest{
-		Model:       "",
-		Messages:    []providers.Message{{Role: "user", Content: req.Prompt}},
+		Model: "",
+		// Shared memory, same as /v1 chat (C29): every compared
+		// model sees the same retrieved facts, so the comparison
+		// is over answers grounded in the same memory.
+		Messages:    s.memoryContextFor(r.Context(), []providers.Message{{Role: "user", Content: req.Prompt}}),
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,
 	})
