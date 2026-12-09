@@ -50,7 +50,7 @@
     chatsFromDraft: false, // true when /api/v3/chats failed and the draft copy is shown
     pendingAttachments: [], // {id, filename, mime, size} uploaded for the next send
     compare: { prompt: "", models: ["", "", ""], results: null, running: false, error: "" },
-    lastAcctTest: null, lastProvTest: null,
+    lastAcctTest: null, lastProvTest: null, lastTokenSaver: null,
     // Local auth (Auth/Sync slice): status from /api/v3/auth/status,
     // gate view while no session, live pairing token in Settings.
     auth: null, gateVisible: false, gateView: "login", gateSeed: null,
@@ -871,7 +871,9 @@
           (m.usage ? "<span>" + esc(t("usageTokens", { p: fmtNum(m.usage.prompt_tokens || 0), c: fmtNum(m.usage.completion_tokens || 0), t: fmtNum(m.usage.total_tokens || 0) })) + "</span>" : "") +
           '<button type="button" data-pin="' + esc(m.id) + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
           '<button type="button" data-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button>" +
-          '<button type="button" data-save-mem="' + esc(m.id) + '">🧠 ' + esc(t("memSaveToMemory")) + "</button></div>";
+          '<button type="button" data-speak="' + esc(m.id) + '">🔊 ' + esc(t("voiceReadAloud")) + "</button>" +
+          '<button type="button" data-save-mem="' + esc(m.id) + '">🧠 ' + esc(t("memSaveToMemory")) + "</button>" +
+          (m.tokensaver && m.tokensaver.applied ? '<span>' + esc(t("tokenStats", { n: fmtNum(m.tokensaver.saved_tokens_estimate || 0), p: m.tokensaver.saved_percent_estimate || 0 })) + "</span>" : "") + "</div>";
         html += '<div class="msg msg-ai">' + warn + label + '<div class="msg-text">' + highlight(m.content, q) + "</div>" + meta + "</div>";
       }
     });
@@ -911,6 +913,14 @@
         if (!m) return;
         el.disabled = true;
         agentPermission(m, el.getAttribute("data-agent-perm") === "allow", el.getAttribute("data-agent-scope") || "execute");
+      });
+    });
+    box.querySelectorAll("[data-speak]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var id = el.getAttribute("data-speak");
+        var m = null;
+        chat.messages.forEach(function (x) { if (x.id === id) m = x; });
+        if (m) speakText(m.content || "");
       });
     });
     box.querySelectorAll("[data-save-mem]").forEach(function (el) {
@@ -1045,6 +1055,7 @@
             if (r.meguri.account_id) aiMsg.accountName = accountNameFor(r.meguri.account_id);
             if (r.meguri.quota_percent != null) aiMsg.quotaPercent = r.meguri.quota_percent;
             aiMsg.fallback = !!r.meguri.fallback_model;
+            if (r.meguri.tokensaver) { aiMsg.tokensaver = r.meguri.tokensaver; S.lastTokenSaver = r.meguri.tokensaver; }
           }
           done();
         });
@@ -1071,6 +1082,7 @@
                   if (ev.meguri.account_id) aiMsg.accountName = accountNameFor(ev.meguri.account_id);
                   if (ev.meguri.quota_percent != null) aiMsg.quotaPercent = ev.meguri.quota_percent;
                   if (ev.meguri.usage) aiMsg.usage = ev.meguri.usage;
+                  if (ev.meguri.tokensaver) { aiMsg.tokensaver = ev.meguri.tokensaver; S.lastTokenSaver = ev.meguri.tokensaver; }
                   aiMsg.fallback = !!ev.meguri.fallback_model;
                   return;
                 }
@@ -1801,6 +1813,7 @@
       '<div class="card"><div class="row between"><span><b>' + esc(t("suggestionsTitle")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("suggestionsSub")) + '</span></span>' +
       '<label class="switch"><input type="checkbox" id="convChips"' + (S.showChips ? " checked" : "") + '><span class="tr"></span></label></div></div>' +
       '<div class="card"><h2>' + esc(t("convVoice")) + '</h2><p>' + esc(t("convVoiceSub")) + '</p>' +
+      '<div class="row"><button class="btn" type="button" id="convVoiceTest">' + esc(t("voiceTest")) + '</button></div>' +
       '<label class="fld"><span>' + esc(t("convVoice")) + '</span><select class="input" id="convVoiceSel">' +
       [["sakura", "Sakura"], ["yoru", "Yoru"], ["sora", "Sora"]].map(function (v) {
         return '<option value="' + v[0] + '"' + (S.chatVoice === v[0] ? " selected" : "") + ">" + esc(v[1]) + "</option>";
@@ -1813,6 +1826,7 @@
       S.showChips = e.target.checked; LS.set("meguri.chips", S.showChips); renderChips();
     });
     $("convVoiceSel").addEventListener("change", function (e) { S.chatVoice = e.target.value; LS.set("meguri.chatVoice", S.chatVoice); });
+    $("convVoiceTest").addEventListener("click", function () { speakText(t("greetSub")); });
     body.querySelectorAll("[data-lang]").forEach(function (b) {
       b.addEventListener("click", function () { setLang(b.getAttribute("data-lang")); });
     });
@@ -2871,17 +2885,60 @@
       "<p>" + esc(t("aboutThemeCredit")) + "</p></div>";
     body.innerHTML = html;
     $("aboutCheck").addEventListener("click", function () {
-      $("aboutCheckMsg").textContent = t("aboutCheckNote");
+      var msg = $("aboutCheckMsg");
+      msg.textContent = t("loading");
+      api("/api/v3/updates").then(function (r) {
+        if (r.error) { msg.textContent = t("updateError", { e: r.error }); return; }
+        if (!r.latest) { msg.textContent = t("updateNoRelease"); return; }
+        if (r.update_available) {
+          msg.innerHTML = esc(t("updateAvailable", { v: r.latest })) + ' — <a href="' + esc(r.url || "https://github.com/21xthSerenade/meguri/releases") + '" target="_blank" rel="noopener">GitHub Releases</a>';
+        } else {
+          msg.textContent = t("updateLatest", { v: r.current });
+        }
+      }).catch(function (err) { msg.textContent = t("updateError", { e: err.message }); });
     });
   }
   function renderTokenSaverPage(body) {
-    body.innerHTML = '<div class="card"><p class="notice info">' + esc(t("tokenNotWired")) + "</p>" +
-      '<h2>' + esc(t("tokenRtk")) + "</h2><p>" + esc(t("tokenRtkSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label></div>' +
-      "<h2 style=\"margin-top:14px\">" + esc(t("tokenCaveman")) + "</h2><p>" + esc(t("tokenCavemanSub")) + "</p>" +
+    body.innerHTML = '<div class="card"><p>' + esc(t("tokenNotWired")) + '</p><p id="tsMsg" style="font-size:13px"></p>' +
+      '<h2>' + esc(t("tokenRtk")) + "</h2><p>" + esc(t("tokenRtkSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="tsRtk"><span class="tr"></span></label></div>' +
+      "<h2 style=\"margin-top:14px\">" + esc(t("tokenCaveman")) + "</h2><p>" + esc(t("tokenCavemanSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="tsCaveman"><span class="tr"></span></label></div>' +
       '<p class="kv-label">' + esc(t("tokenCavemanLevel")) + '</p><div class="row"><div class="seg">' +
-      [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" disabled' + (n === 3 ? ' class="on"' : "") + ">" + n + "</button>"; }).join("") + "</div></div></div>" +
+      [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" data-ts-level="' + n + '">' + n + "</button>"; }).join("") + "</div></div>" +
+      '<p style="font-size:13px;color:var(--muted)">' + esc(t("tokenEstNote")) + "</p></div>" +
       '<div class="card"><h2>' + esc(t("tokenPreview")) + "</h2><p>" + esc(t("tokenPreviewNote")) + "</p>" +
-      '<div class="kv"><div class="kv-row"><span class="kv-label">−28%</span><span>19.020 → 13.720 ' + esc(t("tokens")) + "</span></div></div></div>";
+      '<div class="kv"><div class="kv-row"><span class="kv-label" id="tsPreviewPct">—</span><span id="tsPreviewTxt">—</span></div></div></div>';
+    var level = 3;
+    var drawPreview = function () {
+      var st = S.lastTokenSaver;
+      if (st && st.applied) {
+        $("tsPreviewPct").textContent = "−" + (st.saved_percent_estimate || 0) + "%";
+        $("tsPreviewTxt").textContent = t("tokenStats", { n: fmtNum(st.saved_tokens_estimate || 0), p: st.saved_percent_estimate || 0 });
+      } else {
+        $("tsPreviewPct").textContent = "−28%";
+        $("tsPreviewTxt").textContent = "19.020 → 13.720 " + t("tokens");
+      }
+    };
+    drawPreview();
+    api("/api/v3/tokensaver").then(function (r) {
+      $("tsRtk").checked = !!r.rtk_enabled;
+      $("tsCaveman").checked = !!r.caveman_enabled;
+      level = r.caveman_level || 3;
+      body.querySelectorAll("[data-ts-level]").forEach(function (b) { b.classList.toggle("on", parseInt(b.getAttribute("data-ts-level"), 10) === level); });
+    }).catch(function (err) { $("tsMsg").textContent = err.message; });
+    var save = function () {
+      apiPost("/api/v3/tokensaver", { rtk_enabled: $("tsRtk").checked, caveman_enabled: $("tsCaveman").checked, caveman_level: level }).then(function () {
+        $("tsMsg").textContent = t("tokenSaverSaved");
+      }).catch(function (err) { $("tsMsg").textContent = err.message; });
+    };
+    $("tsRtk").addEventListener("change", save);
+    $("tsCaveman").addEventListener("change", save);
+    body.querySelectorAll("[data-ts-level]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        level = parseInt(b.getAttribute("data-ts-level"), 10);
+        body.querySelectorAll("[data-ts-level]").forEach(function (x) { x.classList.toggle("on", parseInt(x.getAttribute("data-ts-level"), 10) === level); });
+        save();
+      });
+    });
   }
   function renderIntegrationsPage(body) {
     var hosts = (S.integrations && S.integrations.hosts) || [];
@@ -3178,22 +3235,117 @@
     });
   }
   function renderTranslatorPage(body) {
-    var fmts = ["OpenAI", "Claude", "Gemini", "Codex"];
-    var opts = fmts.map(function (f) { return "<option>" + esc(f) + "</option>"; }).join("");
+    var fmts = ["openai", "anthropic", "gemini", "codex"];
+    var labels = { openai: "OpenAI", anthropic: "Claude", gemini: "Gemini", codex: "Codex" };
+    var opts = function (sel) {
+      return fmts.map(function (f) { return "<option value=\"" + f + "\"" + (f === sel ? " selected" : "") + ">" + esc(labels[f]) + "</option>"; }).join("");
+    };
     body.innerHTML = '<div class="card"><p>' + esc(t("translatorSub")) + "</p><p class=\"notice info\">" + esc(t("translatorNotWired")) + "</p>" +
-      '<label class="fld"><span>' + esc(t("translatorFrom")) + '</span><select class="input" disabled>' + opts + "</select></label>" +
-      '<label class="fld" style="margin-top:12px"><span>' + esc(t("translatorTo")) + '</span><select class="input" disabled>' + opts + "</select></label>" +
-      '<p style="margin-top:12px">' + esc(t("translatorLocal")) + "</p></div>" +
-      '<div class="card"><h2>' + esc(t("translatorAuto")) + "</h2><p>" + esc(t("translatorAutoSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label></div></div>';
+      '<label class="fld"><span>' + esc(t("translatorFrom")) + '</span><select class="input" id="trFrom">' + opts("anthropic") + "</select></label>" +
+      '<label class="fld" style="margin-top:12px"><span>' + esc(t("translatorTo")) + '</span><select class="input" id="trTo">' + opts("openai") + "</select></label>" +
+      '<p style="margin-top:12px">' + esc(t("translatorLocal")) + '</p><p id="trMsg" style="font-size:13px"></p></div>' +
+      '<div class="card"><h2>' + esc(t("translatorAuto")) + "</h2><p>" + esc(t("translatorAutoSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="trAuto"><span class="tr"></span></label></div></div>' +
+      '<div class="card"><h2>' + esc(t("translatorTestTitle")) + '</h2><textarea id="trInput" class="input" rows="4" placeholder="' + esc(t("translatorTestPh")) + '"></textarea>' +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="trRun">' + esc(t("translatorRun")) + '</button></div>' +
+      '<h2 style="margin-top:14px">' + esc(t("translatorResult")) + '</h2><pre id="trOut" class="msg-text" style="white-space:pre-wrap;word-break:break-word"></pre></div>';
+    api("/api/v3/translator/settings").then(function (r) {
+      $("trAuto").checked = !!r.auto;
+      $("trFrom").value = r.from || "anthropic";
+      $("trTo").value = r.to || "openai";
+    }).catch(function () {});
+    var saveSettings = function () {
+      apiPost("/api/v3/translator/settings", { auto: $("trAuto").checked, from: $("trFrom").value, to: $("trTo").value }).then(function () {
+        $("trMsg").textContent = t("translatorSaved");
+      }).catch(function (err) { $("trMsg").textContent = err.message; });
+    };
+    $("trAuto").addEventListener("change", saveSettings);
+    $("trFrom").addEventListener("change", saveSettings);
+    $("trTo").addEventListener("change", saveSettings);
+    $("trRun").addEventListener("click", function () {
+      var raw = $("trInput").value.trim();
+      if (!raw) { $("trOut").textContent = ""; return; }
+      var parsed;
+      try { parsed = JSON.parse(raw); } catch (e) { $("trOut").textContent = e.message; return; }
+      apiPost("/api/v3/translator/translate", { from: $("trFrom").value, to: $("trTo").value, body: parsed }).then(function (r) {
+        $("trOut").textContent = JSON.stringify(r.body, null, 2);
+      }).catch(function (err) { $("trOut").textContent = err.message; });
+    });
   }
   function renderProxyPage(body) {
     body.innerHTML = '<div class="card"><h2>' + esc(t("proxyPools")) + "</h2><p>" + esc(t("proxyPoolsSub")) + "</p>" +
-      '<div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label><span>' + esc(t("off")) + "</span></div>" +
-      '<p class="notice">⚠ ' + esc(t("proxyRisk")) + "</p></div>" +
-      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + "</p>" +
-      '<div class="row"><label class="switch"><input type="checkbox" disabled><span class="tr"></span></label><span>' + esc(t("off")) + "</span></div>" +
-      '<p class="notice">⚠ ' + esc(t("mitmRisk")) + "</p></div>" +
+      '<p class="notice">⚠ ' + esc(t("proxyRisk")) + "</p>" +
+      '<div class="row"><label class="switch"><input type="checkbox" id="pxEnabled"><span class="tr"></span></label><span id="pxState"></span></div>' +
+      '<p class="kv-label" style="margin-top:12px">' + esc(t("proxyMode")) + '</p><div class="row"><div class="seg">' +
+      '<button type="button" data-px-mode="sequential">' + esc(t("proxySeq")) + '</button>' +
+      '<button type="button" data-px-mode="random">' + esc(t("proxyRand")) + "</button></div></div>" +
+      '<div id="pxPools" style="margin-top:12px"></div>' +
+      '<div class="row" style="margin-top:10px"><input class="input" id="pxName" type="text" placeholder="' + esc(t("proxyNamePh")) + '" style="flex:1;min-width:120px">' +
+      '<input class="input" id="pxUrl" type="text" placeholder="' + esc(t("proxyUrlPh")) + '" style="flex:2;min-width:160px">' +
+      '<button class="btn" type="button" id="pxAdd">' + esc(t("proxyAdd")) + "</button></div>" +
+      '<p id="pxMsg" style="font-size:13px"></p></div>' +
+      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + '</p><p><span class="pill mut">' + esc(t("mitmUnavailable")) + "</span></p>" +
+      '<p class="notice">⚠ ' + esc(t("mitmUnavailableNote")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("tunnelTitle")) + "</h2><p><span class=\"pill mut\">" + esc(t("tunnelUnavailable")) + "</span></p>" +
+      '<p id="tnNote">' + esc(t("tunnelUnavailableNote")) + "</p></div>" +
       '<div class="card"><p>' + esc(t("proxyOffNote")) + "</p></div>";
+    var cfg = { enabled: false, mode: "sequential", pools: [] };
+    var draw = function () {
+      $("pxEnabled").checked = !!cfg.enabled;
+      $("pxState").textContent = cfg.enabled ? t("on") : t("off");
+      body.querySelectorAll("[data-px-mode]").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-px-mode") === (cfg.mode || "sequential")); });
+      var box = $("pxPools");
+      if (!cfg.pools.length) { box.innerHTML = "<p>" + esc(t("proxyNoPools")) + "</p>"; return; }
+      box.innerHTML = cfg.pools.map(function (pl, i) {
+        return '<div class="kv-row"><span class="kv-label">' + esc(pl.name || pl.url) + '</span><span>' + esc(pl.url) + ' · ' + esc(pl.enabled ? t("on") : t("off")) + '</span>' +
+          '<span><button class="btn small" type="button" data-px-test="' + i + '">' + esc(t("proxyTest")) + '</button> ' +
+          '<button class="btn small" type="button" data-px-toggle="' + i + '">' + esc(pl.enabled ? t("off") : t("on")) + '</button> ' +
+          '<button class="btn small danger" type="button" data-px-del="' + i + '">' + esc(t("proxyDelete")) + "</button></span></div>";
+      }).join("");
+      box.querySelectorAll("[data-px-test]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var pl = cfg.pools[parseInt(b.getAttribute("data-px-test"), 10)];
+          $("pxMsg").textContent = t("loading");
+          apiPost("/api/v3/proxy/test", { url: pl.url }).then(function (r) {
+            $("pxMsg").textContent = r.ok ? t("proxyTestOk", { n: r.status }) : t("proxyTestFail", { e: r.error || ("HTTP " + r.status) });
+          }).catch(function (err) { $("pxMsg").textContent = t("proxyTestFail", { e: err.message }); });
+        });
+      });
+      box.querySelectorAll("[data-px-toggle]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var pl = cfg.pools[parseInt(b.getAttribute("data-px-toggle"), 10)];
+          pl.enabled = !pl.enabled; save();
+        });
+      });
+      box.querySelectorAll("[data-px-del]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          cfg.pools.splice(parseInt(b.getAttribute("data-px-del"), 10), 1); save();
+        });
+      });
+    };
+    var save = function () {
+      apiPost("/api/v3/proxy", cfg).then(function (r) {
+        cfg = { enabled: !!r.enabled, mode: r.mode || "sequential", pools: r.pools || [] };
+        $("pxMsg").textContent = t("proxySaved"); draw();
+      }).catch(function (err) { $("pxMsg").textContent = err.message; });
+    };
+    api("/api/v3/proxy").then(function (r) {
+      cfg = { enabled: !!r.enabled, mode: r.mode || "sequential", pools: r.pools || [] };
+      draw();
+    }).catch(function (err) { $("pxMsg").textContent = err.message; });
+    api("/api/v3/tunnel").then(function (r) {
+      if (r.reason) $("tnNote").textContent = r.reason;
+    }).catch(function () {});
+    $("pxEnabled").addEventListener("change", function () { cfg.enabled = $("pxEnabled").checked; save(); });
+    body.querySelectorAll("[data-px-mode]").forEach(function (b) {
+      b.addEventListener("click", function () { cfg.mode = b.getAttribute("data-px-mode"); save(); });
+    });
+    $("pxAdd").addEventListener("click", function () {
+      var url = $("pxUrl").value.trim();
+      if (!url) return;
+      cfg.pools.push({ name: $("pxName").value.trim() || url, url: url, enabled: true });
+      $("pxName").value = ""; $("pxUrl").value = "";
+      save();
+    });
   }
 
   /* ---------------- drawer / events / boot ---------------- */
@@ -3266,6 +3418,8 @@
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
     });
     $("btnSend").addEventListener("click", sendMessage);
+    var micBtn = $("btnMic");
+    if (micBtn) micBtn.addEventListener("click", function () { startDictation(micBtn); });
     $("btnAgent").addEventListener("click", function () {
       var chat = activeChat();
       if (!chat) { newChat(false); chat = activeChat(); }
