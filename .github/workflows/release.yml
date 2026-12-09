@@ -1,0 +1,177 @@
+# Build the Meguri Go binary for every platform the npm wrapper installs,
+# and publish the archives as a GitHub Release.
+#
+# Triggered by pushing a tag like v0.3.1 (tags are created by the release
+# coordinator, never by a slice commit). The npm wrapper
+# (npm install -g meguri) downloads these exact assets, so the asset names
+# here MUST stay in sync with npm/lib/download.js `assetName`:
+#   meguri_<version>_<platform>_<arch>.tar.gz   (linux, darwin, android)
+#   meguri_<version>_<platform>_<arch>.zip      (windows)
+# plus SHA256SUMS.txt, which the wrapper refuses to install without.
+#
+# The version baked into the binary comes from the Go source
+# (cmd/meguri/main.go `version`, internal/app `Version`), NOT from the tag:
+# bump the source version in the release slice, then tag the same number.
+# The workflow fails fast if the tag and the source version disagree.
+#
+# History (honest): the v0.3.0 workflow failed on Windows because
+# `npm test` used a shell glob ("npm/test/*.test.js") that PowerShell
+# does not expand (CI run 48321385321, job test windows-latest).
+# The workflow was then deleted from master (fac43c2). This file is
+# the restored, fixed version for v0.3.1: the npm test script is an
+# explicit file path (no shell glob), and the test job builds and runs
+# the binary with the correct per-OS executable name.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  # Prove the wrapper and the binary actually run on Windows and macOS:
+  # `go test` proves the Go code, `npm test` exercises the Windows .zip
+  # extract path, and a locally built binary proves `meguri -version`
+  # runs on each OS. This job runs on every tag push, before the release
+  # job publishes anything.
+  test:
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: go test
+        run: go test -count=1 ./...
+
+      - name: npm test (wrapper incl. Windows .zip extract)
+        run: npm test
+
+      - name: Build the binary for this OS and run it
+        shell: bash
+        run: |
+          BIN="meguri-test"
+          if [ "$RUNNER_OS" = "Windows" ]; then BIN="meguri-test.exe"; fi
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$BIN" ./cmd/meguri
+          ./"$BIN" -version
+
+      - name: npm pack contains the wrapper
+        shell: bash
+        run: |
+          npm pack
+          tar -tzf meguri-*.tgz | grep -E 'package/npm/(lib/download\.js|run\.js|install\.js)$'
+
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
+            archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            archive: zip
+          - goos: windows
+            goarch: arm64
+            archive: zip
+          # Android arm64: the Termux binary. Go's android target needs no
+          # NDK for a pure-Go build (modernc.org/sqlite, no cgo).
+          - goos: android
+            goarch: arm64
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Check the tag matches the version in the Go source
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          SRC="$(grep -E '^const version = ' cmd/meguri/main.go | sed -E 's/.*"([^"]+)".*/\1/')"
+          APP="$(grep -E '^const Version = ' internal/app/version.go | sed -E 's/.*"v?([^"]+)".*/\1/')"
+          echo "tag=$TAG main.go=$SRC app.Version=$APP"
+          test "$TAG" = "$SRC" || { echo "tag v$TAG does not match cmd/meguri/main.go version $SRC"; exit 1; }
+          test "$TAG" = "$APP" || { echo "tag v$TAG does not match internal/app Version $APP"; exit 1; }
+
+      - name: Build
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          BIN="meguri"
+          test "${{ matrix.goos }}" = "windows" && BIN="meguri.exe"
+          go build -trimpath -ldflags "-s -w" -o "$BIN" ./cmd/meguri
+          # Sanity: only the native linux/amd64 binary can actually run here.
+          if test "${{ matrix.goos }}" = "linux" && test "${{ matrix.goarch }}" = "amd64"; then
+            "./$BIN" -version
+          fi
+          mkdir -p dist
+          if test "${{ matrix.archive }}" = "zip"; then
+            zip -j "dist/meguri_${GITHUB_REF_NAME#v}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" "$BIN"
+          else
+            tar -czf "dist/meguri_${GITHUB_REF_NAME#v}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz" "$BIN"
+          fi
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: meguri-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and release notes
+        run: |
+          cd dist
+          sha256sum meguri_* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -la
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/meguri_*
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

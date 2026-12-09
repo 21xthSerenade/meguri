@@ -4,6 +4,83 @@ All notable changes to Meguri are documented here, newest version on top.
 Releases are made step by step, one version one release/tag, following
 semantic versioning.
 
+## [0.3.1] — 2026-12-09 (branch `fix/v0.3.1-spec`, not released yet)
+
+Spec-compliance fix release: the code is brought back in line with
+GOAL.md, the mobile mockup, and the pre-coding checklist. No new
+features outside the spec were added; MCP was removed entirely
+(it was never in the spec, goal, or mockup).
+
+### Fixed (spec deviations, 66 items from `v030-spec-deviation-2026-12-09.md`)
+
+- UI: desktop rail 76px starting collapsed, click-outside closes the
+  sidebar, real account in the sidebar footer, folders + search,
+  quota warning survives reload, per-chat model picker, topbar
+  transparent, glass only on the Settings panel / open drawer,
+  theme builder dark variant + background image + export/import.
+- Provider/quota/pricing: dashboard reports 65 providers, account
+  PATCH (enabled/nickname/default model/thinking/Round Robin order),
+  Round Robin saved in DB, Smart Combos runnable, live quota and
+  live price from OpenRouter, manual limit/price override, 6-hour
+  model sync.
+- Memory/keeper: importance 1-5 converts to 0-1 (save-to-memory no
+  longer 400s), keeper rules are proposal-only, keeper schedule,
+  extractor reads the AI reply too.
+- Agent Mode: real git commit/branch, real PRs + issue reading,
+  structured tool calling, usage recorded once.
+- Auth/sync: pair token auto-regenerates on expiry, password change
+  re-encrypts local backups, attachments travel in snapshots, orphan
+  uploads cleaned up after 24h.
+- Dead code: pre-revamp leftovers unreachable from prod and tests
+  removed (6 files, 17 dead functions); the v0.2.1 CLI/serve/config
+  are KEPT because `meguri chat` autostart and serve3 still use them.
+
+### Fixed (release, re-audit bugs B1-B3, B5)
+
+- B1: `npm test` no longer uses a shell glob. The v0.3.0 workflow
+  failed on Windows (CI run 48321385321, job test windows-latest)
+  because PowerShell does not expand `npm/test/*.test.js`; the
+  script is now the explicit file `node --test
+  npm/test/download.test.js` (11/11 pass on Linux; the directory
+  form `node --test npm/test/` was tried first and fails on Node 24
+  with MODULE_NOT_FOUND, so the explicit file is the fix).
+- B3: the release workflow was deleted from master in `fac43c2`
+  and is restored here, fixed: the test job builds and runs the
+  binary with the correct per-OS executable name (`.exe` on
+  Windows), and also runs `go test ./...`.
+- B2: there is still no GitHub Release for v0.3.0, so `npm install
+  -g meguri` still cannot install a binary. A v0.3.1 release has
+  NOT been published yet: this branch is unpushed, untagged, and
+  the workflow has not run on CI (it cannot be run from the VM;
+  it runs on the v0.3.1 tag push).
+- B5: this changelog no longer claims the workflow "has not run
+  yet" for v0.3.0. It ran once (run 48321385321) and failed on the
+  Windows test; see the correction in the 0.3.0 section below.
+- Manual release: `scripts/release.sh <version>` builds the 7
+  binaries and SHA256SUMS.txt locally and prints the publish
+  command; it never pushes, tags, or publishes by itself.
+
+### Removed
+
+- MCP server (`meguri mcp`, stdio JSON-RPC, tools/list + tools/call):
+  not in the spec, goal, or mockup. Agent Mode internal tools
+  (read/write/run/fetch) are unchanged.
+
+### Still open in v0.3.1 (honest gaps)
+
+- Format Translator, RTK Token Saver + Caveman: UI pages exist but
+  are still not wired to a backend. They are in the spec and must
+  be implemented before v0.3.1 is called complete; the mockup
+  (Hemat Token + Format Translator pages) is the reference.
+- Proxy Pools / MITM Bridge / Tunnel / Cloud Sync / Voice / in-app
+  update check: still UI-only or labelled, not implemented. MITM
+  will not be implemented (no safe implementation); it needs an
+  honest "not available" label.
+- Windows/macOS/Android binaries have still never actually run;
+  LAN sync between two phones, keeper rotation and the memory
+  extractor with a real provider account, and compare/attach
+  end-to-end in a real browser are still unproven live.
+
 ## [0.3.0] — 2026-12-09
 
 Core Go revamp, from v0.2.1, on branch `revamp/v0.3.0-core`.
@@ -40,9 +117,12 @@ CHANGELOG commit).
   archives + `SHA256SUMS.txt` use exactly the workflow's asset
   names; the tag-vs-source version check passes (tag 0.3.0 =
   `cmd/meguri/main.go` `0.3.0` = `internal/app` `v0.3.0`).
-- Still open at release time: the workflow itself has not run yet
-  (it runs on the `v0.3.0` tag push) and the package has not been
-  published to npm.
+- Correction (2026-12-09): the workflow DID run once, on the v0.3.0
+  tag push (CI run 48321385321), and FAILED on the Windows test job
+  (`npm test` shell glob, bug B1). No GitHub Release v0.3.0 was ever
+  published, and the workflow was then deleted from master in
+  `fac43c2`. It is restored, fixed, in v0.3.1 (see above). The npm
+  package has still not been published.
 
 ### Added (keeper, memory auto-write, backup, pairing, git hosts, Gap 6, v0.3.0)
 
@@ -527,24 +607,17 @@ CHANGELOG commit).
   SQLite; the Terminal Chat CLI keeps working as a thin client
   over the same local server.
 
-### Release status — all honest gaps closed (Gap 1–7)
+### Release status — corrected 2026-12-09 (v0.3.1)
 
-- Every gap listed here before Gap 1 is now closed: loopback-only
-  (Gap 3, `--allow-lan`), Windows `.zip` extract (Gap 4, tested;
-  the PowerShell fallback is covered by the CI test job), macOS /
-  Windows / Android binaries (built; run proof for macOS/Windows
-  comes from the CI test job on the tag push), model comparison,
-  file attachments and chat persistence (Gap 5), Keeper rotation
-  and front-AI memory auto-write (Gap 6), npm publish prep and
-  release workflow validation (Gap 7).
-- Still honestly open at release time: the npm package has NOT been
-  published (Arief's step, after the tag); the GitHub Release
-  workflow has not run yet (it runs on the `v0.3.0` tag push) — the
-  7 release binaries exist only once that run finishes, so check
-  https://github.com/21xthSerenade/meguri/releases before claiming
-  them; no real `npm install -g meguri` from the public registry has
-  been run. Agent Mode still has no real browser (fetch_page only
-  GETs public pages).
+- Correction: the "all honest gaps closed" claim above was wrong.
+  The v0.3.0 release workflow ran once (run 48321385321) and FAILED
+  on the Windows test job (npm test shell glob); no GitHub Release
+  v0.3.0 was published, so the 7 release binaries never existed.
+  The workflow was then deleted from master (`fac43c2`) and is
+  restored, fixed, in v0.3.1. The npm package has still NOT been
+  published. The spec-deviation audit (`v030-spec-deviation`) found
+  66 deviations after v0.3.0; most are fixed in v0.3.1, with the
+  remaining honest gaps listed in the [0.3.1] section at the top.
 
 ## [0.2.1] — 2026-12-01
 

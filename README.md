@@ -65,7 +65,7 @@ compile step on your machine, and no Node runtime runs while Meguri runs.
 
 ```sh
 npm install -g meguri
-meguri -version   # prints: meguri 0.3.0
+meguri -version   # prints: meguri 0.3.1
 ```
 
 The npm package is a thin wrapper: it downloads the prebuilt binary for
@@ -79,16 +79,16 @@ On Termux the wrapper picks the Android arm64 binary automatically; set
 **Go** (if you have a Go toolchain):
 
 ```sh
-go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.0
+go install github.com/21xthSerenade/meguri/cmd/meguri@v0.3.1
 ```
 
-**Direct download:** grab the `meguri_0.3.0_<os>_<arch>.tar.gz`
+**Direct download:** grab the `meguri_0.3.1_<os>_<arch>.tar.gz`
 (`.zip` on Windows) and `SHA256SUMS.txt` from
 [GitHub Releases](https://github.com/21xthSerenade/meguri/releases),
 verify the checksum (`sha256sum -c SHA256SUMS.txt`), unpack it, and put
 the `meguri` binary on your `PATH`.
 
-Then start it — v0.3.0 runs with `serve3`:
+Then start it — v0.3.1 runs with `serve3`:
 
 ```sh
 meguri serve3
@@ -369,13 +369,14 @@ and dashboard never change.
 
 ## Roadmap
 
-Not built yet — noted here so nobody mistakes the dashboard labels for
-features: **Round Robin** combos (rotate across models instead of
-falling back), **Smart Router** (pick a provider by cost or latency),
-**Fusion** (combine several models' answers), and **free-tier
-providers** (Gemini CLI / Code Assist surface, OpenRouter, Ollama and
-friends). v4 ships Fallback combos only; v0.2.1 adds OAuth Connections
-(Claude Code + Gemini) on top.
+v0.3.0 shipped the revamp (serve3 + chat UI, 65 providers, memory +
+keeper, Agent Mode, local auth + pairing, chat persistence, compare,
+attachments). v0.3.1 fixes the spec deviations found after v0.3.0
+and restores the fixed release workflow. Still not built: Format
+Translator backend, RTK Token Saver + Caveman backend, Proxy Pools,
+Cloud Sync / Tunnel, voice input/read aloud, in-app update check —
+the dashboard labels for these say so honestly instead of claiming
+they work. MCP was removed in v0.3.1: it was never in the spec.
 
 ## Development
 

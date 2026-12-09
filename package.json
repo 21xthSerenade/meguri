@@ -48,5 +48,5 @@
     "postinstall": "node npm/install.js",
     "test": "node --test npm/test/download.test.js"
   },
-  "version": "0.3.0"
+  "version": "0.3.1"
 }
