@@ -74,6 +74,23 @@ func TestSyncSuccessCachesAndDiffs(t *testing.T) {
 	}
 }
 
+// A failed sync with no cache yet must persist the static fallback
+// list, or the models table stays empty for that provider forever
+// (every fetch fails without a key) and pricing upserts for its
+// models fail their FOREIGN KEY check.
+func TestSyncFailurePersistsStaticWhenNoCache(t *testing.T) {
+	svc := modelsync.NewService(modelsync.NewMemoryStore())
+	failing := &fakeProvider{id: "p3", err: errors.New("no API key configured")}
+	res := svc.Sync(context.Background(), failing, staticFallback)
+	if res.Err == nil || !res.FromCache || len(res.Models) != 2 {
+		t.Fatalf("res = %+v, want fetch error + static 2 models", res)
+	}
+	cached, ok, err := svc.Cached(context.Background(), "p3")
+	if err != nil || !ok || len(cached.Models) != 2 {
+		t.Fatalf("cached = %v ok=%v err=%v, want static 2 models persisted", cached.Models, ok, err)
+	}
+}
+
 func TestSyncFailureFallsBackToCacheThenStatic(t *testing.T) {
 	svc := modelsync.NewService(modelsync.NewMemoryStore())
 	failing := &fakeProvider{id: "p2", err: errors.New("network down")}

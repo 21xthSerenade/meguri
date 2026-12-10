@@ -11,6 +11,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/budget"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/db"
+	"github.com/21xthSerenade/meguri/internal/modelsync"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/quota"
@@ -117,6 +118,56 @@ func addAccount(t *testing.T, svc *accounts.Service, id, provider string) {
 	_, err := svc.Add(context.Background(), db.ProviderAccount{ID: id, ProviderID: provider, Name: id}, "sk-"+id)
 	if err != nil {
 		t.Fatalf("add %s: %v", id, err)
+	}
+}
+
+// A provider with no account and no credential must not get a live
+// discovery call at all: without a key the call can only fail, and
+// on a fresh start that meant 65 doomed attempts flooding the log.
+// The static list is served (and persisted) instead.
+type noKeyBackend struct {
+	discoverCalls int32
+}
+
+func (b *noKeyBackend) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
+	return providers.ChatResponse{}, errors.New("no credential")
+}
+func (b *noKeyBackend) ChatStream(ctx context.Context, req providers.ChatRequest, fn func(providers.StreamChunk) error) error {
+	return errors.New("no credential")
+}
+func (b *noKeyBackend) DiscoverModels(ctx context.Context) ([]providers.ModelInfo, error) {
+	atomic.AddInt32(&b.discoverCalls, 1)
+	return nil, errors.New("no API key configured")
+}
+func (b *noKeyBackend) Test(ctx context.Context) error { return errors.New("no credential") }
+func (b *noKeyBackend) HasCredential() bool            { return false }
+
+func TestEngineSyncModelsSkipsKeylessProviders(t *testing.T) {
+	eng, _, _, _, _ := testSetup(t, map[string]*fakeBackend{})
+	be := &noKeyBackend{}
+	reg := providers.NewRegistry()
+	meta := providers.Metadata{ID: "nokey", Name: "NoKey", Tier: providers.TierFree, Auth: providers.AuthAPIKey}
+	static := []providers.ModelInfo{{ID: "static-1", Capabilities: []providers.Capability{providers.CapChat}}}
+	_ = reg.Register("nokey", func(cfg providers.Config) (providers.Provider, error) {
+		return providers.NewBase(meta, static, be), nil
+	})
+	eng.ModelSync = modelsync.NewService(modelsync.NewMemoryStore())
+	eng.Registry = reg
+	results := eng.SyncModels(context.Background())
+	res, ok := results["nokey"]
+	if !ok {
+		t.Fatal("no result for nokey provider")
+	}
+	if be.discoverCalls != 0 {
+		t.Fatalf("DiscoverModels called %d times, want 0 (no account, no credential)", be.discoverCalls)
+	}
+	if res.Err != nil || !res.FromCache || len(res.Models) != 1 || res.Models[0].ID != "static-1" {
+		t.Fatalf("res = %+v, want static list from cache, no error", res)
+	}
+	// The static list was persisted, so the models table has a row.
+	cached, ok, err := eng.ModelSync.Cached(context.Background(), "nokey")
+	if err != nil || !ok || len(cached.Models) != 1 {
+		t.Fatalf("cached = %v ok=%v err=%v, want static list persisted", cached.Models, ok, err)
 	}
 }
 

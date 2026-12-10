@@ -566,6 +566,12 @@ func (b *Base) SetModels(models []ModelInfo) {
 	b.models = append([]ModelInfo(nil), models...)
 }
 
+// HasCredential reports whether any credential is configured for this
+// provider (API key, OAuth token function, or a backend that needs
+// none). Model sync uses it to skip providers that cannot possibly
+// answer a live discovery call instead of firing a doomed request.
+func (b *Base) HasCredential() bool { return b.backend.HasCredential() }
+
 // DiscoverModels asks the upstream for its current model list. It does
 // not change the provider's list; the caller (modelsync) decides.
 func (b *Base) DiscoverModels(ctx context.Context) ([]ModelInfo, error) {

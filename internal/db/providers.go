@@ -59,6 +59,35 @@ func (d *DB) CreateProvider(ctx context.Context, p Provider) error {
 	return nil
 }
 
+// UpsertProvider inserts a provider row or refreshes the stored
+// registration (name/tier/auth/base URL/enabled) when it already
+// exists. Startup seeds every registry provider through this so the
+// providers table is never empty: models.model_id REFERENCES
+// models(id) and models.provider_id REFERENCES providers(id), so
+// without a provider row no model row — and therefore no price row —
+// can ever be stored (FOREIGN KEY constraint failed on a fresh DB).
+func (d *DB) UpsertProvider(ctx context.Context, p Provider) error {
+	if p.ID == "" || p.Name == "" {
+		return errors.New("db: provider id and name are required")
+	}
+	if p.CustomHeaders == "" {
+		p.CustomHeaders = "{}"
+	}
+	now := nowUTC()
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO providers (id, name, tier, auth_kind, base_url, custom_endpoint, custom_headers, enabled, thinking_level, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name,
+			tier = excluded.tier, auth_kind = excluded.auth_kind,
+			base_url = excluded.base_url, enabled = excluded.enabled,
+			updated_at = excluded.updated_at`,
+		p.ID, p.Name, p.Tier, p.AuthKind, p.BaseURL, p.CustomEndpoint, p.CustomHeaders, boolToInt(p.Enabled), p.ThinkingLevel, now, now)
+	if err != nil {
+		return fmt.Errorf("db: upsert provider %q: %w", p.ID, err)
+	}
+	return nil
+}
+
 // GetProvider returns one provider by id, or sql.ErrNoRows.
 func (d *DB) GetProvider(ctx context.Context, id string) (Provider, error) {
 	var p Provider

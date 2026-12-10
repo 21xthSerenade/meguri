@@ -104,6 +104,12 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	if err := a.Start(ctx); err != nil {
 		log.Fatalf("app start: %v", err)
 	}
+	// Seed the providers table from the registry (FK root for the
+	// models -> model_pricing chain). Without this the table stays
+	// empty on a fresh start and no model or price row can ever be
+	// stored. Idempotent; user edits to a provider row survive
+	// because UpsertProvider only refreshes registration fields.
+	seedRegistryProviders(ctx, a, providers.DefaultRegistry())
 
 	// 3. Device key (encrypts API keys / OAuth tokens at rest).
 	deviceKey, err := crypto.LoadOrCreateDeviceKey(filepath.Join(paths.DataDir, "device.key"))
@@ -223,6 +229,11 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	// live quota refresh, so new models/prices appear without a
 	// restart and providers without accounts get synced too.
 	go func() {
+		// Let the "listening" line land first: the first round used
+		// to start instantly and flood the foreground terminal with
+		// a wall of sync warnings before the user ever saw the
+		// server was up, which looked like startup was stuck.
+		time.Sleep(10 * time.Second)
 		runBackgroundSyncs(a, engine, accts, tracker)
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()

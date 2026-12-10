@@ -14,6 +14,10 @@ type SyncResult struct {
 	Updated int
 	// Unknown counts models whose price is still unknown after the run.
 	Unknown int
+	// Skipped counts models whose price could not be stored (e.g. a
+	// database error for that one model). A single bad model no
+	// longer aborts the whole provider's sync.
+	Skipped int
 	// CheckedAt is when the official source was consulted.
 	CheckedAt time.Time
 	// Err is the fetch error, if the source could not be reached at all.
@@ -65,16 +69,27 @@ func (s *Service) Sync(ctx context.Context, providerID string) SyncResult {
 		res.Err = err
 		return res
 	}
+	var firstSaveErr error
 	for _, mp := range prices {
 		if _, manual := s.ManualPrice(providerID, mp.ModelID); manual {
 			res.Updated++
 			continue
 		}
 		if err := s.store.SavePrice(ctx, providerID, mp.ModelID, mp.Price); err != nil {
-			res.Err = err
-			return res
+			// One model failing to store (bad row, transient DB
+			// error) must not throw away the other models' prices.
+			// Skip it, count it, and only report an error when
+			// nothing at all was stored.
+			res.Skipped++
+			if firstSaveErr == nil {
+				firstSaveErr = err
+			}
+			continue
 		}
 		res.Updated++
+	}
+	if res.Updated == 0 && firstSaveErr != nil {
+		res.Err = firstSaveErr
 	}
 	return res
 }

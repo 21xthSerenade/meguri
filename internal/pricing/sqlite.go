@@ -53,6 +53,22 @@ func (s *SQLiteStore) SavePrice(ctx context.Context, providerID, modelID string,
 	if !p.Known {
 		return errors.New("pricing: refusing to store an unknown price")
 	}
+	// model_pricing.model_id REFERENCES models(id): a price for a
+	// model with no row in the models table fails with FOREIGN KEY
+	// constraint failed. That used to happen on every fresh start —
+	// model sync never persisted a row for providers whose live
+	// fetch fails, while the price source (e.g. OpenRouter's public
+	// models API) still returned prices for those models. Ensure a
+	// minimal model row first; the next model sync enriches it.
+	key := priceKey(providerID, modelID)
+	if _, err := s.DB.GetModel(ctx, key); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := s.DB.UpsertModel(ctx, db.Model{ID: key, ProviderID: providerID, Name: modelID}); err != nil {
+			return err
+		}
+	}
 	return s.DB.UpsertPricing(ctx, db.ModelPricing{
 		ModelID:          priceKey(providerID, modelID),
 		InputPer1M:       p.Input,

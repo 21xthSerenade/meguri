@@ -74,22 +74,49 @@ func loadPersistedProviderSettings(ctx context.Context, a *app.App, engine *rout
 // model sync for every provider (including ones with no account),
 // live price refresh, and live quota refresh where a provider
 // exposes a quota endpoint. Failures are logged, never fatal.
+//
+// Log discipline (startup "mentok" fix, 2026-12-10): this used to log
+// one JSON warning per failed provider, twice (once in the engine,
+// once here) — 130 lines on a fresh start with no accounts, burying
+// the "listening" line and looking like startup was stuck. Now a
+// round logs exactly ONE summary line; per-provider failures are
+// Debug-level only. Price refresh in the background covers API and
+// manual sources only: human pricing pages can never yield a price,
+// so GETting ~40 of them every startup only burned minutes and
+// logged 404/403 warnings. A manual refresh still checks them.
 func runBackgroundSyncs(a *app.App, engine *router.Engine, accts *accounts.Service, tracker *quota.Tracker) {
 	syncCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	modelOK, modelFailed, modelSkipped, modelSaveFailed := 0, 0, 0, 0
 	for providerID, res := range engine.SyncModels(syncCtx) {
 		if res.Err != nil {
-			a.Logger.Warn("model sync failed", observability.F("provider", providerID), observability.F("err", res.Err))
+			modelFailed++
+			a.Logger.Debug("model sync failed", observability.F("provider", providerID), observability.F("err", res.Err))
+		} else if res.FromCache {
+			modelSkipped++
 		} else {
-			a.Logger.Info("model sync ok", observability.F("provider", providerID),
-				observability.F("added", len(res.Diff.Added)), observability.F("removed", len(res.Diff.Removed)))
+			modelOK++
+		}
+		if res.SaveErr != nil {
+			modelSaveFailed++
+			a.Logger.Warn("model sync list could not be saved", observability.F("provider", providerID), observability.F("err", res.SaveErr))
 		}
 	}
-	for _, res := range engine.RefreshPrices(syncCtx) {
+	priceUpdated, priceUnknown, priceFailed, priceSkipped := 0, 0, 0, 0
+	for _, res := range engine.Pricing.RefreshAPIsOnly(syncCtx) {
+		priceUpdated += res.Updated
+		priceUnknown += res.Unknown
+		priceSkipped += res.Skipped
 		if res.Err != nil {
-			a.Logger.Warn("price refresh failed", observability.F("provider", res.ProviderID), observability.F("err", res.Err))
+			priceFailed++
+			a.Logger.Debug("price refresh failed", observability.F("provider", res.ProviderID), observability.F("err", res.Err))
 		}
 	}
+	a.Logger.Info("background sync done",
+		observability.F("models_live", modelOK), observability.F("models_cached", modelSkipped),
+		observability.F("models_failed", modelFailed), observability.F("models_save_failed", modelSaveFailed),
+		observability.F("prices_updated", priceUpdated), observability.F("prices_unknown", priceUnknown),
+		observability.F("prices_failed", priceFailed), observability.F("prices_skipped", priceSkipped))
 	refreshLiveQuotas(syncCtx, a, accts, tracker)
 }
 

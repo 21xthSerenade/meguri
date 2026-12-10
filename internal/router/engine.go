@@ -495,7 +495,10 @@ func (e *Engine) SyncModels(ctx context.Context) map[string]modelsync.Result {
 		}
 		results[providerID] = res
 		if res.Err != nil {
-			e.Logger.Warn("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+			e.Logger.Debug("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+		}
+		if res.SaveErr != nil {
+			e.Logger.Warn("model sync list could not be saved", observability.F("provider", providerID), observability.F("err", res.SaveErr))
 		}
 	}
 	if e.Registry != nil {
@@ -507,10 +510,32 @@ func (e *Engine) SyncModels(ctx context.Context) map[string]modelsync.Result {
 			if err != nil {
 				continue
 			}
+			// No account for this provider: do not fire a live
+			// discovery call that cannot succeed. A disabled
+			// provider (Antigravity) and one with no credential
+			// (every API-key provider before an account is added,
+			// every no-public-API provider) would only return
+			// "no API key configured" / "no public chat API" and
+			// log another failure. Serve the cached/static list
+			// instead — persisted, so the models table has rows —
+			// and save the network for providers that can answer.
+			// Local providers (Ollama) need no credential, so
+			// they still attempt a live fetch.
+			if p.Metadata().Disabled {
+				results[providerID] = e.ModelSync.SyncStatic(ctx, providerID, p.Models())
+				continue
+			}
+			if hc, ok := any(p).(interface{ HasCredential() bool }); ok && !hc.HasCredential() && p.Metadata().Auth != providers.AuthLocal {
+				results[providerID] = e.ModelSync.SyncStatic(ctx, providerID, p.Models())
+				continue
+			}
 			res := e.ModelSync.Sync(ctx, p, p.Models())
 			results[providerID] = res
 			if res.Err != nil {
-				e.Logger.Warn("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+				e.Logger.Debug("model sync failed, using cached list", observability.F("provider", providerID), observability.F("err", res.Err))
+			}
+			if res.SaveErr != nil {
+				e.Logger.Warn("model sync list could not be saved", observability.F("provider", providerID), observability.F("err", res.SaveErr))
 			}
 		}
 	}

@@ -78,6 +78,38 @@ func TestSyncPageSourceLeavesPriceUnknown(t *testing.T) {
 	}
 }
 
+// One model failing to store must not throw away the other models'
+// prices: the bad model is skipped and counted, the rest are stored.
+type failingOneStore struct {
+	*pricing.MemoryStore
+	bad string
+}
+
+func (s *failingOneStore) SavePrice(ctx context.Context, providerID, modelID string, p pricing.Price) error {
+	if modelID == s.bad {
+		return errors.New("db: upsert pricing: constraint failed")
+	}
+	return s.MemoryStore.SavePrice(ctx, providerID, modelID, p)
+}
+
+func TestSyncSkipsBadModelKeepsOthers(t *testing.T) {
+	store := &failingOneStore{MemoryStore: pricing.NewMemoryStore(), bad: "bad-model"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"models":[{"id":"good-model","input":1,"cached_input":0,"output":2},{"id":"bad-model","input":9,"cached_input":0,"output":9}]}`))
+	}))
+	defer srv.Close()
+	svc := pricing.NewService(store, pricing.NewJSONSourceWithClient("p4", srv.URL, srv.Client()))
+	res := svc.Sync(context.Background(), "p4")
+	if res.Err != nil || res.Updated != 1 || res.Skipped != 1 {
+		t.Fatalf("sync = %+v, want 1 updated, 1 skipped, no error", res)
+	}
+	p, ok, _ := store.GetPrice(context.Background(), "p4", "good-model")
+	if !ok || p.Input != 1 {
+		t.Fatalf("good model price = %+v ok=%v, want stored", p, ok)
+	}
+}
+
 func TestSyncFetchFailureKeepsLastKnown(t *testing.T) {
 	store := pricing.NewMemoryStore()
 	ctx := context.Background()

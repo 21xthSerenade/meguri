@@ -172,9 +172,12 @@ var liveEntries = []Entry{
 		Auth:         providers.AuthAPIKey,
 		Capabilities: []providers.Capability{providers.CapChat},
 		Description:  "SambaNova Cloud API (OpenAI-compatible). GET /v1/models is public (200, no key).",
-		PricingURL:   "https://sambanova.ai/pricing",
-		BaseURL:      "https://api.sambanova.ai/v1",
-		Kind:         KindOpenAI,
+		// sambanova.ai/pricing is 404 (the marketing site's /pricing
+		// path does not exist); the rate card lives on the Cloud
+		// subdomain (verified live 2026-12-10).
+		PricingURL: "https://cloud.sambanova.ai/pricing",
+		BaseURL:    "https://api.sambanova.ai/v1",
+		Kind:       KindOpenAI,
 	},
 	{
 		ID:           "nvidia",
@@ -311,9 +314,12 @@ var liveEntries = []Entry{
 		Auth:         providers.AuthAPIKey,
 		Capabilities: []providers.Capability{providers.CapChat},
 		Description:  "Hyperbolic API (OpenAI-compatible). GET /v1/models answers 401 without a key.",
-		PricingURL:   "https://hyperbolic.xyz/pricing",
-		BaseURL:      "https://api.hyperbolic.xyz/v1",
-		Kind:         KindOpenAI,
+		// hyperbolic.xyz/pricing is 404 (the old serverless API was
+		// retired Aug 2026); pricing now lives on the inference
+		// page at hyperbolic.ai (verified 2026-12-10).
+		PricingURL: "https://www.hyperbolic.ai/inference",
+		BaseURL:    "https://api.hyperbolic.xyz/v1",
+		Kind:       KindOpenAI,
 	},
 	{
 		ID:           "lepton",

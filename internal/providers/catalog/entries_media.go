@@ -17,9 +17,11 @@ var mediaEntries = []Entry{
 		Auth:         providers.AuthAPIKey,
 		Capabilities: []providers.Capability{providers.CapImage},
 		Description:  "Stability AI image generation API (https://api.stability.ai/v1). Image-only: use POST /v1/images/generations.",
-		PricingURL:   "https://stability.ai/pricing",
-		Kind:         KindMedia,
-		StubReason:   "Stability AI is image generation only: use POST /v1/images/generations, not chat",
+		// stability.ai/pricing is 404; the API pricing page moved
+		// to the Developer Platform (verified live 2026-12-10).
+		PricingURL: "https://platform.stability.ai/pricing",
+		Kind:       KindMedia,
+		StubReason: "Stability AI is image generation only: use POST /v1/images/generations, not chat",
 		StaticModels: []providers.ModelInfo{
 			{ID: "stable-diffusion-xl-1024-v1-0", DisplayName: "Stable Diffusion XL", Capabilities: []providers.Capability{providers.CapImage}},
 			{ID: "stable-diffusion-v1-6", DisplayName: "Stable Diffusion v1.6", Capabilities: []providers.Capability{providers.CapImage}},
