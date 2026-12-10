@@ -312,12 +312,8 @@
   }
 
   /* ---------------- chats (server is the source of truth) ---------------- */
-  // C35: a chat's own model (set in the chat header picker) wins over
-  // the global model; "" / missing means "use the global model".
-  function effectiveChatModel(chat) {
-    if (chat && chat.model) return chat.model;
-    return S.model;
-  }
+  // Mockup: no per-chat model — the model comes from the global topbar
+  // picker only. (The "Model for this chat" bar was removed 2026-12-10.)
   function patchChat(chat, patch) {
     if (!chat || chat.incognito || !chat._server) return Promise.resolve(chat);
     return api("/api/v3/chats/" + encodeURIComponent(chat.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).then(function () { return chat; });
@@ -349,8 +345,7 @@
   function syncChatToServer(chat) {
     if (chat.incognito || chat._server) return Promise.resolve(chat);
     if (chat._syncing) return chat._syncing;
-    var em = effectiveChatModel(chat);
-    var model = (em && em !== "auto" && em !== "fast" && em !== "smart") ? em : "";
+    var model = (S.model && S.model !== "auto" && S.model !== "fast" && S.model !== "smart") ? S.model : "";
     chat._syncing = apiPost("/api/v3/chats", { id: chat.id, title: chat.title || "", folder: chat.folder || "", model: model, agent_mode: chat.agentMode || "auto" }).then(function (saved) {
       chat._server = true; chat.title = saved.title || chat.title; chat._syncing = null;
       saveChats(); renderSidebar();
@@ -810,40 +805,9 @@
     $("viewPage").hidden = view !== "page";
     if (view === "chat") renderChat();
   }
-  // C35: per-chat model picker (chat header): the global model list,
-  // stored on the chat via PATCH /api/v3/chats/{id} {model}. Empty =
-  // follow the global model. Local-only for incognito/unsynced chats.
-  function renderChatModelBar() {
-    var bar = $("chatModelBar");
-    if (!bar) return;
-    var chat = activeChat();
-    if (!chat) { bar.hidden = true; return; }
-    bar.hidden = false;
-    var models = S.models.filter(function (m) { return m.enabled !== false; });
-    var cur = chat.model || "";
-    bar.innerHTML = '<label class="chat-model-label" for="chatModelSelect">' + esc(t("chatModelTitle")) + '</label>' +
-      '<select id="chatModelSelect" class="input" style="width:auto;min-width:180px;max-width:100%">' +
-      '<option value=""' + (cur === "" ? " selected" : "") + ">" + esc(t("chatModelGlobal")) + " (" + esc(S.model) + ")</option>" +
-      models.map(function (m) {
-        return '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.owned_by + " / " + m.id) + "</option>";
-      }).join("") + "</select>" +
-      '<span style="font-size:12px;color:var(--muted)">' + esc(t("chatModelNote")) + "</span>";
-    $("chatModelSelect").addEventListener("change", function (e) {
-      chat.model = e.target.value;
-      saveChats();
-      if (chat._server && !chat.incognito) {
-        patchChat(chat, { model: chat.model }).then(function () { toast(t("chatModelSaved")); })
-          .catch(function (err) { toast(t("errSend", { e: err.message })); });
-      } else {
-        toast(t("chatModelSaved"));
-      }
-      renderTopbar();
-    });
-  }
   function renderChat() {
     var chat = activeChat();
     if (chat && !chat.incognito && !chat._loaded) loadChatMessages(chat);
-    renderChatModelBar();
     var msgs = chat ? chat.messages : [];
     var empty = !msgs.length;
     $("greeting").hidden = !empty;
@@ -1052,7 +1016,7 @@
     var attachmentIds = S.pendingAttachments.map(function (a) { return a.id; });
     chat.messages.push({ id: uid("m-"), role: "user", content: text, ts: Date.now(), attachments: S.pendingAttachments.slice() });
     input.value = ""; input.style.height = "auto";
-    var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: effectiveChatModel(chat), ts: Date.now() };
+    var aiMsg = { id: uid("m-"), role: "assistant", content: "", model: S.model, ts: Date.now() };
     chat.messages.push(aiMsg);
     saveChats(); renderChat();
     S.sending = true;
@@ -1081,7 +1045,7 @@
       startAgentRun(text, chat, aiMsg, mode);
       return;
     }
-    var sendModel = effectiveChatModel(chat);
+    var sendModel = S.model;
     var chatBody = chat.incognito ? {} : { chat_id: chat.id, attachment_ids: attachmentIds };
     if (S.apiMode === "responses") {
       var respBody = { model: sendModel, input: text };
@@ -2012,7 +1976,7 @@
       apiPost("/api/v3/models/sync", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshModels")); });
     });
     var sel = $("provDefaultModelSel");
-    if (sel) sel.addEventListener("change", function (e) { S.model = e.target.value; LS.set("meguri.model", S.model); renderChatModelBar(); });
+    if (sel) sel.addEventListener("change", function (e) { S.model = e.target.value; LS.set("meguri.model", S.model); });
   }
 
   /* ---------------- provider detail ---------------- */

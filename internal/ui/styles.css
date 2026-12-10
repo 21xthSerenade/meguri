@@ -768,12 +768,6 @@ body.glass .card, body.glass .menu-item { background: color-mix(in srgb, var(--s
 .folder-row:hover .folder-rename, .folder-row:focus-within .folder-rename { opacity: 1; }
 .folder-empty { font-size: 12px; color: var(--muted); padding: 2px 10px 6px 34px; margin: 0; }
 .chat-item.in-folder { padding-left: 26px; }
-.chat-model-bar {
-  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
-  padding: 8px 18px; border-bottom: 1px solid var(--border);
-  max-width: 780px; margin: 0 auto; width: 100%;
-}
-.chat-model-label { font-size: 13px; color: var(--muted); }
 
 /* B pages (ronde 2): mockup classes, values copied from the mockup file.
    Mockup vars mapped: --ink/--ink-2/--ink-3 -> --text/--muted, --line -> --border, --primary -> --accent. */
