@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/21xthSerenade/meguri/internal/mdns"
 )
 
 // doAuthReq is doReq with extra headers (Cookie for the session).
@@ -412,6 +414,78 @@ func TestPairLANAndRedeemLocalhostGuard(t *testing.T) {
 	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/pair/redeem", `{"code":"123456"}`, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("no-Origin redeem = %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPairDiscoverUnwiredAndWired(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+	h := map[string]string{"Cookie": cookie}
+
+	// C27: no discovery service wired → GET answers 200 with
+	// available:false and an honest reason (not a 503), and POST
+	// does not attempt a scan.
+	rec := doAuthReq(t, srv, "GET", "/api/v3/auth/pair/discover", "", h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover GET unwired = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	if body["available"] != false {
+		t.Fatalf("discover unwired body = %v, want available:false", body)
+	}
+	if peers, _ := body["peers"].([]any); len(peers) != 0 {
+		t.Fatalf("discover unwired peers = %v, want empty", peers)
+	}
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/pair/discover", `{"timeout_seconds":1}`, h)
+	if rec.Code != http.StatusOK || decodeBody(t, rec)["available"] != false {
+		t.Fatalf("discover POST unwired = %d: %s, want 200 available:false", rec.Code, rec.Body.String())
+	}
+
+	// Wired: GET returns the cached snapshot (nothing advertised,
+	// nothing found yet) and POST runs a real 1s scan — on this VM
+	// multicast sends are blocked, so the scan hears nothing, but
+	// it must still answer 200 with scanned:true instead of failing.
+	srv.SetDiscovery(mdns.New())
+	rec = doAuthReq(t, srv, "GET", "/api/v3/auth/pair/discover", "", h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover GET wired = %d: %s", rec.Code, rec.Body.String())
+	}
+	body = decodeBody(t, rec)
+	if body["advertising"] != false {
+		t.Fatalf("discover wired body = %v, want advertising:false", body)
+	}
+	rec = doAuthReq(t, srv, "POST", "/api/v3/auth/pair/discover", `{"timeout_seconds":1}`, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover POST wired = %d: %s", rec.Code, rec.Body.String())
+	}
+	body = decodeBody(t, rec)
+	if body["scanned"] != true {
+		t.Fatalf("discover POST body = %v, want scanned:true", body)
+	}
+	if sec, _ := body["scan_seconds"].(float64); sec != 1 {
+		t.Fatalf("discover POST scan_seconds = %v, want 1", body["scan_seconds"])
+	}
+
+	// pair/lan carries the same snapshot under "discovery".
+	rec = doAuthReq(t, srv, "GET", "/api/v3/auth/pair/lan", "", h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair/lan = %d: %s", rec.Code, rec.Body.String())
+	}
+	disc, _ := decodeBody(t, rec)["discovery"].(map[string]any)
+	if disc == nil {
+		t.Fatal("pair/lan has no discovery object")
+	}
+	if _, ok := disc["peers"]; !ok {
+		t.Fatalf("pair/lan discovery = %v, want a peers field", disc)
+	}
+}
+
+func TestPairDiscoverMethodNotAllowed(t *testing.T) {
+	srv, _ := testServer(t)
+	_, cookie := registerTestUser(t, srv)
+	rec := doAuthReq(t, srv, "PUT", "/api/v3/auth/pair/discover", "", map[string]string{"Cookie": cookie})
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("discover PUT = %d, want 405", rec.Code)
 	}
 }
 

@@ -7,14 +7,13 @@ import (
 
 // LAN pairing help (C27). Meguri pairs two devices over the local
 // network: the old device runs with --allow-lan and the new device
-// calls the old device's LAN address. There is no mDNS/SSDP
-// discovery in this slice: no mDNS library is vendored in go.mod,
-// and adding a new network dependency for discovery alone is out
-// of scope — so discovery stays LEFTOVER and this file provides the
-// manual-address help instead: the server's own LAN addresses plus
-// the guide the UI shows, and the redeem handler's localhost guard
-// (see internal/api/auth.go) that catches a user who typed
-// localhost on the new device.
+// calls the old device's LAN address. mDNS discovery for the other
+// device lives in internal/mdns (_meguri._tcp, see
+// internal/api/auth.go handleAuthPairDiscover); this file provides
+// the manual-address help instead: the server's own LAN addresses
+// plus the guide the UI shows when discovery finds nothing, and the
+// redeem handler's localhost guard (see internal/api/auth.go) that
+// catches a user who typed localhost on the new device.
 
 // LANAddresses returns this device's private/LAN IPv4 addresses
 // (RFC 1918 + link-local), sorted, deduplicated — the addresses a

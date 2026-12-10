@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/chat"
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/crypto"
+	"github.com/21xthSerenade/meguri/internal/mdns"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/mitm"
 	"github.com/21xthSerenade/meguri/internal/modelsync"
@@ -353,6 +355,32 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	srv.SetOAuthFlowConfig(oauthCfg)
 	srv.SetAuth(authSvc)
+	// mDNS discovery (C27, v0.3.1): the dashboard can scan the Wi-Fi
+	// for other Meguri devices, and — only with --allow-lan on a
+	// LAN-reachable listen address — announces this device as
+	// _meguri._tcp so other devices can find it. Browsing never
+	// advertises anything. A failed advertisement (e.g. no multicast
+	// interface on this device) is a warning, not fatal: pairing
+	// still works with a manual LAN address (see /api/v3/auth/pair/lan).
+	mdnsSvc := mdns.New()
+	srv.SetDiscovery(mdnsSvc)
+	if allowLAN {
+		if lanReachableListen(cfg.Listen) {
+			_, portStr, splitErr := net.SplitHostPort(cfg.Listen)
+			if port, convErr := strconv.Atoi(portStr); splitErr == nil && convErr == nil && port > 0 {
+				hostname, _ := os.Hostname()
+				deviceID := mdns.DeviceID(deviceKey)
+				instance := mdns.InstanceName(hostname, deviceID)
+				if err := mdnsSvc.Advertise(instance, port, deviceID, app.Version); err != nil {
+					log.Printf("mDNS advertise failed: %v (pairing still works with a manual LAN address)", err)
+				} else {
+					log.Printf("mDNS advertising %q as _meguri._tcp on port %d; other Meguri devices on this Wi-Fi can discover this one", instance, port)
+				}
+			}
+		} else {
+			log.Printf("mDNS advertising off: the server listens on %s (localhost-only). Pass --listen 0.0.0.0:PORT with --allow-lan to be discoverable on the LAN.", cfg.Listen)
+		}
+	}
 	// Proxy Pools (v0.3.1): load the persisted config and install
 	// it as the upstream proxy function, so enabling a pool takes
 	// effect on the next upstream request without rebuilding
@@ -409,6 +437,7 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	schedCancel()
 	_ = mitmSvc.Stop()
+	mdnsSvc.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
@@ -449,6 +478,30 @@ func requireLoopbackListen(listen string, allowLAN bool) error {
 		return fmt.Errorf("listen host %q is not a loopback or private-LAN address; --allow-lan only opens the local network, never the public internet", host)
 	}
 	return fmt.Errorf("listen host %q is not a loopback address; pass --allow-lan to bind the LAN", host)
+}
+
+// lanReachableListen reports whether the listen address is reachable
+// from the LAN (all interfaces, or a private/link-local IP), so
+// serve3 only advertises itself over mDNS when another device could
+// actually reach the advertised port. A loopback listen is not:
+// announcing it would send other devices to an address that points
+// at themselves.
+func lanReachableListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return true // ":8080" binds all interfaces
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false // a hostname here can only be "localhost"
+	}
+	if ip.IsLoopback() {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }
 
 func displayListen(listen string) string {

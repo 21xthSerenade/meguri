@@ -31,6 +31,16 @@ features outside the spec were added; MCP was removed entirely
 - Auth/sync: pair token auto-regenerates on expiry, password change
   re-encrypts local backups, attachments travel in snapshots, orphan
   uploads cleaned up after 24h.
+- Auth/sync (C27): mDNS discovery is implemented (`_meguri._tcp`,
+  via github.com/grandcat/zeroconf): a serve3 started with
+  --allow-lan on a LAN address advertises itself, Settings > Account
+  & Sync can scan the Wi-Fi for other Meguri devices (GET/POST
+  /api/v3/auth/pair/discover), and GET /api/v3/auth/pair/lan reports
+  the same snapshot. Scanning is on-demand only and advertising is
+  opt-in; the manual LAN address + guide stay as the fallback.
+  Two-device discovery could not be verified live on the VM: the
+  sandbox blocks multicast sends, so the loopback test skips there
+  and a real two-phone check is still open.
 - Dead code: pre-revamp leftovers unreachable from prod and tests
   removed (6 files, 17 dead functions); the v0.2.1 CLI/serve/config
   are KEPT because `meguri chat` autostart and serve3 still use them.

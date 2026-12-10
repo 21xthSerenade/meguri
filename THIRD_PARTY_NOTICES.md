@@ -55,3 +55,19 @@ Provider brand logos vendored into the repo come from Simple Icons
 (https://simpleicons.org/), released under CC0 1.0 Universal. Each logo
 file keeps its source attribution in `assets/provider-logos/SOURCES.md`
 (dashboard) and in the provider registry.
+
+## mDNS discovery (zeroconf, miekg/dns, cenkalti/backoff)
+
+LAN discovery (C27, v0.3.1, `internal/mdns`) uses these Go modules,
+all vendored through `go.mod` (not copied into the repo):
+
+- github.com/grandcat/zeroconf v1.0.0 — mDNS / DNS-SD client and
+  server. Repository: https://github.com/grandcat/zeroconf.
+  Licence: MIT License (copyright the zeroconf authors; see the
+  module's LICENSE file).
+- github.com/miekg/dns v1.1.27 — DNS message library used by
+  zeroconf. Repository: https://github.com/miekg/dns. Licence:
+  BSD 3-Clause (copyright Miek Gieben and contributors).
+- github.com/cenkalti/backoff v2.2.1 — retry backoff used by
+  zeroconf. Repository: https://github.com/cenkalti/backoff.
+  Licence: MIT License.
