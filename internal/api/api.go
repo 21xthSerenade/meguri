@@ -25,6 +25,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/chat"
 	"github.com/21xthSerenade/meguri/internal/memory"
+	"github.com/21xthSerenade/meguri/internal/mitm"
 	"github.com/21xthSerenade/meguri/internal/observability"
 	"github.com/21xthSerenade/meguri/internal/providers"
 	"github.com/21xthSerenade/meguri/internal/proxy"
@@ -76,6 +77,10 @@ type Server struct {
 	// feature is unavailable; the /api/v3/proxy handlers still
 	// answer from the persisted config when a DB is present.
 	Proxy *proxy.Service
+	// MITM is the live MITM Bridge service (v0.3.1). Nil means the
+	// bridge is not wired: status still answers from the persisted
+	// config, but enabling returns 503.
+	MITM *mitm.Service
 }
 
 // SetAllowLAN enables (or disables) private-LAN remotes.
@@ -229,6 +234,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v3/proxy", s.handleProxy)
 	mux.HandleFunc("POST /api/v3/proxy", s.handleProxy)
 	mux.HandleFunc("POST /api/v3/proxy/test", s.handleProxyTest)
+	mux.HandleFunc("GET /api/v3/mitm", s.handleMITM)
+	mux.HandleFunc("POST /api/v3/mitm", s.handleMITM)
+	mux.HandleFunc("GET /api/v3/mitm/ca", s.handleMITMCA)
+	mux.HandleFunc("POST /api/v3/mitm/ca", s.handleMITMCA)
 	mux.HandleFunc("GET /api/v3/tunnel", s.handleTunnel)
 	mux.HandleFunc("POST /api/v3/tunnel", s.handleTunnel)
 	mux.HandleFunc("GET /api/v3/updates", s.handleUpdates)

@@ -189,7 +189,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		} else if d != nil {
 			cfg = proxy.Load(r.Context(), d)
 		}
-		writeJSON(w, http.StatusOK, proxyStatus(cfg))
+		writeJSON(w, http.StatusOK, s.liveProxyStatus(cfg))
 	case http.MethodPost:
 		var cfg proxy.Config
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
@@ -211,18 +211,27 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if s.Proxy != nil {
 			s.Proxy.Update(cfg)
 		}
-		writeJSON(w, http.StatusOK, proxyStatus(cfg))
+		writeJSON(w, http.StatusOK, s.liveProxyStatus(cfg))
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and POST are supported")
 	}
+}
+
+// liveProxyStatus is proxyStatus with the MITM entry replaced by
+// the live bridge status, so the dashboard never shows a stale
+// "not available" for a bridge that is now implemented.
+func (s *Server) liveProxyStatus(cfg proxy.Config) map[string]any {
+	out := proxyStatus(cfg)
+	out["mitm"] = s.mitmStatus()
+	return out
 }
 
 func proxyStatus(cfg proxy.Config) map[string]any {
 	return map[string]any{
 		"enabled": cfg.Enabled, "mode": cfg.Mode, "pools": cfg.Pools,
 		"mitm": map[string]any{
-			"available": false,
-			"reason":    "The MITM Bridge is not available in this build. Intercepting IDE traffic would require installing a local CA and decrypting traffic on your device; Meguri does not implement it.",
+			"available": true,
+			"note":      "The MITM Bridge is implemented. See GET /api/v3/mitm for its status; it is off by default and needs the Risk Notice acknowledgement to enable.",
 		},
 		"note": "Meguri ships no proxies. Supply your own http:// or https:// proxy URLs; SOCKS5 is not supported.",
 	}

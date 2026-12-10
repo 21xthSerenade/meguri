@@ -3283,8 +3283,14 @@
       '<input class="input" id="pxUrl" type="text" placeholder="' + esc(t("proxyUrlPh")) + '" style="flex:2;min-width:160px">' +
       '<button class="btn" type="button" id="pxAdd">' + esc(t("proxyAdd")) + "</button></div>" +
       '<p id="pxMsg" style="font-size:13px"></p></div>' +
-      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + '</p><p><span class="pill mut">' + esc(t("mitmUnavailable")) + "</span></p>" +
-      '<p class="notice">⚠ ' + esc(t("mitmUnavailableNote")) + "</p></div>" +
+      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + "</p>" +
+      '<p class="notice">⚠ ' + esc(t("mitmRisk")) + "</p>" +
+      '<p id="mmStatus"></p><p id="mmCA"></p><p>' + esc(t("mitmSetup")) + "</p>" +
+      '<label class="row" style="gap:8px;align-items:flex-start"><input type="checkbox" id="mmAck" style="margin-top:3px"><span>' + esc(t("mitmAck")) + "</span></label>" +
+      '<div class="row" style="margin-top:10px"><button class="btn" type="button" id="mmToggle" disabled>' + esc(t("mitmEnable")) + '</button> ' +
+      '<button class="btn" type="button" id="mmGenCA">' + esc(t("mitmGenerateCA")) + '</button> ' +
+      '<a class="btn" id="mmDLCA" href="/api/v3/mitm/ca" download="meguri-mitm-ca.crt" style="display:none">' + esc(t("mitmDownloadCA")) + "</a></div>" +
+      '<p id="mmMsg" style="font-size:13px"></p></div>' +
       '<div class="card"><h2>' + esc(t("tunnelTitle")) + "</h2><p><span class=\"pill mut\">" + esc(t("tunnelUnavailable")) + "</span></p>" +
       '<p id="tnNote">' + esc(t("tunnelUnavailableNote")) + "</p></div>" +
       '<div class="card"><p>' + esc(t("proxyOffNote")) + "</p></div>";
@@ -3335,6 +3341,48 @@
     api("/api/v3/tunnel").then(function (r) {
       if (r.reason) $("tnNote").textContent = r.reason;
     }).catch(function () {});
+    // MITM Bridge: status + acknowledgement-gated enable. The
+    // toggle stays disabled until the user ticks the Risk Notice
+    // acknowledgement; enabling without it is also refused by the
+    // API (400), so the gate is enforced on both sides.
+    var mm = { enabled: false, acknowledged: false, listening: false, listen: "", ca_exists: false, ca_fingerprint: "", intercepted: 0 };
+    var mmDraw = function () {
+      $("mmStatus").textContent = (mm.enabled ? t("on") : t("off")) +
+        (mm.listening ? " · " + t("mitmListen", { addr: mm.listen }) : "") +
+        " · " + t("mitmIntercepted", { n: mm.intercepted });
+      $("mmCA").textContent = mm.ca_exists ? t("mitmCAFinger", { fp: mm.ca_fingerprint }) : t("mitmNoCA");
+      $("mmDLCA").style.display = mm.ca_exists ? "" : "none";
+      $("mmAck").checked = !!mm.acknowledged;
+      var btn = $("mmToggle");
+      btn.textContent = mm.enabled ? t("mitmDisable") : t("mitmEnable");
+      btn.disabled = !mm.enabled && !mm.acknowledged;
+    };
+    var mmSave = function (patch) {
+      var body = { enabled: patch.enabled, acknowledged: $("mmAck").checked };
+      if (patch.listen) body.listen = patch.listen;
+      apiPost("/api/v3/mitm", body).then(function (r) {
+        mm = { enabled: !!r.enabled, acknowledged: !!r.acknowledged, listening: !!r.listening, listen: r.listen || "", ca_exists: !!r.ca_exists, ca_fingerprint: r.ca_fingerprint || "", intercepted: r.intercepted || 0 };
+        $("mmMsg").textContent = t("mitmSaved"); mmDraw();
+      }).catch(function (err) { $("mmMsg").textContent = err.message; });
+    };
+    api("/api/v3/mitm").then(function (r) {
+      mm = { enabled: !!r.enabled, acknowledged: !!r.acknowledged, listening: !!r.listening, listen: r.listen || "", ca_exists: !!r.ca_exists, ca_fingerprint: r.ca_fingerprint || "", intercepted: r.intercepted || 0 };
+      mmDraw();
+    }).catch(function (err) { $("mmMsg").textContent = err.message; });
+    $("mmAck").addEventListener("change", function () {
+      mm.acknowledged = $("mmAck").checked; mmDraw();
+      if (mm.acknowledged && !mm.enabled) { $("mmMsg").textContent = ""; }
+    });
+    $("mmToggle").addEventListener("click", function () {
+      if (!mm.enabled && !$("mmAck").checked) { $("mmMsg").textContent = t("mitmNeedAck"); return; }
+      mmSave({ enabled: !mm.enabled });
+    });
+    $("mmGenCA").addEventListener("click", function () {
+      apiPost("/api/v3/mitm/ca", {}).then(function (r) {
+        mm.ca_exists = !!r.ca_exists; mm.ca_fingerprint = r.ca_fingerprint || ""; mmDraw();
+        $("mmMsg").textContent = t("mitmSaved");
+      }).catch(function (err) { $("mmMsg").textContent = err.message; });
+    });
     $("pxEnabled").addEventListener("change", function () { cfg.enabled = $("pxEnabled").checked; save(); });
     body.querySelectorAll("[data-px-mode]").forEach(function (b) {
       b.addEventListener("click", function () { cfg.mode = b.getAttribute("data-px-mode"); save(); });

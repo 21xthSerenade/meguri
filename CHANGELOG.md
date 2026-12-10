@@ -90,9 +90,28 @@ features outside the spec were added; MCP was removed entirely
   default, http/https only (SOCKS5 rejected), sequential/random
   rotation, per-pool test, Risk Notice in the UI. The provider HTTP
   client uses the configured proxy per request.
-- MITM Bridge: deliberately NOT implemented. The UI and API label it
-  "not available" with the reason (it would need a local CA and
-  decrypting traffic on the device); nothing claims it works.
+- MITM Bridge (`internal/mitm`, Arief 2026-12-10: build it, OFF by
+  default, with a warning — the user who enables it is
+  responsible, not the developer): real implementation, no longer
+  "not available". Per-device local CA (ECDSA P-256, 10 years)
+  generated once under <data>/mitm/ (key file mode 0600, only the
+  public certificate is downloadable from
+  GET /api/v3/mitm/ca); loopback-only CONNECT proxy on
+  127.0.0.1:18081 that terminates TLS with per-host leaf
+  certificates signed by that CA and forwards the decrypted
+  request to its original destination (upstream TLS verified
+  against system roots). OFF by default; enabling requires
+  ticking the Risk Notice acknowledgement in Settings > Proxy &
+  Bridge (the toggle stays disabled until then, and the API
+  refuses enabled-without-acknowledgement with 400), and the
+  warning is returned by GET /api/v3/mitm and logged on every
+  start. No traffic is logged or stored: only an intercepted
+  request counter and the last destination host are kept, in
+  memory. Honest limits: intercepted traffic is forwarded to its
+  original destination, not routed through Meguri's router or
+  re-authed — to route through Meguri, point the IDE at /v1
+  directly; the CA is never installed into the OS trust store by
+  Meguri, the user installs it themselves.
 - Tunnel / Cloud Sync: labelled honestly — no tunnel is implemented
   and there is no central server (local-first per spec). The API
   returns available:false with the reason, warning and the

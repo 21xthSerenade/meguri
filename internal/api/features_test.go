@@ -161,8 +161,8 @@ func TestProxyAndTunnelAndUpdates(t *testing.T) {
 		t.Errorf("proxy should default off: %v", body)
 	}
 	mitm, _ := body["mitm"].(map[string]any)
-	if mitm == nil || mitm["available"] != false {
-		t.Errorf("mitm must be reported unavailable: %v", body)
+	if mitm == nil || mitm["available"] != true || mitm["enabled"] != false {
+		t.Errorf("mitm must be reported available and off by default: %v", body)
 	}
 	// SOCKS5 is rejected.
 	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/proxy",

@@ -33,6 +33,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/config"
 	"github.com/21xthSerenade/meguri/internal/crypto"
 	"github.com/21xthSerenade/meguri/internal/memory"
+	"github.com/21xthSerenade/meguri/internal/mitm"
 	"github.com/21xthSerenade/meguri/internal/modelsync"
 	"github.com/21xthSerenade/meguri/internal/oauth"
 	"github.com/21xthSerenade/meguri/internal/observability"
@@ -361,6 +362,19 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	proxySvc := proxy.NewService(proxy.Load(ctx, a.DB))
 	httpx.SetProxyFunc(proxySvc.ProxyFunc)
 	srv.SetProxy(proxySvc)
+	// MITM Bridge (v0.3.1): per-device local CA under the data dir,
+	// OFF by default. It only starts when the persisted config says
+	// enabled AND acknowledged; otherwise it stays off and the
+	// dashboard explains why.
+	mitmSvc := mitm.NewService(filepath.Join(paths.DataDir, "mitm"), mitm.Load(ctx, a.DB))
+	srv.SetMITM(mitmSvc)
+	if mitmSvc.Config().Enabled {
+		if err := mitmSvc.Start(); err != nil {
+			log.Printf("MITM Bridge could not start: %v (bridge stays off)", err)
+		}
+	} else {
+		log.Printf("MITM Bridge off (default). Enable it only from Settings > Proxy & Bridge, after reading the Risk Notice.")
+	}
 	// v0.3.0 UI (internal/ui, embedded): the chat-first dashboard at /,
 	// the /v1 + /api/v3 APIs under their own prefixes. The UI is static
 	// files only; the server still listens on loopback only.
@@ -394,6 +408,7 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 		_, _ = authSvc.AutoBackupNow(context.Background())
 	}
 	schedCancel()
+	_ = mitmSvc.Stop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
