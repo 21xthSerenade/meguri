@@ -23,8 +23,8 @@ func TestMigrationsRunAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v != 13 {
-		t.Fatalf("schema version = %d, want 13", v)
+	if v != 14 {
+		t.Fatalf("schema version = %d, want 14", v)
 	}
 	// Re-running migrations must be a no-op and must not lose data.
 	if err := d.Migrate(context.Background()); err != nil {
@@ -47,8 +47,8 @@ func TestMigrationsRunAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v2 != 13 {
-		t.Fatalf("schema version after re-run = %d, want 13", v2)
+	if v2 != 14 {
+		t.Fatalf("schema version after re-run = %d, want 14", v2)
 	}
 }
 

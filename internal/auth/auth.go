@@ -109,6 +109,11 @@ type Service struct {
 	syncMu          sync.Mutex
 	syncDirty       bool
 	syncLoopStarted bool
+	// syncRunning guards SyncNow: a pull/push cycle never runs twice
+	// at once (manual trigger + periodic loop + shutdown hook).
+	syncRunning bool
+	// syncClientLoopStarted guards the periodic peer-sync loop.
+	syncClientLoopStarted bool
 }
 
 // dataDir returns the directory holding the SQLite file, or "" for an

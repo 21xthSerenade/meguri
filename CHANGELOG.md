@@ -27,7 +27,10 @@ features outside the spec were added; MCP was removed entirely
   longer 400s), keeper rules are proposal-only, keeper schedule,
   extractor reads the AI reply too.
 - Agent Mode: real git commit/branch, real PRs + issue reading,
-  structured tool calling, usage recorded once.
+  native provider tool calling (OpenAI-compatible, Anthropic,
+  Azure; Bedrock and Vertex fall back to structured/fenced with an
+  honest label, streaming with tools is not supported), usage
+  recorded once.
 - Auth/sync: pair token auto-regenerates on expiry, password change
   re-encrypts local backups, attachments travel in snapshots, orphan
   uploads cleaned up after 24h.
@@ -147,6 +150,25 @@ features outside the spec were added; MCP was removed entirely
   connect; a connected provider that claims search without a backend
   (Antigravity, disabled) gets its own honest error. The old
   `handleUnsupported` 501 helper is removed with it.
+- Incremental sync between devices (C24): after pairing, the old
+  device issues a long-lived per-device sync credential (32 random
+  bytes, stored encrypted with the device key on both sides,
+  revocable from the issuing device) embedded in the pair snapshot;
+  the pair code itself stays single-use. The new device then pulls
+  the peer's delta and pushes its own every 5 minutes, on demand
+  (Settings > Account & Sync > Sync now) and at shutdown, over the
+  LAN with `--allow-lan`. Deltas carry only rows changed since the
+  last watermark (updated_at / created_at), encrypted under the sync
+  secret; conflicts resolve last-write-wins per row with per-chat
+  message merge, nothing is ever deleted. New endpoints
+  `GET/POST /api/v3/auth/sync/delta` (peer, credential auth),
+  `GET /api/v3/auth/sync/peers`, `POST .../peers/{id}/revoke`,
+  `POST /api/v3/auth/sync/peer/forget`, `POST /api/v3/auth/sync/now`.
+  The pairing import now passes the old device's origin, so the
+  credential is stored and sync starts automatically. Honest limits:
+  deletions do not propagate, usage_events do not travel (quota
+  snapshots do), and both devices must be reachable on the same
+  network — there is still no central server or cloud relay.
 - Attribution (D3.3): "Adapted from 9Router (MIT)" comments added to
   the router (selector/tiers/combo), provider registry and quota
   tracker, where the ported logic lives.
@@ -160,11 +182,10 @@ features outside the spec were added; MCP was removed entirely
 - `/v1/search` has only been tested against a fake upstream, never
   against the live Perplexity Search API with a real key; the
   Perplexity account itself is untested live.
-- C24 incremental push/pull between devices is not built (it needs a
-  long-lived sync credential; the pair code is single-use by design).
-  C27 mDNS/SSDP discovery is not built (no mDNS library in go.mod).
-  Agent Mode has no native provider tool calling (`ChatRequest` has
-  no Tools field); the structured/fenced fallback is the honest one.
+- Native tool calling is not wired for Bedrock (Converse toolConfig)
+  or Vertex (function_declarations); both fall back to
+  structured/fenced with an honest label. Streaming with tools is
+  not supported; Agent Mode uses non-streaming Chat rounds.
 - B02: 5 providers have no Simple Icons logo (`blackbox`, `amazonq`,
   `commandr`, `phi`, `octoai`) and use a letter tile, which is the
   correct fallback per spec. B12/B13: no public quota/price endpoint

@@ -237,6 +237,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)      // C24
 	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                    // C27
 	mux.HandleFunc("/api/v3/auth/pair/discover", s.handleAuthPairDiscover)              // C27 (GET cached peers, POST scans)
+	mux.HandleFunc("GET /api/v3/auth/sync/delta", s.handleAuthSyncDelta)                   // C24 peer pull
+	mux.HandleFunc("POST /api/v3/auth/sync/delta", s.handleAuthSyncDelta)                  // C24 peer push
+	mux.HandleFunc("GET /api/v3/auth/sync/peers", s.handleAuthSyncPeers)                   // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/peers/{id}/revoke", s.handleAuthSyncPeerRevoke) // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/peer/forget", s.handleAuthSyncPeerForget)       // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/now", s.handleAuthSyncNow)                      // C24
 	// Format Translator, Token Saver, Proxy Pools, Tunnel, updates (v0.3.1).
 	mux.HandleFunc("GET /api/v3/translator/settings", s.handleTranslatorSettings)
 	mux.HandleFunc("POST /api/v3/translator/settings", s.handleTranslatorSettings)

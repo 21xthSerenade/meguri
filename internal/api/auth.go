@@ -44,6 +44,12 @@ func (s *Server) requireAuth(w http.ResponseWriter) bool {
 // account, session expired), not for a log.
 func authError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, auth.ErrSyncCredential):
+		writeError(w, http.StatusUnauthorized, "invalid_sync_credential", err.Error())
+	case errors.Is(err, auth.ErrSyncCredentialRevoked):
+		writeError(w, http.StatusUnauthorized, "sync_credential_revoked", err.Error())
+	case errors.Is(err, auth.ErrSyncBusy):
+		writeError(w, http.StatusConflict, "sync_busy", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrSeedMismatch):
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
 	case errors.Is(err, auth.ErrAccountExists):
@@ -444,7 +450,7 @@ func (s *Server) handleAuthPairRedeem(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	res, err := s.Auth.RedeemPair(r.Context(), req.Code, req.Email)
+	res, err := s.Auth.RedeemPair(r.Context(), req.Code, req.Email, auth.DeviceLabel(r))
 	if err != nil {
 		authError(w, err)
 		return
@@ -732,6 +738,176 @@ func (s *Server) handleAuthSyncBackupNow(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// --- incremental peer sync (C24) ---
+
+// handleAuthSyncDelta serves the peer endpoints: GET pulls this
+// device's delta since ?since=, POST pushes a peer's delta for this
+// device to apply. Both authenticate with the long-lived sync
+// credential (X-Meguri-Sync-Token), NOT with a session: the calling
+// device has no session on this device. There is no CORS here — the
+// caller is the other device's server-side sync client, not a
+// browser — and the payload is encrypted under the credential
+// secret either way.
+func (s *Server) handleAuthSyncDelta(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	_, secret, err := s.Auth.AuthenticateSyncCredential(r.Context(), r.Header.Get(auth.SyncCredentialHeader))
+	if err != nil {
+		authError(w, err)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		var since time.Time
+		if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_request", "since must be an RFC3339 timestamp")
+				return
+			}
+			since = t
+		}
+		data, exportedAt, err := s.Auth.BuildDelta(r.Context(), since, secret)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, auth.DeltaEnvelope{
+			Format: auth.DeltaFormat, Data: data,
+			ExportedAt: exportedAt.UTC().Format(time.RFC3339),
+		})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+		var req struct {
+			Data string `json:"data"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if strings.TrimSpace(req.Data) == "" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "data is required")
+			return
+		}
+		delta, err := s.Auth.DecryptDelta(req.Data, secret)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		applied, err := s.Auth.ApplyDelta(r.Context(), delta, secret)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		s.Auth.NotifyChange()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": applied})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+	}
+}
+
+// handleAuthSyncPeers lists this device's sync peers (devices it
+// pulls from / pushes to) and the credentials it issued to other
+// devices, so Settings can show both sides and offer revoke/forget.
+func (s *Server) handleAuthSyncPeers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	user, _, ok := s.sessionUser(w, r)
+	if !ok {
+		return
+	}
+	peers, err := s.Auth.ListPeers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	issued, err := s.Auth.ListIssuedCredentials(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if peers == nil {
+		peers = []auth.SyncPeerInfo{}
+	}
+	if issued == nil {
+		issued = []auth.IssuedCredential{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "issued": issued})
+}
+
+// handleAuthSyncPeerRevoke revokes a credential this device issued:
+// the paired device's next pull/push is rejected immediately.
+func (s *Server) handleAuthSyncPeerRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	user, _, ok := s.sessionUser(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if strings.TrimSpace(id) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "credential id is required")
+		return
+	}
+	if err := s.Auth.RevokeIssuedCredential(r.Context(), user.ID, id); err != nil {
+		if errors.Is(err, auth.ErrSyncCredential) {
+			writeError(w, http.StatusNotFound, "not_found", "no such sync credential on this device")
+			return
+		}
+		authError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type syncForgetRequest struct {
+	CredentialID string `json:"credential_id"`
+}
+
+// handleAuthSyncPeerForget forgets a peer: this device stops
+// calling it. The credential on the other device stays valid until
+// revoked there.
+func (s *Server) handleAuthSyncPeerForget(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	var req syncForgetRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.CredentialID) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "credential_id is required")
+		return
+	}
+	if err := s.Auth.ForgetPeer(r.Context(), req.CredentialID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleAuthSyncNow runs one pull+push cycle for every paired peer
+// right now (Settings "Sync now", and the serve3 shutdown hook).
+func (s *Server) handleAuthSyncNow(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	if _, _, ok := s.sessionUser(w, r); !ok {
+		return
+	}
+	report, err := s.Auth.SyncNow(r.Context())
+	if err != nil {
+		authError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sync": report})
+}
+
 // --- backup / restore ---
 
 type backupExportRequest struct {
@@ -833,6 +1009,18 @@ func (s *Server) handleAuthBackupImport(w http.ResponseWriter, r *http.Request) 
 	if req.Snapshot != "" && req.PeerOrigin != "" {
 		_ = s.Auth.RecordPeer(r.Context(), req.PeerOrigin)
 	}
+	// C24: a pair snapshot carries the long-lived sync grant. Store
+	// it (encrypted with this device's device key) together with
+	// the peer origin, so this device can pull/push deltas from now
+	// on without re-pairing. Without a peer origin there is nothing
+	// to call, so the grant is not stored and the import reports
+	// sync_peer_stored=false instead of pretending sync is set up.
+	syncPeerStored := false
+	if snap.SyncCredential != nil && req.PeerOrigin != "" {
+		if err := s.Auth.StorePeer(r.Context(), req.PeerOrigin, *snap.SyncCredential); err == nil {
+			syncPeerStored = true
+		}
+	}
 	s.Auth.NotifyChange()
 	if !hasUser {
 		// Fresh device: sign the restored account in right away.
@@ -843,5 +1031,5 @@ func (s *Server) handleAuthBackupImport(w http.ResponseWriter, r *http.Request) 
 	if s.Accounts != nil {
 		_ = s.Accounts.Load(r.Context())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": res, "user_id": res.UserID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": res, "user_id": res.UserID, "sync_peer_stored": syncPeerStored})
 }
