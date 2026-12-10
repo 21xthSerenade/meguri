@@ -263,11 +263,11 @@ func TestPairGenerateStatusRedeem(t *testing.T) {
 	}
 
 	// Wrong code: burns the token and auto-generates a fresh one.
-	if _, err := svc.RedeemPair(ctx, "000000", ""); err != ErrWrongCode {
+	if _, err := svc.RedeemPair(ctx, "000000", "", ""); err != ErrWrongCode {
 		t.Fatalf("wrong code redeem: err=%v, want ErrWrongCode", err)
 	}
 	// The old code is dead now.
-	if _, err := svc.RedeemPair(ctx, info.Code, ""); err != ErrWrongCode {
+	if _, err := svc.RedeemPair(ctx, info.Code, "", ""); err != ErrWrongCode {
 		t.Fatalf("old code after burn: err=%v, want ErrWrongCode", err)
 	}
 	st2, err := svc.PairStatus(ctx, token)
@@ -279,7 +279,7 @@ func TestPairGenerateStatusRedeem(t *testing.T) {
 	}
 
 	// Wrong account email: rejected, token NOT burned.
-	if _, err := svc.RedeemPair(ctx, st2.Code, "someone-else@example.com"); err != ErrWrongAccount {
+	if _, err := svc.RedeemPair(ctx, st2.Code, "someone-else@example.com", ""); err != ErrWrongAccount {
 		t.Fatalf("wrong email redeem: err=%v, want ErrWrongAccount", err)
 	}
 	st3, _ := svc.PairStatus(ctx, token)
@@ -288,7 +288,7 @@ func TestPairGenerateStatusRedeem(t *testing.T) {
 	}
 
 	// Correct code, empty email: works once.
-	res, err := svc.RedeemPair(ctx, st2.Code, "")
+	res, err := svc.RedeemPair(ctx, st2.Code, "", "")
 	if err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestPairGenerateStatusRedeem(t *testing.T) {
 		t.Fatalf("redeem result: %+v", res)
 	}
 	// Second use of the same code: no active token left.
-	if _, err := svc.RedeemPair(ctx, st2.Code, ""); err != ErrNoActiveToken {
+	if _, err := svc.RedeemPair(ctx, st2.Code, "", ""); err != ErrNoActiveToken {
 		t.Fatalf("second redeem: err=%v, want ErrNoActiveToken", err)
 	}
 	// The redeem snapshot opens with the code and restores the account.
@@ -340,7 +340,7 @@ func TestPairStatusAfterRestartKeepsCode(t *testing.T) {
 		t.Fatalf("expires after restart: %v, want %v", st.ExpiresAt, info.ExpiresAt)
 	}
 	// The kept code still redeems after the "restart".
-	if _, err := svc.RedeemPair(ctx, info.Code, ""); err != nil {
+	if _, err := svc.RedeemPair(ctx, info.Code, "", ""); err != nil {
 		t.Fatalf("redeem after restart: %v", err)
 	}
 }
@@ -504,7 +504,7 @@ func TestPairSnapshotRestoresOnFreshDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := svc.RedeemPair(ctx, info.Code, "")
+	res, err := svc.RedeemPair(ctx, info.Code, "", "")
 	if err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
@@ -688,7 +688,7 @@ func TestPairStatusAutoRegeneratesAfterExpiry(t *testing.T) {
 		t.Fatalf("status after expiry: %+v (old code %q)", st2, info.Code)
 	}
 	// And the regenerated code actually redeems (single use, as usual).
-	if _, err := svc.RedeemPair(ctx, st2.Code, ""); err != nil {
+	if _, err := svc.RedeemPair(ctx, st2.Code, "", ""); err != nil {
 		t.Fatalf("redeem regenerated code: %v", err)
 	}
 }

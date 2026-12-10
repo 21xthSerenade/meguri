@@ -217,14 +217,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v3/auth/pair/redeem", s.handleAuthPairRedeem) // POST + OPTIONS (CORS preflight from a second device)
 	mux.HandleFunc("POST /api/v3/auth/backup/export", s.handleAuthBackupExport)
 	mux.HandleFunc("POST /api/v3/auth/backup/import", s.handleAuthBackupImport)
-	mux.HandleFunc("POST /api/v3/auth/backups/reencrypt", s.handleAuthBackupsReencrypt) // C19
-	mux.HandleFunc("GET /api/v3/auth/backups", s.handleAuthBackupsList)                 // C19
-	mux.HandleFunc("GET /api/v3/auth/email/settings", s.handleAuthEmailSettingsGet)     // C22
-	mux.HandleFunc("POST /api/v3/auth/email/settings", s.handleAuthEmailSettingsPost)   // C22
-	mux.HandleFunc("POST /api/v3/auth/email/test", s.handleAuthEmailTest)               // C22
-	mux.HandleFunc("GET /api/v3/auth/sync/status", s.handleAuthSyncStatus)              // C24
-	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)      // C24
-	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                    // C27
+	mux.HandleFunc("POST /api/v3/auth/backups/reencrypt", s.handleAuthBackupsReencrypt)    // C19
+	mux.HandleFunc("GET /api/v3/auth/backups", s.handleAuthBackupsList)                    // C19
+	mux.HandleFunc("GET /api/v3/auth/email/settings", s.handleAuthEmailSettingsGet)        // C22
+	mux.HandleFunc("POST /api/v3/auth/email/settings", s.handleAuthEmailSettingsPost)      // C22
+	mux.HandleFunc("POST /api/v3/auth/email/test", s.handleAuthEmailTest)                  // C22
+	mux.HandleFunc("GET /api/v3/auth/sync/status", s.handleAuthSyncStatus)                 // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)         // C24
+	mux.HandleFunc("GET /api/v3/auth/sync/delta", s.handleAuthSyncDelta)                   // C24 peer pull
+	mux.HandleFunc("POST /api/v3/auth/sync/delta", s.handleAuthSyncDelta)                  // C24 peer push
+	mux.HandleFunc("GET /api/v3/auth/sync/peers", s.handleAuthSyncPeers)                   // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/peers/{id}/revoke", s.handleAuthSyncPeerRevoke) // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/peer/forget", s.handleAuthSyncPeerForget)       // C24
+	mux.HandleFunc("POST /api/v3/auth/sync/now", s.handleAuthSyncNow)                      // C24
+	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                       // C27
 	// Format Translator, Token Saver, Proxy Pools, Tunnel, updates (v0.3.1).
 	mux.HandleFunc("GET /api/v3/translator/settings", s.handleTranslatorSettings)
 	mux.HandleFunc("POST /api/v3/translator/settings", s.handleTranslatorSettings)

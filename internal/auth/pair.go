@@ -321,7 +321,13 @@ type RedeemResult struct {
 //     new code shown in its Settings;
 //   - a correct code works once: the token is deleted right away and
 //     can never be reused.
-func (s *Service) RedeemPair(ctx context.Context, code, email string) (RedeemResult, error) {
+//
+// C24: a successful redeem also issues a long-lived sync credential
+// for the new device (deviceLabel is its user-agent label, "" when
+// unknown) and embeds the grant in the snapshot, encrypted with the
+// pair key. The pair code stays single-use; the credential is what
+// lets the devices sync incrementally afterwards without re-pairing.
+func (s *Service) RedeemPair(ctx context.Context, code, email, deviceLabel string) (RedeemResult, error) {
 	code = strings.Map(func(r rune) rune {
 		if r == ' ' || r == '-' {
 			return -1
@@ -377,7 +383,13 @@ func (s *Service) RedeemPair(ctx context.Context, code, email string) (RedeemRes
 	if err := s.db.DeleteAuthPairToken(ctx, match.ID); err != nil {
 		return RedeemResult{}, err
 	}
-	snapshot, err := s.buildSnapshot(ctx, user, pairKey(code), nil)
+	// C24: issue the long-lived sync credential for the new device
+	// before building the snapshot, so the grant travels inside it.
+	grant, err := s.IssueSyncCredential(ctx, user.ID, deviceLabel)
+	if err != nil {
+		return RedeemResult{}, fmt.Errorf("auth: issue sync credential: %w", err)
+	}
+	snapshot, err := s.buildSnapshot(ctx, user, pairKey(code), nil, &grant)
 	if err != nil {
 		return RedeemResult{}, fmt.Errorf("auth: build sync snapshot: %w", err)
 	}

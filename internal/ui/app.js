@@ -1571,7 +1571,10 @@
     }).then(function (body) {
       if (!body.snapshot) throw new Error("no snapshot in redeem response");
       return sha256Hex("meguri-pair-v1:" + code).then(function (hex) {
-        return apiPost("/api/v3/auth/backup/import", { snapshot: body.snapshot, key: hexToBase64(hex) });
+        // C24: pass the old device's origin so this device stores
+        // the sync credential from the snapshot and can pull/push
+        // incremental deltas from it afterwards without re-pairing.
+        return apiPost("/api/v3/auth/backup/import", { snapshot: body.snapshot, key: hexToBase64(hex), peer_origin: base });
       });
     });
   }
@@ -3083,6 +3086,10 @@
       '<div id="accPairBox"><p>' + esc(t("accountPairEmpty")) + '</p></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accGenPair">' + esc(t("accountPairCreate")) + "</button></div>" +
       '<p id="accPairMsg" style="font-size:13px"></p></div>' +
+      '<div class="card" id="accSyncCard"><h2>' + esc(t("syncContTitle")) + "</h2><p>" + esc(t("syncContSub")) + "</p>" +
+      '<div id="accSyncBox"><p>' + esc(t("loading")) + "</p></div>" +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accSyncNow">' + esc(t("syncContNow")) + "</button></div>" +
+      '<p id="accSyncMsg" style="font-size:13px"></p></div>' +
       '<div class="card"><h2>' + esc(t("accountBackupTitle")) + "</h2><p>" + esc(t("accountBackupSub")) + "</p>" +
       '<label class="fld"><span>' + esc(t("accountBackupPassword")) + '</span><input class="input" id="accBackupPw" type="password" autocomplete="off"></label>' +
       '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accExport">' + esc(t("accountBackupExport")) + "</button>" +
@@ -3180,6 +3187,67 @@
       }).catch(function (e) { if (m) m.textContent = gateErr(e); });
     });
     refreshPair();
+    // Continuous sync (C24): paired peers + credentials issued by
+    // this device, with Sync Now, Forget and Revoke. The status
+    // endpoint carries the pull/push watermarks; the peers endpoint
+    // carries the two lists.
+    var drawSync = function (st, pr) {
+      var box = $("accSyncBox");
+      if (!box) return;
+      var peers = (pr && pr.peers) || [], issued = (pr && pr.issued) || [];
+      if (!peers.length && !issued.length) {
+        box.innerHTML = "<p>" + esc(t("syncContNoPeer")) + "</p>";
+        return;
+      }
+      var h = "";
+      peers.forEach(function (p) {
+        h += '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("syncContPeer")) + "</span><span><b>" + esc(p.origin || "") + "</b>" + (p.device_label ? " · " + esc(p.device_label) : "") + "</span></div>" +
+          '<div class="kv-row"><span class="kv-label">' + esc(t("syncContLastSync")) + "</span><span>" + esc(p.last_sync_at ? fmtDate(p.last_sync_at) : t("accountNever")) + "</span></div>" +
+          '<div class="kv-row"><span class="kv-label">' + esc(t("syncContLastPull")) + "</span><span>" + esc(p.last_pull_at ? fmtDate(p.last_pull_at) : t("accountNever")) + "</span></div>" +
+          '<div class="kv-row"><span class="kv-label">' + esc(t("syncContLastPush")) + "</span><span>" + esc(p.last_push_at ? fmtDate(p.last_push_at) : t("accountNever")) + "</span></div>";
+        if (p.last_error) h += '<div class="kv-row"><span class="kv-label">' + esc(t("syncContError")) + '</span><span>' + esc(p.last_error) + "</span></div>";
+        h += '</div><div class="row" style="margin-top:8px"><button class="btn small" type="button" data-forget="' + esc(p.credential_id || "") + '">' + esc(t("syncContForget")) + "</button></div>";
+      });
+      if (issued.length) {
+        h += '<h2 style="margin-top:14px">' + esc(t("syncContIssued")) + "</h2>";
+        issued.forEach(function (c) {
+          h += '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(c.device_label || c.id || "") + "</span><span>" + esc(c.created_at ? fmtDate(c.created_at) : "") + (c.last_used_at ? " · " + esc(fmtDate(c.last_used_at)) : "") + "</span></div></div>";
+          if (c.revoked) {
+            h += "<p>" + esc(t("syncContRevoked")) + "</p>";
+          } else {
+            h += '<div class="row" style="margin-top:8px"><button class="btn small danger" type="button" data-revoke="' + esc(c.id || "") + '">' + esc(t("syncContRevoke")) + "</button></div>";
+          }
+        });
+      }
+      box.innerHTML = h;
+      box.querySelectorAll("[data-forget]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          apiPost("/api/v3/auth/sync/peer/forget", { credential_id: b.getAttribute("data-forget") }).then(refreshSync).catch(function (e) { var m = $("accSyncMsg"); if (m) m.textContent = gateErr(e); });
+        });
+      });
+      box.querySelectorAll("[data-revoke]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          apiPost("/api/v3/auth/sync/peers/" + encodeURIComponent(b.getAttribute("data-revoke")) + "/revoke", {}).then(refreshSync).catch(function (e) { var m = $("accSyncMsg"); if (m) m.textContent = gateErr(e); });
+        });
+      });
+    };
+    var refreshSync = function () {
+      api("/api/v3/auth/sync/status").then(function (st) {
+        api("/api/v3/auth/sync/peers").then(function (pr) { drawSync(st, pr); }).catch(function () { drawSync(st, null); });
+      }).catch(function (e) {
+        var m = $("accSyncMsg");
+        if (m) m.textContent = gateErr(e);
+      });
+    };
+    $("accSyncNow").addEventListener("click", function () {
+      var m = $("accSyncMsg");
+      if (m) m.textContent = t("loading");
+      apiPost("/api/v3/auth/sync/now", {}).then(function () {
+        if (m) m.textContent = t("syncContSynced");
+        refreshSync();
+      }).catch(function (e) { if (m) m.textContent = gateErr(e); });
+    });
+    refreshSync();
     // Backup export / import (file).
     $("accExport").addEventListener("click", function () {
       var pw = $("accBackupPw").value;

@@ -73,6 +73,13 @@ type Snapshot struct {
 	// Client=nil: the browser-side half is not part of a pair sync
 	// (server chats move in Chats above instead).
 	Client json.RawMessage `json:"client,omitempty"`
+	// SyncCredential is the long-lived sync grant for the new device
+	// (C24). It is set ONLY on pair snapshots built by RedeemPair —
+	// never on file exports or auto-backups, which must not hand out
+	// a credential to whoever holds the file. The snapshot is
+	// encrypted with the pair key, so only the device that typed
+	// the code can read the grant inside it.
+	SyncCredential *SyncCredentialGrant `json:"sync_credential,omitempty"`
 }
 
 // SnapshotUsageEvent is one usage_events row in a snapshot.
@@ -117,18 +124,24 @@ type SnapshotAttachment struct {
 	CreatedAt   string `json:"created_at"`
 }
 
-// SnapshotMessage is one messages row in a snapshot.
+// SnapshotMessage is one messages row in a snapshot. Usage carries
+// the real token counts + serving quota percent (A5); empty/zero in
+// snapshots written before v0.3.1.
 type SnapshotMessage struct {
-	ID          string   `json:"id"`
-	ChatID      string   `json:"chat_id"`
-	Role        string   `json:"role"`
-	Content     string   `json:"content"`
-	Provider    string   `json:"provider"`
-	AccountID   string   `json:"account_id"`
-	Model       string   `json:"model"`
-	Attachments []string `json:"attachments"`
-	Pinned      bool     `json:"pinned"`
-	CreatedAt   string   `json:"created_at"`
+	ID               string   `json:"id"`
+	ChatID           string   `json:"chat_id"`
+	Role             string   `json:"role"`
+	Content          string   `json:"content"`
+	Provider         string   `json:"provider"`
+	AccountID        string   `json:"account_id"`
+	Model            string   `json:"model"`
+	Attachments      []string `json:"attachments"`
+	Pinned           bool     `json:"pinned"`
+	PromptTokens     int      `json:"prompt_tokens,omitempty"`
+	CompletionTokens int      `json:"completion_tokens,omitempty"`
+	TotalTokens      int      `json:"total_tokens,omitempty"`
+	QuotaPercent     float64  `json:"quota_percent,omitempty"`
+	CreatedAt        string   `json:"created_at"`
 }
 
 // SnapshotUser is the local account inside a snapshot.
@@ -139,22 +152,33 @@ type SnapshotUser struct {
 	PasswordHash        string `json:"password_hash"`
 	SeedPhraseEncrypted string `json:"seed_phrase_encrypted"` // base64, backup-key encrypted
 	CreatedAt           string `json:"created_at"`
+	// UpdatedAt is the last profile/password change (C24 delta LWW);
+	// empty in snapshots written before v0.3.1, where it is ignored.
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // SnapshotAccount is one provider account; the API key is base64 of
 // the backup-key-encrypted key, "" when the account uses OAuth.
+// DefaultModel / ThinkingLevel / ManualQuota* travel too (C24): a
+// delta that carried an account without them would wipe the peer's
+// per-account defaults. They are empty/zero in snapshots written
+// before v0.3.1, where the restore keeps today's behaviour (unset).
 type SnapshotAccount struct {
-	ID              string `json:"id"`
-	ProviderID      string `json:"provider_id"`
-	Name            string `json:"name"`
-	Email           string `json:"email"`
-	Nickname        string `json:"nickname"`
-	AuthKind        string `json:"auth_kind"`
-	APIKeyEncrypted string `json:"api_key_encrypted"`
-	Enabled         bool   `json:"enabled"`
-	RoundRobinOrder int    `json:"round_robin_order"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	ID               string `json:"id"`
+	ProviderID       string `json:"provider_id"`
+	Name             string `json:"name"`
+	Email            string `json:"email"`
+	Nickname         string `json:"nickname"`
+	AuthKind         string `json:"auth_kind"`
+	APIKeyEncrypted  string `json:"api_key_encrypted"`
+	Enabled          bool   `json:"enabled"`
+	RoundRobinOrder  int    `json:"round_robin_order"`
+	DefaultModel     string `json:"default_model,omitempty"`
+	ThinkingLevel    string `json:"thinking_level,omitempty"`
+	ManualQuotaLimit int64  `json:"manual_quota_limit,omitempty"`
+	ManualQuotaReset string `json:"manual_quota_reset,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 // SnapshotToken is one OAuth token pair, both tokens base64 of
@@ -167,6 +191,10 @@ type SnapshotToken struct {
 	ExpiresAt             string `json:"expires_at"`
 	TokenType             string `json:"token_type"`
 	Scope                 string `json:"scope"`
+	// CreatedAt / UpdatedAt are the token row's clocks (C24 delta
+	// LWW); empty in snapshots written before v0.3.1.
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // BackupFile is the downloadable file: the snapshot encrypted with a
@@ -215,8 +243,10 @@ func (s *Service) reencryptFromBackup(backupKey []byte, b64 string) ([]byte, err
 
 // buildSnapshotBytes gathers the device's rows into a Snapshot and
 // encrypts it under backupKey, returning base64 nonce||ciphertext.
-// client is embedded as-is (file export only).
-func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, backupKey []byte, client json.RawMessage) (string, error) {
+// client is embedded as-is (file export only). grant, when non-nil,
+// is the C24 sync grant embedded for the new device (pair snapshots
+// only — file exports and auto-backups pass nil).
+func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, backupKey []byte, client json.RawMessage, grant *SyncCredentialGrant) (string, error) {
 	seedB64, err := s.reencryptForBackup(backupKey, user.SeedPhraseEncrypted)
 	if err != nil {
 		return "", err
@@ -231,8 +261,10 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 			PasswordHash:        user.PasswordHash,
 			SeedPhraseEncrypted: seedB64,
 			CreatedAt:           user.CreatedAt.Format(time.RFC3339),
+			UpdatedAt:           user.UpdatedAt.Format(time.RFC3339),
 		},
-		Client: client,
+		Client:         client,
+		SyncCredential: grant,
 	}
 	providers, err := s.db.ListProviders(ctx)
 	if err != nil {
@@ -252,6 +284,8 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 			ID: a.ID, ProviderID: a.ProviderID, Name: a.Name, Email: a.Email,
 			Nickname: a.Nickname, AuthKind: a.AuthKind, APIKeyEncrypted: keyB64,
 			Enabled: a.Enabled, RoundRobinOrder: a.RoundRobinOrder,
+			DefaultModel: a.DefaultModel, ThinkingLevel: a.ThinkingLevel,
+			ManualQuotaLimit: a.ManualQuotaLimit, ManualQuotaReset: a.ManualQuotaReset,
 			CreatedAt: a.CreatedAt.Format(time.RFC3339), UpdatedAt: a.UpdatedAt.Format(time.RFC3339),
 		})
 	}
@@ -276,6 +310,7 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 			AccountID: t.AccountID, ProviderID: t.ProviderID,
 			AccessTokenEncrypted: accB64, RefreshTokenEncrypted: refB64,
 			ExpiresAt: expires, TokenType: t.TokenType, Scope: t.Scope,
+			CreatedAt: t.CreatedAt.Format(time.RFC3339), UpdatedAt: t.UpdatedAt.Format(time.RFC3339),
 		})
 	}
 	settings, err := s.db.ListAllSettings(ctx)
@@ -347,6 +382,8 @@ func (s *Service) buildSnapshotBytes(ctx context.Context, user db.LocalUser, bac
 				ID: m.ID, ChatID: m.ChatID, Role: m.Role, Content: m.Content,
 				Provider: m.Provider, AccountID: m.AccountID, Model: m.Model,
 				Attachments: m.Attachments, Pinned: m.Pinned,
+				PromptTokens: m.PromptTokens, CompletionTokens: m.CompletionTokens,
+				TotalTokens: m.TotalTokens, QuotaPercent: m.QuotaPercent,
 				CreatedAt: m.CreatedAt.Format(time.RFC3339),
 			})
 		}
@@ -415,9 +452,10 @@ func encryptSnapshotBytes(snap Snapshot, key []byte) (string, error) {
 }
 
 // buildSnapshot is the pair-sync variant: same snapshot, key derived
-// from the pairing code, no browser-side client data.
-func (s *Service) buildSnapshot(ctx context.Context, user db.LocalUser, backupKey []byte, client json.RawMessage) (string, error) {
-	return s.buildSnapshotBytes(ctx, user, backupKey, client)
+// from the pairing code, no browser-side client data. grant is the
+// C24 sync credential issued for the new device at redeem time.
+func (s *Service) buildSnapshot(ctx context.Context, user db.LocalUser, backupKey []byte, client json.RawMessage, grant *SyncCredentialGrant) (string, error) {
+	return s.buildSnapshotBytes(ctx, user, backupKey, client, grant)
 }
 
 // ExportBackup builds the encrypted backup file for the signed-in
@@ -446,7 +484,7 @@ func (s *Service) ExportBackup(ctx context.Context, token, password string, clie
 	if err != nil {
 		return BackupFile{}, fmt.Errorf("auth: derive backup key: %w", err)
 	}
-	data, err := s.buildSnapshotBytes(ctx, user, key, client)
+	data, err := s.buildSnapshotBytes(ctx, user, key, client, nil)
 	if err != nil {
 		return BackupFile{}, err
 	}
@@ -797,6 +835,8 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 			ID: a.ID, ProviderID: a.ProviderID, Name: a.Name, Email: a.Email,
 			Nickname: a.Nickname, AuthKind: a.AuthKind, APIKeyEncrypted: key,
 			Enabled: a.Enabled, RoundRobinOrder: a.RoundRobinOrder,
+			DefaultModel: a.DefaultModel, ThinkingLevel: a.ThinkingLevel,
+			ManualQuotaLimit: a.ManualQuotaLimit, ManualQuotaReset: a.ManualQuotaReset,
 			CreatedAt: created, UpdatedAt: updated,
 		}
 		if _, err := s.db.GetAccount(ctx, a.ID); err != nil {
@@ -904,7 +944,9 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 			if err := s.db.RestoreMessage(ctx, db.ChatMessage{
 				ID: sm.ID, ChatID: sm.ChatID, Role: sm.Role, Content: sm.Content,
 				Provider: sm.Provider, AccountID: sm.AccountID, Model: sm.Model,
-				Attachments: sm.Attachments, Pinned: sm.Pinned, CreatedAt: mcreated,
+				Attachments: sm.Attachments, Pinned: sm.Pinned,
+				PromptTokens: sm.PromptTokens, CompletionTokens: sm.CompletionTokens,
+				TotalTokens: sm.TotalTokens, QuotaPercent: sm.QuotaPercent, CreatedAt: mcreated,
 			}); err != nil {
 				return ApplyResult{}, fmt.Errorf("auth: restore message %q: %w", sm.ID, err)
 			}
@@ -921,11 +963,13 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 	// into the result the same way.
 	seenSkipped := map[string]bool{}
 	for _, sa := range snap.Attachments {
-		if !s.restoreSnapshotAttachment(ctx, sa, &res) {
+		if !s.restoreSnapshotAttachment(ctx, sa) {
 			if !seenSkipped[sa.ID] {
 				seenSkipped[sa.ID] = true
 				res.SkippedAttachments = append(res.SkippedAttachments, sa.ID)
 			}
+		} else {
+			res.Attachments++
 		}
 	}
 	for _, id := range snap.SkippedAttachments {
@@ -941,10 +985,10 @@ func (s *Service) ApplySnapshot(ctx context.Context, snap Snapshot, backupKey []
 // restoreSnapshotAttachment writes one snapshot attachment's file
 // and row. It returns false when the file could not be restored
 // (bad data, no attachment directory, unwritable disk); the caller
-// lists the id as skipped. A row that already exists is kept
-// (INSERT OR IGNORE) — but only after the file is written, so the
-// row never points at a file that is not there.
-func (s *Service) restoreSnapshotAttachment(ctx context.Context, sa SnapshotAttachment, res *ApplyResult) bool {
+// lists the id as skipped and counts the success itself. A row that
+// already exists is kept (INSERT OR IGNORE) — but only after the file
+// is written, so the row never points at a file that is not there.
+func (s *Service) restoreSnapshotAttachment(ctx context.Context, sa SnapshotAttachment) bool {
 	raw, err := base64.StdEncoding.DecodeString(sa.Data)
 	if err != nil || len(raw) == 0 {
 		return false
@@ -979,7 +1023,6 @@ func (s *Service) restoreSnapshotAttachment(ctx context.Context, sa SnapshotAtta
 		_ = os.Remove(path)
 		return false
 	}
-	res.Attachments++
 	return true
 }
 

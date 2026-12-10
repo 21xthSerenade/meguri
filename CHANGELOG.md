@@ -129,6 +129,25 @@ features outside the spec were added; MCP was removed entirely
 - Supabase email sending (C22): the BYO email test now sends through
   Supabase Auth `POST /auth/v1/otp` with the stored project key;
   Supabase sends its own OTP template (not Meguri's custom text).
+- Incremental sync between devices (C24): after pairing, the old
+  device issues a long-lived per-device sync credential (32 random
+  bytes, stored encrypted with the device key on both sides,
+  revocable from the issuing device) embedded in the pair snapshot;
+  the pair code itself stays single-use. The new device then pulls
+  the peer's delta and pushes its own every 5 minutes, on demand
+  (Settings > Account & Sync > Sync now) and at shutdown, over the
+  LAN with `--allow-lan`. Deltas carry only rows changed since the
+  last watermark (updated_at / created_at), encrypted under the sync
+  secret; conflicts resolve last-write-wins per row with per-chat
+  message merge, nothing is ever deleted. New endpoints
+  `GET/POST /api/v3/auth/sync/delta` (peer, credential auth),
+  `GET /api/v3/auth/sync/peers`, `POST .../peers/{id}/revoke`,
+  `POST /api/v3/auth/sync/peer/forget`, `POST /api/v3/auth/sync/now`.
+  The pairing import now passes the old device's origin, so the
+  credential is stored and sync starts automatically. Honest limits:
+  deletions do not propagate, usage_events do not travel (quota
+  snapshots do), and both devices must be reachable on the same
+  network — there is still no central server or cloud relay.
 - Attribution (D3.3): "Adapted from 9Router (MIT)" comments added to
   the router (selector/tiers/combo), provider registry and quota
   tracker, where the ported logic lives.
@@ -141,9 +160,7 @@ features outside the spec were added; MCP was removed entirely
   end-to-end in a real browser are still unproven live.
 - `/v1/search` remains an honest 501 (no provider offers a search
   backend; nothing was invented).
-- C24 incremental push/pull between devices is not built (it needs a
-  long-lived sync credential; the pair code is single-use by design).
-  C27 mDNS/SSDP discovery is not built (no mDNS library in go.mod).
+- C27 mDNS/SSDP discovery is not built (no mDNS library in go.mod).
   Agent Mode has no native provider tool calling (`ChatRequest` has
   no Tools field); the structured/fenced fallback is the honest one.
 - B02: 5 providers have no Simple Icons logo (`blackbox`, `amazonq`,

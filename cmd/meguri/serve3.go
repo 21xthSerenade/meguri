@@ -353,6 +353,10 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	srv.SetOAuthFlowConfig(oauthCfg)
 	srv.SetAuth(authSvc)
+	// Incremental peer sync (C24): after pairing, this device pulls
+	// the peer's delta and pushes its own every 5 minutes (plus on
+	// demand and at shutdown). No peer configured means no-op.
+	authSvc.StartSyncLoop(schedCtx)
 	// Proxy Pools (v0.3.1): load the persisted config and install
 	// it as the upstream proxy function, so enabling a pool takes
 	// effect on the next upstream request without rebuilding
@@ -406,6 +410,13 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	// local auto-backup before the process exits.
 	if authSvc != nil {
 		_, _ = authSvc.AutoBackupNow(context.Background())
+		// App-close incremental sync (C24): one last pull+push so
+		// changes made since the last 5-minute tick still reach
+		// the peer. Best effort with a short timeout — shutdown
+		// must not hang on an unreachable peer.
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		_, _ = authSvc.SyncNow(syncCtx)
+		syncCancel()
 	}
 	schedCancel()
 	_ = mitmSvc.Stop()
