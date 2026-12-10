@@ -24,6 +24,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/app"
 	"github.com/21xthSerenade/meguri/internal/auth"
 	"github.com/21xthSerenade/meguri/internal/chat"
+	"github.com/21xthSerenade/meguri/internal/mdns"
 	"github.com/21xthSerenade/meguri/internal/memory"
 	"github.com/21xthSerenade/meguri/internal/mitm"
 	"github.com/21xthSerenade/meguri/internal/observability"
@@ -81,10 +82,20 @@ type Server struct {
 	// bridge is not wired: status still answers from the persisted
 	// config, but enabling returns 503.
 	MITM *mitm.Service
+	// Discovery is the mDNS LAN discovery service (C27, v0.3.1).
+	// Nil means discovery is not wired: the /api/v3/auth/pair/discover
+	// endpoints still answer, but with available:false, and pair/lan
+	// reports no peers. Browsing never advertises anything; the
+	// service only announces this device when serve3 started it
+	// with --allow-lan on a LAN address.
+	Discovery *mdns.Service
 }
 
 // SetAllowLAN enables (or disables) private-LAN remotes.
 func (s *Server) SetAllowLAN(allow bool) { s.AllowLAN = allow }
+
+// SetDiscovery wires the mDNS LAN discovery service (C27, v0.3.1).
+func (s *Server) SetDiscovery(svc *mdns.Service) { s.Discovery = svc }
 
 // SetMemory wires the shared-memory service after construction.
 // NewServer's signature is unchanged so existing tests keep working.
@@ -225,6 +236,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v3/auth/sync/status", s.handleAuthSyncStatus)              // C24
 	mux.HandleFunc("POST /api/v3/auth/sync/backup-now", s.handleAuthSyncBackupNow)      // C24
 	mux.HandleFunc("GET /api/v3/auth/pair/lan", s.handleAuthPairLAN)                    // C27
+	mux.HandleFunc("/api/v3/auth/pair/discover", s.handleAuthPairDiscover)              // C27 (GET cached peers, POST scans)
 	// Format Translator, Token Saver, Proxy Pools, Tunnel, updates (v0.3.1).
 	mux.HandleFunc("GET /api/v3/translator/settings", s.handleTranslatorSettings)
 	mux.HandleFunc("POST /api/v3/translator/settings", s.handleTranslatorSettings)

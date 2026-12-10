@@ -18,8 +18,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/21xthSerenade/meguri/internal/auth"
+	"github.com/21xthSerenade/meguri/internal/mdns"
 	"github.com/skip2/go-qrcode"
 )
 
@@ -451,9 +453,10 @@ func (s *Server) handleAuthPairRedeem(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAuthPairLAN returns this server's LAN addresses + the
-// manual pairing guide (C27): what the new device must type when
-// there is no mDNS discovery. allow_lan says whether this server
-// even accepts LAN remotes right now.
+// manual pairing guide (C27). allow_lan says whether this server
+// even accepts LAN remotes right now. discovery is the mDNS snapshot
+// (cached peers from the last scan, if any): the manual address +
+// guide stay as the fallback when discovery finds nothing.
 func (s *Server) handleAuthPairLAN(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuth(w) {
 		return
@@ -466,7 +469,98 @@ func (s *Server) handleAuthPairLAN(w http.ResponseWriter, r *http.Request) {
 		"lan_addresses": addrs,
 		"allow_lan":     s.AllowLAN,
 		"guide":         auth.LANPairGuide,
+		"discovery":     s.discoverySnapshot(),
 	})
+}
+
+// discoverySnapshot describes the mDNS state for the API: whether
+// discovery can work on this device at all, whether this device is
+// advertising itself, under which instance name, and the peers from
+// the last scan (GET never scans by itself — the UI shows the cached
+// list until the user taps Scan).
+func (s *Server) discoverySnapshot() map[string]any {
+	peers := []mdns.Peer{}
+	if s.Discovery == nil {
+		return map[string]any{
+			"available":   false,
+			"advertising": false,
+			"instance":    "",
+			"peers":       peers,
+			"reason":      "mDNS discovery is not wired in this build",
+		}
+	}
+	if len(mdns.MulticastInterfaces()) == 0 {
+		return map[string]any{
+			"available":   false,
+			"advertising": s.Discovery.Advertising(),
+			"instance":    s.Discovery.AdvertisedInstance(),
+			"peers":       peers,
+			"reason":      "no multicast-capable network interface on this device",
+		}
+	}
+	return map[string]any{
+		"available":   true,
+		"advertising": s.Discovery.Advertising(),
+		"instance":    s.Discovery.AdvertisedInstance(),
+		"peers":       s.Discovery.Peers(),
+	}
+}
+
+// handleAuthPairDiscover is the mDNS discovery endpoint (C27,
+// v0.3.1). GET returns the cached snapshot (no scan). POST runs a
+// fresh on-demand scan — {"timeout_seconds": 5} is optional, the
+// default is 5s and anything over 15s is capped — and returns the
+// snapshot with scanned:true and the scan length used. A scan that
+// cannot start (no multicast interface) answers 200 with
+// available:false and a reason, exactly like the snapshot: the UI
+// shows the reason instead of an error page. The endpoints need a
+// session like the rest of /api/v3/* once an account exists
+// (authGate), plus requireAuth here; discovery itself never
+// authenticates a peer — pairing still needs the 6-digit code.
+func (s *Server) handleAuthPairDiscover(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuth(w) {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.discoverySnapshot())
+		return
+	case http.MethodPost:
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+		return
+	}
+	if s.Discovery == nil {
+		writeJSON(w, http.StatusOK, s.discoverySnapshot())
+		return
+	}
+	var req struct {
+		TimeoutSeconds float64 `json:"timeout_seconds"`
+	}
+	// An empty POST body means "default scan": decodeJSON would 400
+	// on EOF, so only decode when the client actually sent a body.
+	if r.ContentLength != 0 {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+	}
+	timeout := mdns.DefaultScanTimeout
+	if req.TimeoutSeconds > 0 {
+		timeout = time.Duration(req.TimeoutSeconds * float64(time.Second))
+	}
+	peers, err := s.Discovery.Scan(r.Context(), timeout)
+	if err != nil {
+		snap := s.discoverySnapshot()
+		snap["available"] = false
+		snap["reason"] = err.Error()
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+	snap := s.discoverySnapshot()
+	snap["peers"] = peers
+	snap["scanned"] = true
+	snap["scan_seconds"] = timeout.Seconds()
+	writeJSON(w, http.StatusOK, snap)
 }
 
 // --- local backups: re-encrypt + list (C19) ---

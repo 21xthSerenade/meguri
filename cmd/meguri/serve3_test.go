@@ -41,3 +41,30 @@ func TestServe3FlagsAllowLAN(t *testing.T) {
 		t.Fatal("--allow-lan must default to off")
 	}
 }
+
+// TestLANReachableListen (C27): mDNS advertising must only happen
+// when the listen address is actually reachable from the LAN —
+// never for a loopback listen, where the advertised port would
+// point at the other device itself.
+func TestLANReachableListen(t *testing.T) {
+	cases := []struct {
+		listen string
+		want   bool
+	}{
+		{"127.0.0.1:8080", false},
+		{"localhost:8080", false},
+		{"[::1]:8080", false},
+		{":8080", true},
+		{"0.0.0.0:8080", true},
+		{"192.168.1.10:8080", true},
+		{"10.0.0.5:8080", true},
+		{"169.254.1.2:8080", true},
+		{"8.8.8.8:8080", false},
+		{"not-an-address", false},
+	}
+	for _, tc := range cases {
+		if got := lanReachableListen(tc.listen); got != tc.want {
+			t.Errorf("lanReachableListen(%q) = %v, want %v", tc.listen, got, tc.want)
+		}
+	}
+}

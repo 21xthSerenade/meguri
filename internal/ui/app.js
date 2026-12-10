@@ -3083,6 +3083,11 @@
       '<div id="accPairBox"><p>' + esc(t("accountPairEmpty")) + '</p></div>' +
       '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accGenPair">' + esc(t("accountPairCreate")) + "</button></div>" +
       '<p id="accPairMsg" style="font-size:13px"></p></div>' +
+      '<div class="card" id="accDiscoverCard"><h2>' + esc(t("accountDiscoverTitle")) + "</h2><p>" + esc(t("accountDiscoverSub")) + "</p>" +
+      '<div id="accDiscoverStatus"></div>' +
+      '<div id="accDiscoverList"></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn" type="button" id="accDiscoverScan">' + esc(t("accountDiscoverScan")) + "</button></div>" +
+      '<p id="accDiscoverMsg" style="font-size:13px"></p></div>' +
       '<div class="card"><h2>' + esc(t("accountBackupTitle")) + "</h2><p>" + esc(t("accountBackupSub")) + "</p>" +
       '<label class="fld"><span>' + esc(t("accountBackupPassword")) + '</span><input class="input" id="accBackupPw" type="password" autocomplete="off"></label>' +
       '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="accExport">' + esc(t("accountBackupExport")) + "</button>" +
@@ -3180,6 +3185,47 @@
       }).catch(function (e) { if (m) m.textContent = gateErr(e); });
     });
     refreshPair();
+    // LAN discovery (C27, v0.3.1): other Meguri devices on this
+    // Wi-Fi, found via mDNS. The list is the cached result of the
+    // last scan; a tap on Scan runs a fresh 5s scan. Advertising
+    // state says whether this device itself can be found (only
+    // with --allow-lan on a LAN address).
+    var drawDiscover = function (d) {
+      var st = $("accDiscoverStatus"), list = $("accDiscoverList");
+      if (!st || !list) return;
+      if (!d || !d.available) {
+        st.innerHTML = "<p>" + esc(t("accountDiscoverUnavailable", { r: (d && d.reason) || "?" })) + "</p>";
+        list.innerHTML = "";
+        return;
+      }
+      st.innerHTML = "<p>" + esc(d.advertising ? t("accountDiscoverOn", { i: d.instance || "" }) : t("accountDiscoverOff")) + "</p>";
+      var peers = d.peers || [];
+      if (peers.length === 0) {
+        list.innerHTML = "<p>" + esc(t("accountDiscoverNone")) + "</p>";
+        return;
+      }
+      list.innerHTML = peers.map(function (p) {
+        var addr = (p.addresses && p.addresses[0]) || "";
+        var url = p.url || (addr && p.port ? "http://" + addr + ":" + p.port : "");
+        var link = url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(url) + "</a>" : esc(addr);
+        return '<div class="kv-row"><span><b>' + esc(p.instance || "") + "</b>" + (p.version ? " · " + esc(p.version) : "") + "</span><span>" + link + "</span></div>";
+      }).join("") + '<p class="auth-hint" style="margin-top:8px">' + esc(t("accountDiscoverPairHint")) + "</p>";
+    };
+    var refreshDiscover = function () {
+      api("/api/v3/auth/pair/discover").then(drawDiscover).catch(function (e) {
+        var m = $("accDiscoverMsg");
+        if (m) m.textContent = gateErr(e);
+      });
+    };
+    $("accDiscoverScan").addEventListener("click", function () {
+      var m = $("accDiscoverMsg");
+      if (m) m.textContent = t("accountDiscoverScanning");
+      apiPost("/api/v3/auth/pair/discover", { timeout_seconds: 5 }).then(function (d) {
+        if (m) m.textContent = "";
+        drawDiscover(d);
+      }).catch(function (e) { if (m) m.textContent = gateErr(e); });
+    });
+    refreshDiscover();
     // Backup export / import (file).
     $("accExport").addEventListener("click", function () {
       var pw = $("accBackupPw").value;
