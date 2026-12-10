@@ -54,6 +54,28 @@ func (f *fakeBackend) DiscoverModels(ctx context.Context) ([]providers.ModelInfo
 func (f *fakeBackend) Test(ctx context.Context) error { return nil }
 func (f *fakeBackend) HasCredential() bool            { return true }
 
+// fakeSearchBackend is a fakeBackend that also searches the web, so
+// /v1/search tests can run without a real Perplexity account. The
+// canned results and the injected error are set by the test.
+type fakeSearchBackend struct {
+	*fakeBackend
+	lastSearch    providers.SearchRequest
+	searchResults []providers.SearchResult
+	searchErr     error
+}
+
+func (f *fakeSearchBackend) Search(ctx context.Context, req providers.SearchRequest) (providers.SearchResponse, error) {
+	f.lastSearch = req
+	if f.searchErr != nil {
+		return providers.SearchResponse{}, f.searchErr
+	}
+	results := f.searchResults
+	if results == nil {
+		results = []providers.SearchResult{{Title: "Example", URL: "https://example.com", Snippet: "an example result"}}
+	}
+	return providers.SearchResponse{ID: "req-test", Results: results}, nil
+}
+
 func testServer(t *testing.T) (*Server, *accounts.Service) {
 	t.Helper()
 	database, err := db.OpenMemory()
@@ -73,9 +95,14 @@ func testServer(t *testing.T) (*Server, *accounts.Service) {
 // sequentially.
 var testFakeBackends map[string]*fakeBackend
 
+// testFakeSearchBackends holds the search backend instances the test
+// registry built, like testFakeBackends for chat.
+var testFakeSearchBackends map[string]*fakeSearchBackend
+
 func testServerOnDB(t *testing.T, database *db.DB) (*Server, *accounts.Service) {
 	t.Helper()
 	testFakeBackends = map[string]*fakeBackend{}
+	testFakeSearchBackends = map[string]*fakeSearchBackend{}
 	reg := providers.NewRegistry()
 	meta := providers.Metadata{ID: "fake", Name: "Fake", Tier: providers.TierFree, Auth: providers.AuthAPIKey, Capabilities: []providers.Capability{providers.CapChat}}
 	models := []providers.ModelInfo{{ID: "m1", Capabilities: []providers.Capability{providers.CapChat}}}
@@ -94,6 +121,18 @@ func testServerOnDB(t *testing.T, database *db.DB) (*Server, *accounts.Service) 
 		be := &fakeBackend{}
 		testFakeBackends["fake2"] = be
 		return providers.NewBase(meta2, models2, be), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Fake search provider (CapSearch + SearchBackend): /v1/search
+	// tests add an account for it; other tests are unaffected.
+	metaS := providers.Metadata{ID: "fakesearch", Name: "Fake Search", Tier: providers.TierFree, Auth: providers.AuthAPIKey, Capabilities: []providers.Capability{providers.CapChat, providers.CapSearch}}
+	modelsS := []providers.ModelInfo{{ID: "ms", Capabilities: []providers.Capability{providers.CapChat, providers.CapSearch}}}
+	if err := reg.Register("fakesearch", func(cfg providers.Config) (providers.Provider, error) {
+		be := &fakeSearchBackend{fakeBackend: &fakeBackend{}}
+		testFakeSearchBackends["fakesearch"] = be
+		testFakeBackends["fakesearch"] = be.fakeBackend
+		return providers.NewBase(metaS, modelsS, be), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

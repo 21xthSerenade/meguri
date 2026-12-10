@@ -129,6 +129,14 @@ features outside the spec were added; MCP was removed entirely
 - Supabase email sending (C22): the BYO email test now sends through
   Supabase Auth `POST /auth/v1/otp` with the stored project key;
   Supabase sends its own OTP template (not Meguri's custom text).
+- `/v1/search` is wired for real: POST /v1/search calls the
+  Perplexity Search API (`POST https://api.perplexity.ai/search`,
+  the only provider in the registry offering a search backend) and
+  returns ranked results (title, URL, snippet, dates), no generated
+  answer. With no Perplexity account it answers 400 naming what to
+  connect; a connected provider that claims search without a backend
+  (Antigravity, disabled) gets its own honest error. The old
+  `handleUnsupported` 501 helper is removed with it.
 - Attribution (D3.3): "Adapted from 9Router (MIT)" comments added to
   the router (selector/tiers/combo), provider registry and quota
   tracker, where the ported logic lives.
@@ -139,8 +147,9 @@ features outside the spec were added; MCP was removed entirely
   LAN sync between two phones, keeper rotation and the memory
   extractor with a real provider account, and compare/attach
   end-to-end in a real browser are still unproven live.
-- `/v1/search` remains an honest 501 (no provider offers a search
-  backend; nothing was invented).
+- `/v1/search` has only been tested against a fake upstream, never
+  against the live Perplexity Search API with a real key; the
+  Perplexity account itself is untested live.
 - C24 incremental push/pull between devices is not built (it needs a
   long-lived sync credential; the pair code is single-use by design).
   C27 mDNS/SSDP discovery is not built (no mDNS library in go.mod).

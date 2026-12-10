@@ -124,7 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/audio/speech", s.handleSpeech)
 	mux.HandleFunc("POST /v1/videos", s.handleVideos)
 	mux.HandleFunc("GET /v1/videos/{id}", s.handleVideoStatus)
-	mux.HandleFunc("POST /v1/search", s.handleUnsupported(providers.CapSearch))
+	mux.HandleFunc("POST /v1/search", s.handleSearch)
 	mux.HandleFunc("POST /v1/fetch", s.handleFetch)
 	// Dashboard API.
 	mux.HandleFunc("GET /api/v3/health", s.handleHealth)
@@ -687,32 +687,6 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
-}
-
-// --- /v1: capability-gated endpoints ---
-//
-// The Core slice's provider backends only implement chat. Endpoints
-// for the other service kinds exist so clients get an honest answer
-// instead of a 404: 400 when no connected provider offers the
-// capability at all, 501 when one does but the backend is not wired
-// yet (a later slice adds the backend method). Image, speech, video,
-// embeddings, transcriptions and fetch are wired (see media.go);
-// search is still a 501: no connected provider offers a search
-// backend, and Meguri does not invent one.
-func (s *Server) handleUnsupported(cap providers.Capability) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		for _, a := range s.Accounts.Enabled() {
-			for _, c := range a.Provider.Capabilities() {
-				if c == cap {
-					writeError(w, http.StatusNotImplemented, "not_implemented",
-						fmt.Sprintf("capability %q is offered by %s but is not wired in the Core slice yet", cap, a.ProviderID))
-					return
-				}
-			}
-		}
-		writeError(w, http.StatusBadRequest, "unsupported_capability",
-			fmt.Sprintf("no connected provider offers capability %q", cap))
-	}
 }
 
 // writeRouterError maps engine failures to HTTP statuses: no candidate

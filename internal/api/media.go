@@ -19,7 +19,8 @@ import (
 // media backends: Stability (image), ElevenLabs (speech), Runway
 // (video). The handler picks the first enabled account whose provider
 // offers the capability and implements the matching backend; with no
-// such account it answers 400, exactly like handleUnsupported did.
+// such account it answers 400, the same honest error search.go gives
+// when no account can search.
 
 // firstImageAccount returns the first enabled account that can
 // generate images, with its backend.
