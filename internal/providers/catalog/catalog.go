@@ -57,6 +57,7 @@ import (
 	"github.com/21xthSerenade/meguri/internal/providers/bedrock"
 	"github.com/21xthSerenade/meguri/internal/providers/elevenlabs"
 	"github.com/21xthSerenade/meguri/internal/providers/openaicompat"
+	"github.com/21xthSerenade/meguri/internal/providers/perplexity"
 	"github.com/21xthSerenade/meguri/internal/providers/replicate"
 	"github.com/21xthSerenade/meguri/internal/providers/runway"
 	"github.com/21xthSerenade/meguri/internal/providers/stability"
@@ -261,7 +262,7 @@ func build(e Entry) providers.Factory {
 			if strings.TrimSpace(cfg.APIKey) != "" {
 				keys = []string{cfg.APIKey}
 			}
-			backend = openaicompat.New(openaicompat.Config{
+			oc := openaicompat.New(openaicompat.Config{
 				Name:         e.ID,
 				BaseURL:      baseURL,
 				Keys:         keys,
@@ -270,6 +271,16 @@ func build(e Entry) providers.Factory {
 				KeyFn:        cfg.TokenFn,
 				OptionalAuth: e.OptionalAuth,
 			})
+			if e.ID == "perplexity" {
+				// Perplexity's Search API lives at the API root, not
+				// under /v1: wrap the chat client so /v1/search has
+				// a real backend (CapSearch) instead of a 501.
+				backend = perplexity.New(perplexity.Config{
+					Chat: oc, APIKey: cfg.APIKey, TokenFn: cfg.TokenFn,
+				})
+			} else {
+				backend = oc
+			}
 		}
 		return providers.NewBase(e.Metadata(), e.StaticModels, backend), nil
 	}

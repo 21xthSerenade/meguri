@@ -122,7 +122,7 @@ var liveEntries = []Entry{
 		Tier:         providers.TierSubscription,
 		Auth:         providers.AuthAPIKey,
 		Capabilities: []providers.Capability{providers.CapChat, providers.CapSearch},
-		Description:  "Perplexity API (OpenAI-compatible). GET /v1/models answers 401 without a key; the bare /models path 404s, so the base URL keeps the /v1.",
+		Description:  "Perplexity API (OpenAI-compatible). GET /v1/models answers 401 without a key; the bare /models path 404s, so the base URL keeps the /v1. Its Search API (POST https://api.perplexity.ai/search) backs /v1/search with ranked web results.",
 		PricingURL:   "https://docs.perplexity.ai/guides/pricing",
 		BaseURL:      "https://api.perplexity.ai/v1",
 		Kind:         KindOpenAI,

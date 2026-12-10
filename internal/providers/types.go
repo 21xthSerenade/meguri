@@ -563,6 +563,56 @@ func (b *Base) EmbeddingBackend() (EmbeddingBackend, bool) {
 	return eb, ok
 }
 
+// --- Search backend (v0.3.1) ---
+//
+// Only Perplexity offers a real search backend: its Search API
+// (POST {root}/search) returns ranked web results with no generated
+// answer. Antigravity also claims CapSearch in its metadata, but it
+// is disabled (unofficial proxying, ToS risk) and has no backend, so
+// /v1/search answers an honest per-provider error for it instead of
+// pretending to search.
+
+// SearchRequest is one POST /v1/search request.
+type SearchRequest struct {
+	Query string
+	// MaxResults caps the results; 0 means the provider default (10).
+	// Perplexity allows 1-20 (1-50 for people search); larger values
+	// are clamped by the backend, never rejected.
+	MaxResults int
+	// SearchType is "" (web), "fast" or "people". Other values are
+	// rejected by the /v1/search handler before the backend is called.
+	SearchType string
+}
+
+// SearchResult is one ranked web result.
+type SearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Snippet     string `json:"snippet"`
+	Date        string `json:"date,omitempty"`
+	LastUpdated string `json:"last_updated,omitempty"`
+}
+
+// SearchResponse is the ranked results for a query.
+type SearchResponse struct {
+	// ID is the upstream request id, "" when the backend has none.
+	ID      string
+	Results []SearchResult
+}
+
+// SearchBackend is implemented by backends that can search the web
+// (Perplexity Search API: POST {root}/search).
+type SearchBackend interface {
+	Search(ctx context.Context, req SearchRequest) (SearchResponse, error)
+}
+
+// SearchBackend returns the search backend when this provider has
+// one (Perplexity); false otherwise.
+func (b *Base) SearchBackend() (SearchBackend, bool) {
+	sb, ok := b.backend.(SearchBackend)
+	return sb, ok
+}
+
 // TranscriptionBackend returns the transcription backend when this
 // provider has one (OpenAI-compatible providers); false otherwise.
 func (b *Base) TranscriptionBackend() (TranscriptionBackend, bool) {

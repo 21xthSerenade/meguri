@@ -435,3 +435,40 @@ func TestMediaProvidersRefuseChat(t *testing.T) {
 		}
 	}
 }
+
+// TestPerplexitySearchBackend asserts the catalog wiring for
+// /v1/search: a catalog-built Perplexity provider exposes a
+// SearchBackend, and Antigravity (disabled, stub backend) does not.
+func TestPerplexitySearchBackend(t *testing.T) {
+	reg := providers.DefaultRegistry()
+
+	// Any provider built on providers.Base exposes SearchBackend
+	// through the embedded Base (Antigravity's Provider embeds it
+	// too), so assert through the accessor, not a concrete type.
+	type searchHolder interface {
+		SearchBackend() (providers.SearchBackend, bool)
+	}
+	pplx, err := reg.BuildFresh("perplexity", providers.Config{APIKey: "pplx-test"})
+	if err != nil {
+		t.Fatalf("BuildFresh perplexity: %v", err)
+	}
+	holder, ok := pplx.(searchHolder)
+	if !ok {
+		t.Fatalf("perplexity provider %T has no SearchBackend accessor", pplx)
+	}
+	if _, ok := holder.SearchBackend(); !ok {
+		t.Error("catalog-built Perplexity has no SearchBackend; /v1/search would 400")
+	}
+
+	ag, err := reg.BuildFresh("antigravity", providers.Config{APIKey: "k"})
+	if err != nil {
+		t.Fatalf("BuildFresh antigravity: %v", err)
+	}
+	agHolder, ok := ag.(searchHolder)
+	if !ok {
+		t.Fatalf("antigravity provider %T has no SearchBackend accessor", ag)
+	}
+	if _, ok := agHolder.SearchBackend(); ok {
+		t.Error("Antigravity must not expose a SearchBackend (disabled provider)")
+	}
+}
