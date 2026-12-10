@@ -472,6 +472,65 @@
   }
 
   /* ---------------- chrome: sidebar, topbar, model menu ---------------- */
+  var voiceRec = null;
+  function speakText(text) {
+    if (!text || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = { en: "en-US", id: "id-ID", ja: "ja-JP" }[S.lang] || "en-US";
+    var voices = window.speechSynthesis.getVoices() || [];
+    var want = { sakura: ["Sakura", "Samantha", "Google US English"], yoru: ["Yoru", "Daniel", "Google UK English Male"], sora: ["Sora", "Karen", "Google UK English Female"] }[S.chatVoice] || [];
+    var pick = null;
+    voices.forEach(function (v) {
+      if (pick) return;
+      want.forEach(function (w) { if (!pick && v.name.indexOf(w) >= 0) pick = v; });
+    });
+    if (!pick) voices.forEach(function (v) { if (!pick && v.lang && v.lang.indexOf(u.lang.slice(0, 2)) === 0) pick = v; });
+    if (pick) u.voice = pick;
+    window.speechSynthesis.speak(u);
+  }
+  function stopDictation() {
+    if (voiceRec) { try { voiceRec.stop(); } catch (e) {} voiceRec = null; }
+    var b = $("btnVoice"); if (b) b.classList.remove("listening");
+  }
+  function startDictation(btn) {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { toast(t("voiceUnsupported")); return; }
+    if (voiceRec) { stopDictation(); return; }
+    var rec = new SR();
+    rec.lang = { en: "en-US", id: "id-ID", ja: "ja-JP" }[S.lang] || "en-US";
+    rec.interimResults = true;
+    rec.continuous = false;
+    voiceRec = rec;
+    if (btn) btn.classList.add("listening");
+    rec.onresult = function (e) {
+      var finalTxt = "";
+      for (var i = 0; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalTxt += e.results[i][0].transcript;
+      }
+      if (finalTxt) {
+        var input = $("composerInput");
+        input.value = finalTxt;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    };
+    rec.onend = function () { voiceRec = null; if (btn) btn.classList.remove("listening"); closeVoiceOverlay(); };
+    rec.onerror = function () { voiceRec = null; if (btn) btn.classList.remove("listening"); closeVoiceOverlay(); toast(t("voiceUnsupported")); };
+    try { rec.start(); } catch (e) { voiceRec = null; if (btn) btn.classList.remove("listening"); }
+  }
+  function openVoiceOverlay() {
+    var ov = $("voiceOverlay");
+    if (!ov) return;
+    $("voiceListeningTxt").textContent = t("voiceListening");
+    $("voiceChatSubTxt").textContent = t("voiceChatSub");
+    ov.hidden = false; ov.classList.add("open");
+    startDictation($("btnVoice"));
+  }
+  function closeVoiceOverlay() {
+    var ov = $("voiceOverlay");
+    if (ov) { ov.hidden = true; ov.classList.remove("open"); }
+    stopDictation();
+  }
   function renderChrome() {
     document.title = "Meguri";
     $("btnNewChat").innerHTML = '<span class="sa-ic">＋</span> <span class="sa-tx">' + esc(t("newChat")) + "</span>";
@@ -689,7 +748,7 @@
     chipEl.hidden = !S.accounts.length;
     $("btnLangTop").innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg><span>' + esc({ en: "EN", id: "ID", ja: "JA" }[S.lang]) + "</span>";
     var dark = document.documentElement.getAttribute("data-theme") === "yozakura";
-    $("btnThemeTop").innerHTML = dark ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
+    $("btnThemeTop").innerHTML = dark ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
     $("btnNewChatTop").innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3Z"/></svg>';
     var user = (S.auth && S.auth.logged_in && S.auth.user) || null;
     $("btnTopAvatar").textContent = user ? ((user.name || user.email || "G").trim().charAt(0) || "G").toUpperCase() : "G";
@@ -1845,26 +1904,26 @@
   function renderConversationPage(body) {
     var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" };
     body.innerHTML =
-      '<div class="card"><div class="row between"><span><b>' + esc(t("suggestionsTitle")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("suggestionsSub")) + '</span></span>' +
-      '<label class="switch"><input type="checkbox" id="convChips"' + (S.showChips ? " checked" : "") + '><span class="tr"></span></label></div></div>' +
-      '<div class="card"><h2>' + esc(t("convVoice")) + '</h2><p>' + esc(t("convVoiceSub")) + '</p>' +
-      '<div class="row"><button class="btn" type="button" id="convVoiceTest">' + esc(t("voiceTest")) + '</button></div>' +
-      '<label class="fld"><span>' + esc(t("convVoice")) + '</span><select class="input" id="convVoiceSel">' +
-      [["sakura", "Sakura"], ["yoru", "Yoru"], ["sora", "Sora"]].map(function (v) {
+      '<div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("suggestionsTitle")) + '</b><span>' + esc(t("suggestionsSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="convChips"' + (S.showChips ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("convVoice")) + '</b><span>' + esc(t("convVoiceSub")) + '</span></span>' +
+      '<span class="row" style="gap:6px"><button class="mini-btn" type="button" id="convVoiceTest">' + esc(t("voiceTest")) + '</button>' +
+      '<select class="model-select" id="convVoiceSel">' +
+      [["sakura", t("convVoiceSakura")], ["yoru", t("convVoiceYoru")], ["sora", t("convVoiceSora")]].map(function (v) {
         return '<option value="' + v[0] + '"' + (S.chatVoice === v[0] ? " selected" : "") + ">" + esc(v[1]) + "</option>";
-      }).join("") + '</select></label><p class="notice info" style="margin-top:10px">' + esc(t("convVoiceNote")) + "</p></div>" +
-      '<div class="card"><h2>' + esc(t("langTitle")) + "</h2><p>" + esc(t("convLangNote")) + '</p><div class="row"><div class="seg">' +
+      }).join("") + '</select></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("langTitle")) + '</b><span>' + esc(t("convLangNote")) + '</span></span>' +
+      '<select class="model-select" id="convLangSelect">' +
       ["en", "id", "ja"].map(function (l) {
-        return '<button type="button" data-lang="' + l + '"' + (S.lang === l ? ' class="on"' : "") + ">" + esc(langName[l]) + "</button>";
-      }).join("") + "</div></div></div>";
+        return '<option value="' + l + '"' + (S.lang === l ? " selected" : "") + ">" + esc(langName[l]) + "</option>";
+      }).join("") + '</select></div></div>';
     $("convChips").addEventListener("change", function (e) {
       S.showChips = e.target.checked; LS.set("meguri.chips", S.showChips); renderChips();
     });
     $("convVoiceSel").addEventListener("change", function (e) { S.chatVoice = e.target.value; LS.set("meguri.chatVoice", S.chatVoice); });
     $("convVoiceTest").addEventListener("click", function () { speakText(t("greetSub")); });
-    body.querySelectorAll("[data-lang]").forEach(function (b) {
-      b.addEventListener("click", function () { setLang(b.getAttribute("data-lang")); });
-    });
+    $("convLangSelect").addEventListener("change", function (e) { setLang(e.target.value); });
   }
 
   /* ---------------- providers list ---------------- */
@@ -1963,50 +2022,69 @@
     var accts = accountsFor(p.id);
     var models = S.models.filter(function (m) { return m.owned_by === p.id; });
     var rrMode = (S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id]) || "sequential";
+    var rr = S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id];
+    var refreshSvg = '<svg class="ic sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+    var priceUpdated = "—";
+    Object.keys(S.pricing[p.id] || {}).forEach(function (mid) {
+      var u = (S.pricing[p.id][mid] || {}).updated_at;
+      if (u && (priceUpdated === "—" || u > priceUpdated)) priceUpdated = fmtDate(u);
+    });
     var html = "";
-    html += '<div class="card"><div class="row">' + logoHtml(p.id) +
-      '<div class="grow"><h2>' + esc(p.name) + "</h2><p>" + esc(p.description || "") + "</p></div>" +
-      tierPill(p.tier) + healthPill(p) + "</div>" +
+    html += '<div class="set-card"><div class="pd-head"><span class="p-logo">' + logoHtml(p.id) + '</span>' +
+      '<span class="txt"><b>' + esc(p.name) + '</b><span>' + esc(p.description || "") + '</span></span></div>' +
+      '<div class="meta" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">' +
+      healthPill(p) + tierPill(p.tier) +
+      (rr ? '<span class="pill rr">' + esc(t("rrOn")) + '</span>' : '') + '</div>' +
       (p.disabled ? '<p class="notice bad">' + esc(t("providerDisabled", { r: p.disabled_reason || "" })) + "</p>" : "") +
-      (p.risk_warning ? '<p class="notice">⚠ ' + esc(p.risk_warning) + "</p>" : "") +
-      '<div class="row"><button class="btn" type="button" id="provTestBtn"' + (accts.length ? "" : " disabled") + ">" + esc(t("provTest")) + "</button>" +
-      '<button class="btn" type="button" id="provSyncBtn">' + esc(t("refreshModels")) + "</button>" +
-      '<button class="btn" type="button" id="provPriceBtn">' + esc(t("refreshPrices")) + "</button></div>" +
+      '<div class="btn-row"><button class="btn-primary-sm" type="button" id="provTestBtn"' + (accts.length ? "" : " disabled") + '><svg class="ic" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5Z"/></svg>' + esc(t("provTest")) + "</button>" +
+      '<button class="btn-ghost-full" type="button" style="width:auto;height:40px;padding:0 16px;font-size:.84rem" disabled title="' + esc(t("advNoApi")) + '">' + esc(t("pdDisableAll")) + "</button></div>" +
       '<p id="provTestResult">' + esc(S.lastProvTest || "") + "</p></div>";
-    // Accounts
-    html += '<div class="card"><div class="row between"><h2>' + esc(t("provAccounts")) + "</h2>" +
-      '<button class="btn small primary" type="button" data-go="#/settings/provider/' + esc(p.id) + '/add">＋ ' + esc(t("provAddAccount")) + "</button></div>";
+    if (p.risk_warning) {
+      html += '<div class="risk-note danger">' + warnSvg() + '<span>' + esc(p.risk_warning) + "</span></div>";
+    }
+    html += '<div class="sec-head"><p class="fld-label"><span>' + esc(t("provAccounts")) + '</span></p>' +
+      '<button class="btn-primary-sm" type="button" data-go="#/settings/provider/' + esc(p.id) + '/add" style="height:36px"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' + esc(t("provAddAccount")) + "</button></div>" +
+      '<div id="pdAccounts">';
     if (!accts.length) {
-      html += '<div class="empty"><b>' + esc(t("provNoAccounts")) + "</b>" + esc(t("provNoAccountsSub")) + "</div>";
+      html += '<div class="set-card"><p class="empty"><b>' + esc(t("provNoAccounts")) + "</b>" + esc(t("provNoAccountsSub")) + "</p></div>";
     } else {
       accts.forEach(function (a) { html += accountCardHtml(a); });
     }
     html += "</div>";
-    // Round Robin
-    html += '<div class="card"><h2>' + esc(t("provRr")) + "</h2><p>" + esc(t("provRrSub")) + "</p>" +
-      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("provRrMode")) + '</span><span>' + esc(rrMode) + "</span></div></div>" +
-      '<div class="row"><div class="seg"><button type="button" disabled' + (rrMode === "sequential" ? ' class="on"' : "") + ">" + esc(t("provRrSeq")) + "</button>" +
-      '<button type="button" disabled' + (rrMode === "random" ? ' class="on"' : "") + ">" + esc(t("provRrRand")) + "</button>" +
-      '<button type="button" disabled' + (rrMode === "most-quota-first" ? ' class="on"' : "") + ">" + esc(t("provRrQuota")) + "</button></div></div>" +
-      '<p class="notice info">' + esc(t("rrNoApi")) + "</p>" +
-      (accts.length ? '<div class="kv">' + accts.slice().sort(function (a, b) { return (a.round_robin || 0) - (b.round_robin || 0); }).map(function (a, i) {
-        return '<div class="kv-row"><span class="kv-label">#' + (i + 1) + "</span><span>" + esc(a.nickname || a.name || a.email || a.id) + "</span></div>";
-      }).join("") + "</div>" : "") + "</div>";
-    // Models grid
-    html += '<div class="card"><div class="row between"><h2>' + esc(t("provModels")) + "</h2></div>" +
-      '<div class="row"><input id="modelSearch" class="input" type="search" placeholder="' + esc(t("provModelsSearch")) + '" value="' + esc(S.modelQuery) + '"></div>' +
+    html += '<p class="fld-label"><span>' + esc(t("provRr")) + '</span></p><div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("provRr")) + '</b><span>' + esc(t("provRrSub")) + '</span></span>' +
+      '<label class="switch" title="' + esc(t("rrNoApi")) + '"><input type="checkbox" disabled' + (rr ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("provRrMode")) + '</b><span>' + esc(t("provRrModeSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto">' +
+      [["sequential", t("provRrSeq")], ["random", t("provRrRand")], ["most-quota-first", t("provRrQuota")]].map(function (x) {
+        return '<button type="button" disabled' + (rrMode === x[0] ? ' class="sel"' : "") + ">" + esc(x[1]) + "</button>";
+      }).join("") + '</span></div>' +
+      (accts.length ? accts.slice().sort(function (a, b) { return (a.round_robin || 0) - (b.round_robin || 0); }).map(function (a, k) {
+        return '<div class="chain-row"><span class="ord">' + (k + 1) + '</span><span class="txt"><b>' + esc(a.nickname || a.name || a.email || a.id) + '</b><span>' + esc(a.email || a.auth_kind || "") + '</span></span></div>';
+      }).join("") : "") +
+      '<p class="fld-note" style="margin-bottom:8px">' + esc(t("pdRrNote")) + "</p></div>";
+    html += '<div class="live-bar" style="margin-top:14px;margin-bottom:0"><span class="pill live"><i class="live-dot"></i>' + esc(t("pdLivePrice")) + '</span>' +
+      '<span class="live-updated">' + esc(t("pdPriceNote", { d: priceUpdated })) + '</span>' +
+      '<button type="button" class="mini-btn live-refresh" id="provPriceBtn">' + refreshSvg + esc(t("refreshPrices")) + '</button></div>';
+    html += '<div class="sec-head"><p class="fld-label"><span>' + esc(t("provModelsAutoSync")) + '</span></p>' +
+      '<button class="btn-primary-sm" type="button" id="provSyncBtn" style="height:36px">' + refreshSvg + esc(t("refreshModels")) + '</button></div>' +
+      '<div class="set-card" style="margin-bottom:10px">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("pdAutoSync")) + '</b><span>' + esc(t("pdAutoSyncSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="pdAutoSyncToggle" checked><span class="tr"></span></label></div>' +
+      '<div class="sync-status">' + refreshSvg + '<span id="pdSyncText">' + esc(t("provModelsCount", { n: models.length })) + '</span></div></div>' +
+      '<div class="set-card"><div class="row"><input id="modelSearch" class="input" type="search" placeholder="' + esc(t("provModelsSearch")) + '" value="' + esc(S.modelQuery) + '"></div>' +
       '<div id="modelGrid"></div></div>';
-    // Pricing
-    html += '<div class="card"><h2>' + esc(t("provPricing")) + "</h2><p>" + esc(t("provPricingNote")) + "</p><div id='provPricing'></div></div>";
-    // Advanced
-    html += '<div class="card"><h2>' + esc(t("provAdvanced")) + "</h2>" +
-      '<label class="fld"><span>' + esc(t("provCustomEndpoint")) + '</span><input class="input" type="url" disabled placeholder="https://…"></label>' +
-      '<label class="fld"><span>' + esc(t("provCustomHeaders")) + '</span><textarea class="input" rows="2" disabled placeholder="Name: value"></textarea></label>' +
-      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("provThinking")) + '</span><span class="seg"><button type="button" disabled>' + esc(t("provThinkingLow")) + "</button><button type=\"button\" disabled>" + esc(t("provThinkingMed")) + "</button><button type=\"button\" disabled>" + esc(t("provThinkingHigh")) + "</button></span></div></div>" +
-      '<p class="notice info">' + esc(t("advNoApi")) + "</p>" +
-      '<div class="row"><button class="btn danger" type="button" disabled>' + esc(t("provDisableProvider")) + "</button></div></div>";
-    // Activity
-    html += '<div class="card"><h2>' + esc(t("provActivity")) + "</h2><p class=\"empty\">" + esc(t("provActivityEmpty")) + "</p></div>";
+    html += '<p class="fld-label"><span>' + esc(t("pdAdvanced")) + '</span></p><div class="set-card">' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("provCustomEndpoint")) + '</b><span>' + esc(t("provCustomEndpointSub")) + '</span></span>' +
+      '<input class="adv-field" type="url" disabled placeholder="https://…"></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("provCustomHeaders")) + '</b><span>' + esc(t("provCustomHeadersSub")) + '</span></span>' +
+      '<input class="adv-field" type="text" disabled placeholder="Name: value"></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("provThinking")) + '</b><span>' + esc(t("provThinkingSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto"><button type="button" disabled>' + esc(t("provThinkingLow")) + '</button><button type="button" disabled class="sel">' + esc(t("provThinkingMed")) + '</button><button type="button" disabled>' + esc(t("provThinkingHigh")) + '</button></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("provDisableProvider")) + '</b><span>' + esc(t("provDisableProviderSub")) + '</span></span>' +
+      '<label class="switch" title="' + esc(t("advNoApi")) + '"><input type="checkbox" disabled><span class="tr"></span></label></div>' +
+      '<p class="notice info">' + esc(t("advNoApi")) + '</p></div>';
+    html += '<p class="fld-label"><span>' + esc(t("pdActivity")) + '</span></p><div class="set-card" id="pdActivity"><p class="empty">' + esc(t("provActivityEmpty")) + '</p></div>';
     body.innerHTML = html;
     body.querySelectorAll("[data-go]").forEach(function (el) {
       el.addEventListener("click", function () { location.hash = el.getAttribute("data-go"); });
@@ -2028,6 +2106,10 @@
     });
     $("provPriceBtn").addEventListener("click", function () {
       apiPost("/api/v3/pricing/refresh", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshPrices")); });
+    });
+    var pdSyncT = $("pdAutoSyncToggle");
+    if (pdSyncT) pdSyncT.addEventListener("change", function () {
+      apiPost("/api/v3/models/sync", {}).then(function () { toast(t("refreshModels")); }).catch(function (e) { toast(t("errSend", { e: e.message })); });
     });
     var drawModels = function () {
       var q = (S.modelQuery || "").toLowerCase();
@@ -2058,41 +2140,25 @@
     };
     drawModels();
     $("modelSearch").addEventListener("input", function (e) { S.modelQuery = e.target.value; drawModels(); });
-    var priceBox = $("provPricing");
-    var pmodels = S.pricing[p.id] || {};
-    var keys = Object.keys(pmodels);
-    var rows = models.length ? models.map(function (m) { return m.id; }) : keys;
-    if (!rows.length) {
-      priceBox.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>";
-    } else {
-      priceBox.innerHTML = '<div class="kv">' + rows.map(function (mid) {
-        var pr = pmodels[mid];
-        var upd = pr ? fmtDate(pr.updated_at) : "—";
-        return '<div class="kv-row"><span>' + esc(mid) + '</span><span style="text-align:right">' + esc(priceText(p.id, mid)) + '<br><span style="font-size:11.5px;color:var(--muted)">' + esc(t("lastUpdated", { d: upd })) + "</span></span></div>";
-      }).join("") + "</div>";
-    }
     accts.forEach(function (a) { wireAccountCard(a); });
   }
   function accountCardHtml(a) {
     var q = quotaFor(a.id);
     var used = q ? (q.used || 0) : 0;
     var pct = q ? Math.round(q.percent || 0) : 0;
-    var barCls = pct >= 90 ? "bar bad" : pct >= 80 ? "bar warn" : "bar";
     var limitTxt = q && q.limit > 0 ? fmtNum(q.limit) : t("acctNoLimit");
     var name = a.nickname || a.name || a.email || a.id;
-    return '<div class="card" data-acct="' + esc(a.id) + '" style="margin-top:10px">' +
-      '<div class="row between"><div class="grow"><b>' + esc(name) + "</b>" +
-      (a.email && a.email !== name ? '<div style="font-size:12.5px;color:var(--muted)">' + esc(a.email) + "</div>" : "") +
-      '<div style="font-size:12.5px;color:var(--muted)">' + esc(a.auth_kind || "") + " · " + esc(t(a.enabled ? "acctEnabled" : "acctDisabled")) + "</div></div>" +
+    return '<div class="set-card" data-acct="' + esc(a.id) + '" style="margin-top:10px">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(name) + '</b><span>' +
+      (a.email && a.email !== name ? esc(a.email) + " · " : "") + esc(a.auth_kind || "") + " · " + esc(t(a.enabled ? "acctEnabled" : "acctDisabled")) + '</span></span>' +
       '<span class="pill ' + (a.health === "ready" ? "ok" : "mut") + '">' + esc(a.health || "") + "</span></div>" +
-      '<div class="kv" style="margin-top:8px"><div class="kv-row"><span class="kv-label">' + esc(t("acctUsageToday")) + "</span><span>" + esc(fmtNum(used) + " / " + limitTxt) + "</span></div>" +
-      '<div class="kv-row"><span class="kv-label">' + esc(t("acctLastUsed")) + "</span><span>" + esc(t("acctNotTracked")) + "</span></div></div>" +
-      '<div class="' + barCls + '" style="margin-top:8px"><i style="width:' + Math.min(100, pct) + '%"></i></div>' +
+      '<div class="q-row"><div class="q-top"><span class="q-num">' + esc(fmtNum(used)) + " / " + esc(limitTxt) + '</span><span class="q-sub">' + esc(t("acctUsageToday")) + " · " + esc(t("acctLastUsed")) + ": " + esc(t("acctNotTracked")) + '</span></div>' +
+      '<div class="q-bar"><i class="q-fill' + (pct >= 80 ? " warn" : "") + '" style="width:' + Math.min(100, pct) + '%"></i></div></div>' +
       '<div class="row" style="margin-top:10px">' +
       '<label class="switch" title="' + esc(t("toggleNoApi")) + '"><input type="checkbox" disabled' + (a.enabled ? " checked" : "") + '><span class="tr"></span></label>' +
-      '<button class="btn small" type="button" data-acct-test="' + esc(a.id) + '">' + esc(t("test")) + "</button>" +
-      '<button class="btn small" type="button" data-acct-nick="' + esc(a.id) + '" title="' + esc(t("nickNoApi")) + '" disabled>' + esc(t("edit")) + "</button>" +
-      '<button class="btn small danger" type="button" data-acct-del="' + esc(a.id) + '">' + esc(t("disconnect")) + "</button>" +
+      '<button class="mini-btn" type="button" data-acct-test="' + esc(a.id) + '">' + esc(t("test")) + "</button>" +
+      '<button class="mini-btn" type="button" data-acct-nick="' + esc(a.id) + '" title="' + esc(t("nickNoApi")) + '" disabled>' + esc(t("edit")) + "</button>" +
+      '<button class="mini-btn danger" type="button" data-acct-del="' + esc(a.id) + '">' + esc(t("disconnect")) + "</button>" +
       '<span data-acct-msg="' + esc(a.id) + '" style="font-size:12.5px">' + esc(S.lastAcctTest && S.lastAcctTest.id === a.id ? S.lastAcctTest.text : "") + "</span></div></div>";
   }
   function wireAccountCard(a) {
@@ -2615,7 +2681,7 @@
       '<span class="row">' + (m.pinned ? '<span class="pill ok">📌 ' + esc(t("memPinned")) + "</span>" : "") +
       '<span class="pill mut">' + esc(t("memImportance")) + " " + esc(String(m.importance == null ? "—" : m.importance)) + "</span></span></div>";
     if (editing) {
-      return '<div class="card mem-card" style="margin-top:10px">' + head +
+      return '<div class="set-card mem-card" style="margin-top:10px">' + head +
         '<div style="display:grid;gap:10px;margin-top:10px">' +
         '<label class="fld"><span>' + esc(t("memContent")) + '</span><textarea class="input" id="memEditContent" rows="3">' + esc(m.content || "") + "</textarea></label>" +
         '<label class="fld"><span>' + esc(t("memKind")) + '</span><select class="input" id="memEditKind">' +
@@ -2624,16 +2690,14 @@
         '<div class="row"><button class="btn primary small" type="button" data-mem-save="' + esc(m.id) + '">' + esc(t("memSaveEdit")) + "</button>" +
         '<button class="btn small" type="button" data-mem-cancel-edit>' + esc(t("cancel")) + "</button></div></div></div>";
     }
-    return '<div class="card mem-card" style="margin-top:10px">' + head +
-      '<p class="mem-content">' + esc(m.content || "") + "</p>" +
-      '<p style="font-size:12.5px;color:var(--muted)">' +
-      (m.source ? esc(t("memSource", { s: m.source })) + " · " : "") +
-      esc(t("memCreated")) + ": " + esc(fmtDate(m.created_at)) + "</p>" +
-      '<div class="row">' +
-      '<button class="btn small" type="button" data-mem-pin="' + esc(m.id) + '" data-pinned="' + (m.pinned ? "1" : "0") + '">' + (m.pinned ? "📌 " + esc(t("unpin")) : "📌 " + esc(t("pin"))) + "</button>" +
-      '<button class="btn small" type="button" data-mem-edit="' + esc(m.id) + '">' + esc(t("memEdit")) + "</button>" +
-      '<button class="btn small danger" type="button" data-mem-archive="' + esc(m.id) + '">' + esc(t("memArchive")) + "</button>" +
-      '<button class="btn small" type="button" data-mem-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button></div></div>";
+    return '<div class="set-row mem-row"><span class="txt"><b>' + esc(m.content || "") + '</b><span>' + esc(memKindLabel(m.kind)) +
+      (m.pinned ? " · 📌 " + esc(t("memPinned")) : "") + " · " + esc(t("memImportance")) + " " + esc(String(m.importance == null ? "—" : m.importance)) +
+      (m.source ? " · " + esc(t("memSource", { s: m.source })) : "") + " · " + esc(fmtDate(m.created_at)) + '</span></span>' +
+      '<span class="row" style="gap:4px">' +
+      '<button class="mini-btn" type="button" data-mem-pin="' + esc(m.id) + '" data-pinned="' + (m.pinned ? "1" : "0") + '">' + (m.pinned ? esc(t("unpin")) : esc(t("pin"))) + "</button>" +
+      '<button class="mini-btn" type="button" data-mem-edit="' + esc(m.id) + '">' + esc(t("memEdit")) + "</button>" +
+      '<button class="mini-btn" type="button" data-mem-copy="' + esc(m.id) + '">' + esc(t("copy")) + "</button>" +
+      '<button class="mini-btn danger" type="button" data-mem-archive="' + esc(m.id) + '">✕</button></span></div>';
   }
   function memDrawList() {
     var box = $("memList");
@@ -2703,11 +2767,13 @@
     if (S.mem.eventsError) { box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.eventsError })) + "</p>"; return; }
     var pending = S.mem.events.filter(function (e) { return e.reviewed === 0 || e.reviewed === false || e.reviewed === "0"; });
     if (!pending.length) { box.innerHTML = '<p class="empty">' + esc(t("memReviewEmpty")) + "</p>"; return; }
-    box.innerHTML = pending.map(function (e) {
-      return '<div class="card mem-card" style="margin-top:10px"><div class="row between"><b>' + esc(e.action || "") + '</b><span class="pill mut">' + esc(fmtDate(e.created_at)) + "</span></div>" +
-        (e.before_text ? '<p class="mem-before"><b>' + esc(t("memBefore")) + ":</b> " + esc(e.before_text) + "</p>" : "") +
-        (e.after_text ? '<p class="mem-after"><b>' + esc(t("memAfter")) + ":</b> " + esc(e.after_text) + "</p>" : "") +
-        (e.reason ? '<p style="font-size:13px;color:var(--muted)">' + esc(t("memReason")) + ": " + esc(e.reason) + "</p>" : "") +
+    var head = '<b>' + esc(pending.length === 1 ? t("memReviewCountOne") : t("memReviewCountMany", { n: pending.length })) + "</b>";
+    box.innerHTML = head + pending.map(function (e) {
+      return '<div class="keeper-review"><b>' + esc(e.action || "") + '</b><span class="pill mut" style="float:right">' + esc(fmtDate(e.created_at)) + "</span>" +
+        (e.before_text ? '<p><b>' + esc(t("memBefore")) + ":</b> " + esc(e.before_text) + "</p>" : "") +
+        (e.after_text ? '<p><b>' + esc(t("memAfter")) + ":</b> " + esc(e.after_text) + "</p>" : "") +
+        (e.reason ? "<p>" + esc(t("memReason")) + ": " + esc(e.reason) + "</p>" : "") +
+        '<p>' + esc(t("memKeeperReviewNote")) + '</p>' +
         '<div class="row"><button class="btn primary small" type="button" data-review="' + esc(e.id) + '" data-apply="1">' + esc(t("memApprove")) + "</button>" +
         '<button class="btn small danger" type="button" data-review="' + esc(e.id) + '" data-apply="0">' + esc(t("memReject")) + "</button></div></div>";
     }).join("");
@@ -2725,15 +2791,24 @@
     if (!box) return;
     if (S.mem.eventsError) { box.innerHTML = '<p class="notice bad">' + esc(t("memLoadFail", { e: S.mem.eventsError })) + "</p>"; return; }
     if (!S.mem.events.length) { box.innerHTML = '<p class="empty">' + esc(t("memLogEmpty")) + "</p>"; return; }
-    box.innerHTML = '<div class="kv">' + S.mem.events.map(function (e) {
+    box.innerHTML = S.mem.events.map(function (e) {
       var reviewed = !(e.reviewed === 0 || e.reviewed === false || e.reviewed === "0");
-      return '<div class="kv-row" style="align-items:flex-start"><span><b>' + esc(e.action || "") + "</b>" +
-        (e.after_text ? '<br><span style="color:var(--muted);font-size:12.5px">' + esc(String(e.after_text).slice(0, 120)) + "</span>" : "") +
-        (e.reason ? '<br><span style="color:var(--muted);font-size:12.5px">' + esc(e.reason) + "</span>" : "") + "</span>" +
-        '<span style="text-align:right;white-space:nowrap"><span class="pill ' + (reviewed ? "ok" : "mut") + '">' + esc(reviewed ? t("memReviewed") : t("memReviewTitle")) + '</span><br><span style="font-size:12px;color:var(--muted)">' + esc(fmtDate(e.created_at)) + "</span></span></div>";
-    }).join("") + "</div>";
+      return '<div class="act-row"><span class="txt"><b>' + esc(e.action || "") + "</b><span>" +
+        (e.after_text ? esc(String(e.after_text).slice(0, 120)) : "") +
+        (e.reason ? " — " + esc(e.reason) : "") + " · " + esc(fmtDate(e.created_at)) + "</span></span>" +
+        '<span class="pill ' + (reviewed ? "ok" : "rr") + '">' + esc(reviewed ? t("memApproved") : t("memAuto")) + "</span></div>";
+    }).join("");
   }
   function memDrawKeeper() {
+    var schedSub = $("memKeeperSchedSub");
+    if (schedSub) {
+      if (S.mem.runs.length) {
+        var lr = S.mem.runs[0];
+        schedSub.textContent = t("memKeeperLastRun", { d: fmtDate(lr.created_at), n: (lr.merged || 0) + (lr.superseded || 0) });
+      } else {
+        schedSub.textContent = t("memKeeperNeverRun");
+      }
+    }
     var box = $("memKeeperResult");
     if (box && S.mem.lastRun) {
       var r = S.mem.lastRun;
@@ -2762,11 +2837,10 @@
     }
     var s = memSettingsObj();
     box.innerHTML =
-      '<div class="row between"><span><b>' + esc(t("memEnabled")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("memEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetEnabled"' + (s.enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
-      '<label class="fld" style="margin-top:12px"><span>' + esc(t("memBudgetTokens")) + '</span><input class="input" id="memSetBudget" type="number" min="0" step="50" value="' + esc(String(s.context_budget_tokens)) + '"></label>' +
-      '<p style="font-size:12.5px;color:var(--muted)">' + esc(t("memBudgetSub")) + "</p>" +
-      '<div class="row between" style="margin-top:12px"><span><b>' + esc(t("memKeeperLlmEnabled")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("memKeeperLlmEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetLlm"' + (s.keeper_llm_enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
-      '<label class="fld" style="margin-top:12px"><span>' + esc(t("memKeeperModel")) + '</span><input class="input" id="memSetModel" type="text" placeholder="' + esc(t("memKeeperModelPh")) + '" value="' + esc(s.keeper_model) + '" autocomplete="off"></label>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("memEnabled")) + '</b><span>' + esc(t("memEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetEnabled"' + (s.enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("memBudgetTokens")) + '</b><span>' + esc(t("memBudgetSub")) + '</span></span><input class="adv-field" id="memSetBudget" type="number" min="0" step="50" value="' + esc(String(s.context_budget_tokens)) + '"></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("memKeeperLlmEnabled")) + '</b><span>' + esc(t("memKeeperLlmEnabledSub")) + '</span></span><label class="switch"><input type="checkbox" id="memSetLlm"' + (s.keeper_llm_enabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("memKeeperModel")) + '</b><span>' + esc(t("memKeeperModelPh")) + '</span></span><input class="adv-field" id="memSetModel" type="text" placeholder="' + esc(t("memKeeperModelPh")) + '" value="' + esc(s.keeper_model) + '" autocomplete="off"></div>' +
       '<div class="row" style="margin-top:12px"><button class="btn primary" type="button" id="memSetSave">' + esc(t("memSaveSettings")) + "</button>" +
       '<span id="memSetMsg" style="font-size:13px"></span></div>';
     $("memSetSave").addEventListener("click", function () {
@@ -2781,6 +2855,8 @@
         S.mem.settings = r.settings || r; toast(t("memSettingsSaved")); memDrawAll();
       }).catch(function (e) { $("memSetMsg").textContent = t("errSend", { e: e.message }); });
     });
+    var pt = $("memPersonalToggle");
+    if (pt) pt.checked = !!s.enabled;
     var note = $("memKeeperLlmNote");
     if (note) note.hidden = !(S.mem.keeperMode === "llm" && !s.keeper_llm_enabled);
   }
@@ -2802,34 +2878,44 @@
     S.mem.editId = null;
     var kindOpts = '<option value="all">' + esc(t("memKindAll")) + "</option>" +
       MEM_KINDS.map(function (k) { return '<option value="' + k + '">' + esc(memKindLabel(k)) + "</option>"; }).join("");
+    var memPersonalOn = S.mem.settings ? !!memSettingsObj().enabled : true;
     body.innerHTML =
-      '<div class="card"><p>' + esc(t("memIntro")) + "</p></div>" +
-      '<div class="card"><h2>' + esc(t("memAddTitle")) + '</h2><div style="display:grid;gap:12px;margin-top:8px">' +
+      '<div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("memPersonal")) + '</b><span>' + esc(t("memPersonalSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="memPersonalToggle"' + (memPersonalOn ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("memOneContext")) + '</b><span>' + esc(t("memOneContextSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="memOneContextToggle"' + (LS.get("meguri.mem.oneContext", true) ? " checked" : "") + '><span class="tr"></span></label></div></div>' +
+      '<p class="fld-label"><span>' + esc(t("memKeeper")) + '</span></p><div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("memKeeperAi")) + '</b><span>' + esc(t("memKeeperAiSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="memKeeperAiToggle"' + (LS.get("meguri.mem.keeperAi", true) ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("memKeeperSched")) + '</b><span id="memKeeperSchedSub">' + esc(t("memKeeperNeverRun")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto" id="memKeeperSchedSeg"><button type="button" data-keeper-sched="daily"' + (LS.get("meguri.mem.keeperSchedule", "daily") === "daily" ? ' class="sel"' : "") + '>' + esc(t("memSchedDaily")) + '</button>' +
+      '<button type="button" data-keeper-sched="weekly"' + (LS.get("meguri.mem.keeperSchedule", "daily") === "weekly" ? ' class="sel"' : "") + '>' + esc(t("memSchedWeekly")) + '</button></span></div>' +
+      '<div id="memReview"></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("memMode")) + '</b><span>' + esc(S.mem.keeperMode === "llm" ? t("memModeLlmSub") : t("memModeRulesSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto"><button type="button" data-keeper-mode="rules"' + (S.mem.keeperMode === "rules" ? ' class="sel"' : "") + '>' + esc(t("memModeRules")) + '</button>' +
+      '<button type="button" data-keeper-mode="llm"' + (S.mem.keeperMode === "llm" ? ' class="sel"' : "") + '>' + esc(t("memModeLlm")) + '</button></span></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="memKeeperRun">' + esc(t("memRunKeeper")) + '</button>' +
+      '<span id="memKeeperMsg" style="font-size:13px"></span></div>' +
+      '<div id="memKeeperResult" style="margin-top:10px"></div>' +
+      '<h3 style="margin-top:14px">' + esc(t("memKeeperRuns")) + '</h3><div id="memKeeperRuns"></div></div>' +
+      '<p class="fld-label"><span>' + esc(t("memLogTitle")) + '</span></p><div class="set-card"><div id="memLog"></div></div>' +
+      '<p class="fld-label"><span>' + esc(t("memListTitle")) + '</span></p><div class="set-card">' +
+      '<div class="row" style="margin-top:8px"><input id="memSearch" class="input" type="search" placeholder="' + esc(t("memSearchPh")) + '" value="' + esc(S.mem.q) + '" style="flex:1;min-width:160px">' +
+      '<select class="input" id="memKindFilter" style="width:auto">' + kindOpts + '</select></div>' +
+      '<div id="memList"></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn" type="button" id="memExportJson">' + esc(t("memExportJson")) + '</button>' +
+      '<button class="btn" type="button" id="memExportMd">' + esc(t("memExportMd")) + '</button></div></div>' +
+      '<p class="fld-label"><span>' + esc(t("memAddTitle")) + '</span></p><div class="set-card"><div style="display:grid;gap:12px;margin-top:8px">' +
       '<label class="fld"><span>' + esc(t("memKind")) + '</span><select class="input" id="memAddKind">' +
       MEM_KINDS.map(function (k) { return '<option value="' + k + '">' + esc(memKindLabel(k)) + "</option>"; }).join("") + "</select></label>" +
       '<label class="fld"><span>' + esc(t("memContent")) + '</span><textarea class="input" id="memAddContent" rows="3" placeholder="' + esc(t("memContentPh")) + '"></textarea></label>' +
       '<label class="fld"><span>' + esc(t("memImportance")) + ' — <b id="memAddImpVal">3</b> / 5</span><input type="range" id="memAddImp" min="1" max="5" step="1" value="3"></label>' +
-      '<div class="row"><button class="btn primary" type="button" id="memAddBtn">' + esc(t("memAdd")) + "</button>" +
+      '<div class="row"><button class="btn primary" type="button" id="memAddBtn">' + esc(t("memAdd")) + '</button>' +
       '<span id="memAddMsg" style="font-size:13px"></span></div></div></div>' +
-      '<div class="card"><h2>' + esc(t("memListTitle")) + "</h2>" +
-      '<div class="row" style="margin-top:8px"><input id="memSearch" class="input" type="search" placeholder="' + esc(t("memSearchPh")) + '" value="' + esc(S.mem.q) + '" style="flex:1;min-width:160px">' +
-      '<select class="input" id="memKindFilter" style="width:auto">' + kindOpts + "</select></div>" +
-      '<div id="memList"></div></div>' +
-      '<div class="card"><h2>' + esc(t("memKeeperTitle")) + "</h2><p>" + esc(t("memKeeperSub")) + "</p>" +
-      '<div class="row" style="margin-top:8px"><span class="kv-label">' + esc(t("memMode")) + '</span><div class="seg" role="group">' +
-      '<button type="button" data-keeper-mode="rules"' + (S.mem.keeperMode === "rules" ? ' class="on"' : "") + ">" + esc(t("memModeRules")) + "</button>" +
-      '<button type="button" data-keeper-mode="llm"' + (S.mem.keeperMode === "llm" ? ' class="on"' : "") + ">" + esc(t("memModeLlm")) + "</button></div></div>" +
-      '<p style="font-size:12.5px;color:var(--muted)">' + esc(S.mem.keeperMode === "llm" ? t("memModeLlmSub") : t("memModeRulesSub")) + "</p>" +
-      '<div class="row"><button class="btn primary" type="button" id="memKeeperRun">' + esc(t("memRunKeeper")) + "</button>" +
-      '<span id="memKeeperMsg" style="font-size:13px"></span></div>' +
-      '<div id="memKeeperResult" style="margin-top:10px"></div>' +
-      '<h3 style="margin-top:14px">' + esc(t("memKeeperRuns")) + '</h3><div id="memKeeperRuns"></div></div>' +
-      '<div class="card"><h2>' + esc(t("memReviewTitle")) + '</h2><div id="memReview"></div></div>' +
-      '<div class="card"><h2>' + esc(t("memLogTitle")) + '</h2><div id="memLog"></div></div>' +
-      '<div class="card"><h2>' + esc(t("memExportTitle")) + '</h2><div class="row"><button class="btn" type="button" id="memExportJson">' + esc(t("memExportJson")) + "</button>" +
-      '<button class="btn" type="button" id="memExportMd">' + esc(t("memExportMd")) + "</button></div></div>" +
-      '<div class="card"><h2>' + esc(t("memBudget")) + '</h2><div id="memSettingsBody"></div>' +
-      '<p id="memKeeperLlmNote" class="notice info" hidden>' + esc(t("memKeeperLlmOff")) + "</p></div>";
+      '<div class="set-card"><h2>' + esc(t("memBudget")) + '</h2><div id="memSettingsBody"></div>' +
+      '<p id="memKeeperLlmNote" class="notice info" hidden>' + esc(t("memKeeperLlmOff")) + '</p></div>' +
+      '<button class="btn-ghost-full danger" type="button" id="memDeleteAll" style="margin-top:14px">' + esc(t("memDeleteAll")) + '</button>';
     // Add form
     $("memAddImp").addEventListener("input", function (e) { $("memAddImpVal").textContent = e.target.value; });
     $("memAddBtn").addEventListener("click", function () {
@@ -2847,6 +2933,27 @@
     var kf = $("memKindFilter");
     kf.value = S.mem.kind;
     kf.addEventListener("change", function () { S.mem.kind = kf.value; memDrawList(); });
+    $("memPersonalToggle").addEventListener("change", function (e) {
+      var cur = memSettingsObj();
+      memCall("/api/v3/memory/settings", "POST", { enabled: e.target.checked, context_budget_tokens: cur.context_budget_tokens, keeper_llm_enabled: cur.keeper_llm_enabled, keeper_model: cur.keeper_model || "auto" })
+        .then(function () { toast(t("memSettingsSaved")); memLoadAll(); })
+        .catch(function (err) { toast(t("errSend", { e: err.message })); renderPage(); });
+    });
+    $("memOneContextToggle").addEventListener("change", function (e) { LS.set("meguri.mem.oneContext", e.target.checked); });
+    $("memKeeperAiToggle").addEventListener("change", function (e) { LS.set("meguri.mem.keeperAi", e.target.checked); });
+    body.querySelectorAll("[data-keeper-sched]").forEach(function (b) {
+      b.addEventListener("click", function () { LS.set("meguri.mem.keeperSchedule", b.getAttribute("data-keeper-sched")); renderPage(); });
+    });
+    $("memDeleteAll").addEventListener("click", function () {
+      if (!S.mem.list.length) return;
+      if (!window.confirm(t("memDeleteAll") + "?")) return;
+      var ids = S.mem.list.map(function (m) { return m.id; });
+      var next = function (k) {
+        if (k >= ids.length) { memLoadAll(); return; }
+        memCall("/api/v3/memory/" + encodeURIComponent(ids[k]), "DELETE").then(function () { next(k + 1); }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+      };
+      next(0);
+    });
     // Keeper mode + run
     body.querySelectorAll("[data-keeper-mode]").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -2888,33 +2995,56 @@
   var builderEdit = null;
   function renderAppearancePage(body) {
     var langName = { en: "English", id: "Bahasa Indonesia", ja: "日本語" };
+    var langSub = { en: t("langRowSubEn"), id: t("langRowSubId"), ja: t("langRowSubJa") };
+    var checkSvg = '<svg class="ic check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></svg>';
     var html = "";
-    html += '<div class="card"><h2>' + esc(t("langTitle")) + "</h2><p>" + esc(t("langNote")) + '</p><div class="row"><div class="seg">' +
+    html += '<p class="fld-label"><span>Bahasa · Language · 言語</span></p><div class="set-card">' +
       ["en", "id", "ja"].map(function (l) {
-        return '<button type="button" data-lang="' + l + '"' + (S.lang === l ? ' class="on"' : "") + ">" + esc(langName[l]) + "</button>";
-      }).join("") + "</div></div></div>";
-    html += '<div class="card"><h2>' + esc(t("themeTitle")) + '</h2><div class="row"><div class="seg">' +
-      [["sakura", t("themeSakura")], ["yozakura", t("themeYozakura")], ["system", t("themeSystem")]].map(function (x) {
-        return '<button type="button" data-theme-pick="' + x[0] + '"' + (S.theme === x[0] ? ' class="on"' : "") + ">" + esc(x[1]) + "</button>";
-      }).join("") + "</div></div>" +
-      '<div class="row" style="margin-top:12px"><span class="kv-label">' + esc(t("glassTitle")) + '</span><label class="switch"><input type="checkbox" id="glassToggle"' + (S.glass ? " checked" : "") + '><span class="tr"></span></label></div>' +
-      "<p>" + esc(t("glassSub")) + "</p></div>";
-    html += '<div class="card"><h2>' + esc(t("paletteTitle")) + "</h2><p>" + esc(t("paletteNote")) + '</p><div class="swatch-row">' +
-      PALETTES.map(function (pal) {
-        return '<button class="swatch' + (S.palette === pal.color ? " on" : "") + '" type="button" data-palette="' + pal.color + '" style="background:' + pal.color + '" aria-label="' + esc(pal.id) + '"></button>';
+        return '<button type="button" class="lang-row' + (S.lang === l ? " sel" : "") + '" data-lang="' + l + '">' +
+          '<span class="txt"><b>' + esc(langName[l]) + '</b><span>' + esc(langSub[l]) + '</span></span>' +
+          (l === "en" ? '<span class="pill ok">' + esc(t("langDefault")) + '</span>' : "") + checkSvg + '</button>';
       }).join("") +
-      '<label style="display:inline-flex;align-items:center;gap:6px">' + esc(t("paletteCustom")) +
-      '<input type="color" id="paletteCustom" value="' + esc(S.palette || "#b8326a") + '" style="width:40px;height:40px;border:0;background:none;padding:0"></label>' +
-      '<button class="btn small" type="button" id="paletteReset">' + esc(t("paletteReset")) + "</button></div></div>";
-    html += '<div class="card"><h2>' + esc(t("customThemes")) + "</h2><p>" + esc(t("customNote")) + "</p><div id=\"themeList\"></div>" +
-      '<div class="row"><button class="btn" type="button" id="themeNewBtn">＋ ' + esc(t("customNew")) + "</button>" +
-      '<button class="btn" type="button" id="themeExportBtn">' + esc(t("customExport")) + "</button>" +
-      '<label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">' + esc(t("customImport")) + '<input type="file" id="themeImportFile" accept="application/json,.json" hidden></label></div>' +
+      '<div class="lang-preview"><b>' + esc(t("greetTitle")) + '</b><span>' + esc(t("langPreviewSub")) + '</span></div></div>';
+    html += '<p class="fld-label"><span>' + esc(t("themeTitle")) + '</span></p><div class="set-card">' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("themeTitle")) + '</b><span>' + esc(t("themeSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto">' +
+      [["sakura", t("themeSakura")], ["yozakura", t("themeYozakura")], ["system", t("themeSystem")]].map(function (x) {
+        return '<button type="button" data-theme-pick="' + x[0] + '"' + (S.theme === x[0] ? ' class="sel"' : "") + ">" + esc(x[1]) + "</button>";
+      }).join("") + '</span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("glassTitle")) + '</b><span>' + esc(t("glassSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="glassToggle"' + (S.glass ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("animTitle")) + '</b><span>' + esc(t("animSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="animToggle"' + (LS.get("meguri.anim.bg", true) ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("petalTitle")) + '</b><span>' + esc(t("petalSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="petalToggle"' + (LS.get("meguri.anim.petals", true) ? " checked" : "") + '><span class="tr"></span></label></div></div>';
+    var logoPanel = function (dark) {
+      var lg = dark
+        ? '<span class="meguri-logo"><img class="lg-light" src="icons/meguri-logo-light.webp" alt=""><img class="lg-dark" src="icons/meguri-logo-dark.webp" alt=""></span>'
+        : '<span class="meguri-logo"><img class="lg-light" src="icons/meguri-logo-light.webp" alt=""><img class="lg-dark" src="icons/meguri-logo-dark.webp" alt=""></span>';
+      return '<div class="lc-panel ' + (dark ? "lc-dark" : "lc-light") + '">' + lg +
+        ["openai", "gemini", "claudecode", "huggingface", "groq", "sambanova", "midjourney"].map(function (pid) { return logoHtml(pid, "sm"); }).join("") + '</div>';
+    };
+    html += '<p class="fld-label"><span>' + esc(t("logoThemeTitle")) + '</span></p><div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("logoThemeTitle")) + '</b><span>' + esc(t("logoThemeSub")) + '</span></span></div>' +
+      '<div class="logo-check">' + logoPanel(false) + logoPanel(true) +
+      '<div class="lc-cap"><span>' + esc(t("logoThemeLight")) + '</span><span>' + esc(t("logoThemeDark")) + '</span></div></div></div>';
+    html += '<p class="fld-label"><span>' + esc(t("paletteTitle")) + '</span></p><div class="set-card"><div class="pal-grid">' +
+      PALETTES.map(function (pal) {
+        var grad = { sakura: "linear-gradient(135deg,#f7a8c0,#b8326a)", matcha: "linear-gradient(135deg,#a9cf8f,#4e7a3a)", sora: "linear-gradient(135deg,#93bdf0,#1f66c2)", fuji: "linear-gradient(135deg,#bda6f2,#6d3fc4)", yuzu: "linear-gradient(135deg,#f5cd7d,#a86a08)" }[pal.id] || pal.color;
+        var nm = { sakura: t("paletteNameSakura"), matcha: t("paletteNameMatcha"), sora: t("paletteNameSora"), fuji: t("paletteNameFuji"), yuzu: t("paletteNameYuzu") }[pal.id] || pal.id;
+        return '<button class="pal-cell' + (S.palette === pal.color ? " sel" : "") + '" type="button" data-palette="' + pal.color + '"><span class="pal-dot" style="background:' + grad + '"></span>' + esc(nm) + '</button>';
+      }).join("") + '</div>' +
+      '<div class="set-row"><label class="color-pick"><input type="color" id="paletteCustom" value="' + esc(S.palette || "#b8326a") + '" aria-label="' + esc(t("paletteCustom")) + '"><span class="txt"><b>' + esc(t("paletteCustom")) + '</b><span>' + esc(t("paletteNote")) + '</span></span></label>' +
+      '<button class="link-btn" type="button" id="paletteReset">' + esc(t("paletteReset")) + '</button></div>' +
+      '<p class="fld-note" style="margin-bottom:8px">' + esc(t("paletteNote")) + '</p></div>';
+    html += '<p class="fld-label"><span>' + esc(t("customThemes")) + '</span></p><div class="set-card"><div id="themeList"></div>' +
+      '<p class="fld-note" style="margin-bottom:8px">' + esc(t("customNote")) + '</p>' +
+      '<button class="btn-new" type="button" id="themeNewBtn">+ ' + esc(t("customNew")) + '</button>' +
+      '<div class="data-grid" style="margin-top:9px"><button class="data-btn" type="button" id="themeExportBtn">' + esc(t("customExport")) + '</button>' +
+      '<label class="data-btn" style="cursor:pointer">' + esc(t("customImport")) + '<input type="file" id="themeImportFile" accept="application/json,.json" hidden></label></div>' +
       '<p id="themeIoMsg" style="font-size:13px"></p>' +
       '<div id="themeBuilder"></div></div>';
-    html += '<div class="card"><h2>' + esc(t("logoTitle")) + "</h2><p>" + esc(t("logoSub")) + "</p>" +
-      '<div class="row"><div class="theme-preview" style="background:#fff8f6;color:#331c26"><b>Sakura · ' + esc(t("themeSakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div>" +
-      '<div class="theme-preview" style="background:#17101a;color:#f7e8ee"><b>Yozakura · ' + esc(t("themeYozakura")) + "</b><span class=\"row\">" + logoHtml("openai", "sm") + logoHtml("gemini", "sm") + logoHtml("groq", "sm") + logoHtml("muse", "sm") + "</span></div></div></div>";
+    body.innerHTML = html;
     // (A18) The dead "Start with suggestions" card lived here; the
     // working suggestions toggle is now in Settings > Conversation.
     body.innerHTML = html;
@@ -2925,6 +3055,13 @@
       b.addEventListener("click", function () { S.theme = b.getAttribute("data-theme-pick"); applyTheme(); renderPage(); });
     });
     $("glassToggle").addEventListener("change", function (e) { S.glass = e.target.checked; applyTheme(); });
+    var applyAnimPrefs = function () {
+      document.body.classList.toggle("anim-off", !LS.get("meguri.anim.bg", true));
+      document.body.classList.toggle("petals-off", !LS.get("meguri.anim.petals", true));
+    };
+    applyAnimPrefs();
+    $("animToggle").addEventListener("change", function (e) { LS.set("meguri.anim.bg", e.target.checked); applyAnimPrefs(); });
+    $("petalToggle").addEventListener("change", function (e) { LS.set("meguri.anim.petals", e.target.checked); applyAnimPrefs(); });
     body.querySelectorAll("[data-palette]").forEach(function (b) {
       b.addEventListener("click", function () { S.palette = b.getAttribute("data-palette"); applyTheme(); renderPage(); });
     });
@@ -3056,18 +3193,24 @@
 
   /* ---------------- data / about / token saver / integrations / account / translator / proxy ---------------- */
   function renderDataPage(body) {
-    body.innerHTML = '<div class="card"><p>' + esc(t("dataNote")) + '</p><div class="row">' +
-      '<button class="btn" type="button" id="dataExport">' + esc(t("dataExportChat")) + "</button>" +
-      '<button class="btn" type="button" id="dataExportAll">JSON</button>' +
-      '<label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">' + esc(t("dataImportChat")) + '<input type="file" id="dataImport" accept="application/json,.json" hidden></label>' +
-      '<button class="btn danger" type="button" id="dataDeleteAll">' + esc(t("dataDeleteAll")) + "</button></div>" +
-      '<p id="dataMsg" style="font-size:13px"></p></div>';
+    var svgExp = '<svg class="ic" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+    var svgImp = '<svg class="ic" viewBox="0 0 24 24"><path d="M12 15V3m0 0 4 4m-4-4L8 7"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+    var svgBk = '<svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5V12c0 1.7 3.6 3 8 3s8-1.3 8-3V5.5"/><path d="M4 12v6.5c0 1.7 3.6 3 8 3s8-1.3 8-3V12"/></svg>';
+    var svgRs = '<svg class="ic" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>';
+    var svgDel = '<svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 7"/></svg>';
+    body.innerHTML = '<div class="data-grid">' +
+      '<button class="data-btn" type="button" id="dataExport">' + svgExp + esc(t("dataExportChats")) + '</button>' +
+      '<button class="data-btn" type="button" id="dataImportBtn">' + svgImp + esc(t("dataImportChats")) + '<input type="file" id="dataImport" accept="application/json,.json" hidden></button>' +
+      '<button class="data-btn" type="button" id="dataBackup">' + svgBk + esc(t("dataBackup")) + '</button>' +
+      '<button class="data-btn" type="button" id="dataRestoreBtn">' + svgRs + esc(t("dataRestore")) + '<input type="file" id="dataRestore" accept="application/json,.json" hidden></button>' +
+      '<button class="data-btn danger" type="button" id="dataDeleteAll">' + svgDel + esc(t("dataDeleteAll")) + '</button></div>' +
+      '<p class="fld-note">' + esc(t("dataNote")) + '</p><p id="dataMsg" style="font-size:13px"></p>';
     $("dataExport").addEventListener("click", exportChatMd);
-    $("dataExportAll").addEventListener("click", function () {
+    $("dataBackup").addEventListener("click", function () {
       download("meguri-chats.json", JSON.stringify(S.chats, null, 2), "application/json");
     });
-    $("dataImport").addEventListener("change", function (e) {
-      var f = e.target.files && e.target.files[0];
+    var doImport = function (input) {
+      var f = input.files && input.files[0];
       if (!f) return;
       var r = new FileReader();
       r.onload = function () {
@@ -3079,14 +3222,22 @@
         } catch (err) { $("dataMsg").textContent = t("dataImportFail"); }
       };
       r.readAsText(f);
-    });
+      input.value = "";
+    };
+    $("dataImportBtn").addEventListener("click", function () { $("dataImport").click(); });
+    $("dataImport").addEventListener("change", function (e) { doImport(e.target); });
+    $("dataRestoreBtn").addEventListener("click", function () { $("dataRestore").click(); });
+    $("dataRestore").addEventListener("change", function (e) { doImport(e.target); });
     $("dataDeleteAll").addEventListener("click", function () {
       if (!window.confirm(t("dataDeleteConfirm"))) return;
       S.chats = []; S.activeChatId = null; saveChats(); renderAll();
     });
   }
   var CHANGELOG = [
-    ["v0.3.0", "vNext", ["Agent Mode slice — automatic from prompt intent, plan before execution, permission before writes/commands/push, preview in chat; Git integrations in Settings › Integrations.",
+    ["v0.3.1", "2026-12-10", ["Spec fixes: Format Translator (OpenAI / Anthropic / Gemini / Codex), RTK Token Saver + Caveman Mode, Proxy Pools, MITM Bridge (local CA, loopback only), Voice (device speech), update check.",
+      "Real Perplexity /v1/search, incremental encrypted sync with per-device credentials, mDNS LAN discovery, native agent tool calling (OpenAI-compatible, Anthropic, Azure).",
+      "Startup stall fixed (providers seeded, keyless sync skipped, pricing FK fixed), live UI restyled to the Meguri Mobile Mockup page by page."]],
+    ["v0.3.0", "2026-12-09", ["Agent Mode slice — automatic from prompt intent, plan before execution, permission before writes/commands/push, preview in chat; Git integrations in Settings › Integrations.",
       "UI slice — chat-first dashboard (Sakura / Yozakura), Settings full pages, provider detail pages.", "Custom providers (Ollama, LM Studio, own server) with automatic model detection.", "Monthly cost budget + automatic switch to free models.", "Model comparison, file attachments, and UI languages EN · ID · JA."]],
     ["v0.2.1", "2026-12-01", ["Terminal Chat CLI: pinned status bar, splash, hanging-indent wrap, popup fix.", "Dashboard: provider status lines, empty states, Connections + Risk Notice.", "Provider: disabled models for OpenAI-compatible providers."]],
     ["v0.2.0", "2026-11-30", ["OpenAI-compatible /v1 proxy with failover and key round-robin.", "Providers: OpenAI, Gemini, Groq, Anthropic, Claude Code.", "YAML config, keys local only, localhost dashboard."]],
@@ -3104,33 +3255,63 @@
   ];
   function renderAboutPage(body) {
     var ver = S.health ? (S.health.version || "v0.3.0-dev") : "v0.3.0-dev";
-    var html = '<div class="card"><h2>' + esc(t("aboutVersion")) + "</h2><p><b>Meguri " + esc(ver) + "</b></p>" +
-      '<div class="row"><button class="btn" type="button" id="aboutCheck">' + esc(t("aboutCheck")) + "</button></div>" +
-      '<p id="aboutCheckMsg" style="font-size:13px">' + esc(t("aboutCheckNote")) + "</p></div>";
-    html += '<div class="card"><h2>' + esc(t("aboutChangelog")) + "</h2>" +
+    var lastChecked = LS.get("meguri.updates.lastChecked", "");
+    var autoUpd = LS.get("meguri.updates.auto", true);
+    var html = '<div class="about-hero">' +
+      '<span class="logo-mark meguri-logo"><img class="lg-light" src="icons/meguri-logo-light.webp" alt="" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp"><img class="lg-dark" src="icons/meguri-logo-dark.webp" alt="" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp"></span>' +
+      '<b>Meguri</b><span class="brand-sub"><span class="jp">めぐり</span><span class="jp-i18n"> · ' + esc(t("aboutTagline")) + '</span></span>' +
+      '<span class="pill ok" style="margin-top:8px" id="aboutVersionPill">Version ' + esc(ver) + '</span></div>';
+    html += '<div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutCurrent")) + '</b><span id="aboutVersionTxt">Meguri ' + esc(ver) + '</span></span>' +
+      '<span class="pill off" id="aboutUpdPill">' + esc(t("aboutNotChecked")) + '</span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutChecked")) + '</b><span id="aboutCheckedTxt">' + esc(lastChecked || t("aboutNeverChecked")) + '</span></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutAutoUpd")) + '</b><span>' + esc(t("aboutAutoUpdSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="aboutAutoUpdToggle"' + (autoUpd ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<button class="btn-primary-sm" id="aboutCheck" style="margin:4px 0 10px"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>' + esc(t("aboutCheck")) + '</button>' +
+      '<p id="aboutCheckMsg" style="font-size:13px">' + esc(t("aboutCheckNote")) + '</p></div>';
+    html += '<div id="updateBox" hidden></div>';
+    html += '<p class="fld-label"><span>' + esc(t("aboutChangelog")) + '</span></p><div class="set-card">' +
       CHANGELOG.map(function (v) {
-        return '<div style="margin-top:10px"><b>' + esc(v[0]) + "</b> <span class=\"pill mut\">" + esc(v[1] === "vNext" ? t("vNext") : v[1]) + "</span>" +
-          "<ul style=\"margin:6px 0 0;padding-left:18px;font-size:13.5px;color:var(--muted)\">" +
-          v[2].map(function (line) { return "<li>" + esc(line) + "</li>"; }).join("") + "</ul></div>";
+        var cur = v[0] === ver;
+        return '<div class="cl-item"><div class="cl-head"><b>' + esc(v[0]) + '</b>' +
+          (cur ? '<span class="pill ok">' + esc(t("aboutCurrentVer")) + '</span>' : "") +
+          '<span class="when">' + esc(v[1]) + '</span></div>' +
+          '<ul>' + v[2].map(function (line) { return "<li>" + esc(line) + "</li>"; }).join("") + "</ul></div>";
       }).join("") + "</div>";
-    html += '<div class="card"><h2>' + esc(t("aboutSocial")) + "</h2><p>" + esc(t("aboutSocialNote")) + '</p><div class="social-grid">' +
-      SOCIALS.map(function (s) {
-        return '<a class="social-pill" href="' + esc(s[2]) + '" target="_blank" rel="noopener"><b>' + esc(s[0]) + '</b><span class="nm">' + esc(s[1]) + "</span></a>";
-      }).join("") + "</div></div>";
-    html += '<div class="card"><h2>' + esc(t("aboutEngine")) + "</h2><p>" + esc(t("aboutEngineSub")) + "</p>" +
-      "<h2>" + esc(t("aboutCredit")) + "</h2><p>" + esc(t("aboutCreditSub")) + "</p>" +
-      "<h2>" + esc(t("aboutLocal")) + "</h2><p>" + esc(t("aboutLocalSub")) + "</p>" +
-      "<p>" + esc(t("aboutThemeCredit")) + "</p></div>";
+    html += '<p class="fld-label"><span>' + esc(t("aboutAuthTitle")) + '</span></p><div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutAuthLocal")) + '</b><span>' + esc(t("aboutAuthLocalSub")) + '</span></span><span class="pill ok">' + esc(t("accLocal")) + '</span></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("aboutAuthFuture")) + '</b><span>' + esc(t("aboutAuthFutureSub")) + '</span></span>' +
+      '<div class="future-note" style="margin-top:2px">' + infoSvg() + '<span><b>' + esc(t("note")) + ':</b> ' + esc(t("aboutAuthNote")) + '</span></div></div></div>';
+    html += '<p class="fld-label"><span>' + esc(t("infoTitle")) + '</span></p><div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutEngine")) + '</b><span>' + esc(t("aboutEngineSub")) + '</span></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutCredit")) + '</b><span>' + esc(t("aboutCreditSub")) + '</span></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutThemeBuiltin")) + '</b><span>' + esc(t("aboutThemeCredit")) + '</span></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("aboutLocal")) + '</b><span>' + esc(t("aboutLocalSub")) + '</span></span></div></div>';
+    html += '<p class="fld-label"><span>' + esc(t("aboutSocial")) + '</span></p><div class="social-grid">' +
+      SOCIALS.map(function (sl) {
+        return '<a class="social-pill" href="' + esc(sl[2]) + '" target="_blank" rel="noopener"><span class="social-ic" style="--brand:#b8326a"><b>' + esc(sl[0].charAt(0)) + '</b></span><span class="social-txt"><b>' + esc(sl[0]) + '</b><span>' + esc(sl[1]) + '</span></span><svg class="ic sm social-arrow" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></svg></a>';
+      }).join("") + "</div>";
     body.innerHTML = html;
+    $("aboutAutoUpdToggle").addEventListener("change", function (e) { LS.set("meguri.updates.auto", e.target.checked); });
     $("aboutCheck").addEventListener("click", function () {
       var msg = $("aboutCheckMsg");
       msg.textContent = t("loading");
       api("/api/v3/updates").then(function (r) {
+        var now = new Date().toLocaleString();
+        LS.set("meguri.updates.lastChecked", now);
+        $("aboutCheckedTxt").textContent = now;
         if (r.error) { msg.textContent = t("updateError", { e: r.error }); return; }
-        if (!r.latest) { msg.textContent = t("updateNoRelease"); return; }
+        if (!r.latest) { $("aboutUpdPill").textContent = t("updateLatest", { v: r.current }); msg.textContent = t("updateNoRelease"); return; }
         if (r.update_available) {
-          msg.innerHTML = esc(t("updateAvailable", { v: r.latest })) + ' — <a href="' + esc(r.url || "https://github.com/21xthSerenade/meguri/releases") + '" target="_blank" rel="noopener">GitHub Releases</a>';
+          $("aboutUpdPill").textContent = t("aboutNextVer") + " " + r.latest;
+          $("updateBox").hidden = false;
+          $("updateBox").innerHTML = '<p class="fld-label"><span>' + esc(t("updateAvailable", { v: r.latest })) + '</span><span class="upd-badge">' + esc(t("newBadge")) + '</span></p>' +
+            '<div class="set-card"><div class="set-row"><span class="txt"><b>Meguri ' + esc(r.latest) + '</b><span>' + esc(t("updateAvailableNote")) + '</span></span><span class="pill new">' + esc(r.latest) + '</span></div>' +
+            '<a class="btn-new" style="margin:6px 0 10px;text-decoration:none" href="' + esc(r.url || "https://github.com/21xthSerenade/meguri/releases") + '" target="_blank" rel="noopener">' + esc(t("aboutCheck")) + ' · GitHub Releases</a>' +
+            '<p class="fld-note" style="margin-bottom:8px">' + esc(t("updateDownloadNote")) + '</p></div>';
+          msg.textContent = t("updateAvailable", { v: r.latest });
         } else {
+          $("aboutUpdPill").textContent = t("updateLatest", { v: r.current });
           msg.textContent = t("updateLatest", { v: r.current });
         }
       }).catch(function (err) { msg.textContent = t("updateError", { e: err.message }); });
@@ -3204,9 +3385,16 @@
   }
   function renderIntegrationsPage(body) {
     var hosts = (S.integrations && S.integrations.hosts) || [];
-    var html = '<div class="card"><p>' + esc(t("integSub")) + '</p><p class="fld-note">' + esc(t("agentTokenNote")) + "</p></div>";
+    var gitColors = { github: "#181717", gitlab: "#fc6d26", bitbucket: "#0052cc", gitea: "#609926", codeberg: "#2185d0" };
+    var gitLogo = function (h) {
+      var key = (h.host || "").split(".")[0];
+      var col = gitColors[key] || "#5856d6";
+      return '<span class="p-logo git-logo" style="background:' + col + '">' + esc((h.name || "?").charAt(0).toUpperCase()) + '</span>';
+    };
+    var html = '<div class="set-card" style="margin-bottom:10px"><div class="note-link">' + infoSvg() +
+      '<span>' + esc(t("integSub")).replace("Agent Mode", "<b>Agent Mode</b>") + '</span></div></div>';
     if (!S.integrations) {
-      html += '<div class="card"><p>' + esc(t("integNotConnected")) + '</p><div class="row"><button class="btn" type="button" id="integRefresh">' + esc(t("refresh")) + "</button></div></div>";
+      html += '<div class="set-card"><p>' + esc(t("integNotConnected")) + '</p><div class="row"><button class="btn" type="button" id="integRefresh">' + esc(t("refresh")) + '</button></div></div>';
       body.innerHTML = html;
       $("integRefresh").addEventListener("click", function () {
         api("/api/v3/agent/integrations").then(function (r) { S.integrations = r; renderPage(); }).catch(function (err) { toast(err.message); });
@@ -3214,25 +3402,41 @@
       return;
     }
     if (!hosts.length) {
-      html += '<div class="card"><p>' + esc(t("agentNoInteg")) + "</p></div>";
+      html += '<div class="set-card"><p>' + esc(t("agentNoInteg")) + '</p></div>';
     }
-    html += hosts.map(function (h) {
-      var card = '<div class="card"><h2>' + esc(h.name) + "</h2>";
+    html += '<div id="gitList">' + hosts.map(function (h) {
+      var card = '<div class="set-card git-card"><div class="git-top">' + gitLogo(h) +
+        '<span class="txt"><b>' + esc(h.name) + '</b><span>' + esc(h.host || "") + ' · ' + esc(t("integDomain")) + '</span></span>' +
+        (h.connected ? '<span class="pill ok">' + esc(t("integConnected")) + '</span>' : '<span class="pill off">' + esc(t("integNotConnected")) + '</span>') + '</div>';
       if (h.connected) {
-        card += '<p><span class="pill ok">' + esc(t("integConnected")) + '</span> <b>' + esc(h.account_name || "") + '</b> <span style="font-size:12.5px;color:var(--muted)">· ' + esc(h.auth_kind || "") + "</span></p>" +
-          '<p id="integMsg-' + esc(h.host) + '" style="font-size:13px"></p>' +
-          '<div class="row"><button class="btn small" type="button" data-integ-test="' + esc(h.host) + '">' + esc(t("agentTest")) + "</button>" +
-          '<button class="btn small danger" type="button" data-integ-disconnect="' + esc(h.host) + '">' + esc(t("agentDisconnect")) + "</button></div>";
+        card += '<div class="git-acct"><span class="acct-ava">' + esc((h.account_name || "?").charAt(0).toUpperCase()) + '</span>' +
+          '<span class="txt"><b>' + esc(h.account_name || "") + '</b><span>' + esc(t(h.auth_kind === "oauth" ? "integViaOAuth" : "integViaPat")) + '</span></span>' +
+          '<button class="mini-btn" type="button" data-integ-test="' + esc(h.host) + '">' + esc(t("agentTest")) + '</button>' +
+          '<button class="mini-btn danger" type="button" data-integ-disconnect="' + esc(h.host) + '">' + esc(t("agentDisconnect")) + '</button></div>' +
+          '<p id="integMsg-' + esc(h.host) + '" style="font-size:13px"></p>';
       } else {
-        card += '<p><span class="pill mut">' + esc(t("integNotConnected")) + "</span></p>" +
-          '<label class="fld"><span>' + esc(t("agentAccountName")) + '</span><input class="input" type="text" id="integName-' + esc(h.host) + '" autocomplete="off"></label>' +
-          '<label class="fld" style="margin-top:10px"><span>' + esc(t("agentToken")) + '</span><input class="input" type="password" id="integToken-' + esc(h.host) + '" autocomplete="off"></label>' +
+        card += '<div class="git-connect"><button type="button" class="btn-primary-sm" data-git-open="' + esc(h.host) + '">' + esc(t("agentConnect")) + '</button>' +
+          '<div class="git-panel" data-git-panel="' + esc(h.host) + '" hidden>' +
+          '<label class="fld"><span>' + esc(t("agentAccountName")) + '</span><input class="adv-field" type="text" id="integName-' + esc(h.host) + '" autocomplete="off"></label>' +
+          '<label class="fld" style="margin-top:10px"><span>' + esc(t("agentToken")) + '</span><input class="adv-field" type="password" id="integToken-' + esc(h.host) + '" autocomplete="off"></label>' +
           '<p id="integMsg-' + esc(h.host) + '" style="font-size:13px"></p>' +
-          '<div class="row" style="margin-top:10px"><button class="btn primary small" type="button" data-integ-connect="' + esc(h.host) + '">' + esc(t("agentConnect")) + "</button></div>";
+          '<div class="git-foot"><button class="btn-primary-sm" type="button" data-integ-connect="' + esc(h.host) + '">' + esc(t("agentConnect")) + '</button>' +
+          '<button class="btn-ghost-full" type="button" style="width:auto;height:40px;padding:0 16px;font-size:.84rem" data-git-cancel="' + esc(h.host) + '">' + esc(t("cancel")) + '</button></div></div></div>';
       }
       return card + "</div>";
-    }).join("");
+    }).join("") + '</div><p class="fld-note">' + esc(t("integFootnote")) + '</p>';
     body.innerHTML = html;
+    body.querySelectorAll("[data-git-open]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var host = el.getAttribute("data-git-open");
+        var panel = body.querySelector('[data-git-panel="' + host + '"]');
+        if (panel) panel.hidden = false;
+        el.style.display = "none";
+      });
+    });
+    body.querySelectorAll("[data-git-cancel]").forEach(function (el) {
+      el.addEventListener("click", function () { renderPage(); });
+    });
     body.querySelectorAll("[data-integ-connect]").forEach(function (el) {
       el.addEventListener("click", function () {
         var host = el.getAttribute("data-integ-connect");
@@ -3709,40 +3913,53 @@
     bindSeg("trToSeg", function (v) { to = v; saveSettings(); });
   }
   function renderProxyPage(body) {
-    body.innerHTML = '<div class="card"><h2>' + esc(t("proxyPools")) + "</h2><p>" + esc(t("proxyPoolsSub")) + "</p>" +
-      '<p class="notice">⚠ ' + esc(t("proxyRisk")) + "</p>" +
-      '<div class="row"><label class="switch"><input type="checkbox" id="pxEnabled"><span class="tr"></span></label><span id="pxState"></span></div>' +
-      '<p class="kv-label" style="margin-top:12px">' + esc(t("proxyMode")) + '</p><div class="row"><div class="seg">' +
-      '<button type="button" data-px-mode="sequential">' + esc(t("proxySeq")) + '</button>' +
-      '<button type="button" data-px-mode="random">' + esc(t("proxyRand")) + "</button></div></div>" +
-      '<div id="pxPools" style="margin-top:12px"></div>' +
+    body.innerHTML = '<p class="fld-label" style="margin-top:2px"><span>' + esc(t("proxyPools")) + '</span></p>' +
+      '<div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("proxyPools")) + '</b><span>' + esc(t("proxyPoolsSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="pxEnabled"><span class="tr"></span></label></div>' +
+      '<div id="pxPanel" hidden>' +
+      '<div id="pxPools"></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("proxyScope")) + '</b><span>' + esc(t("proxyScopeSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto" id="pxScopeSeg"><button type="button" data-px-scope="region">' + esc(t("proxyScopeRegion")) + '</button><button type="button" data-px-scope="all">' + esc(t("proxyScopeAll")) + '</button></span></div>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("proxyRotateIp")) + '</b><span>' + esc(t("proxyRotateIpSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="pxRotateIp"><span class="tr"></span></label></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("proxyMode")) + '</b><span>' + esc(t("proxyModeSub")) + '</span></span>' +
+      '<span class="seg seg-wide seg-auto"><button type="button" data-px-mode="sequential">' + esc(t("proxySeq")) + '</button><button type="button" data-px-mode="random">' + esc(t("proxyRand")) + '</button></span></div>' +
       '<div class="row" style="margin-top:10px"><input class="input" id="pxName" type="text" placeholder="' + esc(t("proxyNamePh")) + '" style="flex:1;min-width:120px">' +
       '<input class="input" id="pxUrl" type="text" placeholder="' + esc(t("proxyUrlPh")) + '" style="flex:2;min-width:160px">' +
-      '<button class="btn" type="button" id="pxAdd">' + esc(t("proxyAdd")) + "</button></div>" +
-      '<p id="pxMsg" style="font-size:13px"></p></div>' +
-      '<div class="card"><h2>' + esc(t("mitmTitle")) + "</h2><p>" + esc(t("mitmSub")) + "</p>" +
-      '<p class="notice">⚠ ' + esc(t("mitmRisk")) + "</p>" +
-      '<p id="mmStatus"></p><p id="mmCA"></p><p>' + esc(t("mitmSetup")) + "</p>" +
-      '<label class="row" style="gap:8px;align-items:flex-start"><input type="checkbox" id="mmAck" style="margin-top:3px"><span>' + esc(t("mitmAck")) + "</span></label>" +
-      '<div class="row" style="margin-top:10px"><button class="btn" type="button" id="mmToggle" disabled>' + esc(t("mitmEnable")) + '</button> ' +
-      '<button class="btn" type="button" id="mmGenCA">' + esc(t("mitmGenerateCA")) + '</button> ' +
-      '<a class="btn" id="mmDLCA" href="/api/v3/mitm/ca" download="meguri-mitm-ca.crt" style="display:none">' + esc(t("mitmDownloadCA")) + "</a></div>" +
-      '<p id="mmMsg" style="font-size:13px"></p></div>' +
-      '<div class="card"><h2>' + esc(t("tunnelTitle")) + "</h2><p><span class=\"pill mut\">" + esc(t("tunnelUnavailable")) + "</span></p>" +
-      '<p id="tnNote">' + esc(t("tunnelUnavailableNote")) + "</p></div>" +
-      '<div class="card"><p>' + esc(t("proxyOffNote")) + "</p></div>";
+      '<button class="btn" type="button" id="pxAdd">' + esc(t("proxyAdd")) + '</button></div>' +
+      '<p id="pxMsg" style="font-size:13px"></p></div></div>' +
+      '<div class="risk-note">' + warnSvg() + '<span><b>' + esc(t("proxyRiskTitle")) + '</b> ' + esc(t("proxyRisk")) + '</span></div>' +
+      '<p class="fld-label"><span>' + esc(t("mitmTitle")) + '</span></p>' +
+      '<div class="set-card">' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("mitmTitle")) + '</b><span>' + esc(t("mitmSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="mmToggleSw"><span class="tr"></span></label></div>' +
+      '<label class="row" style="gap:8px;align-items:flex-start;padding:4px 0 8px"><input type="checkbox" id="mmAck" style="margin-top:3px"><span style="font-size:.8rem;color:var(--muted)">' + esc(t("mitmAck")) + '</span></label>' +
+      '<div id="mmPanel" hidden>' +
+      '<div class="sync-status">' + infoSvg() + '<span id="mmStatus"></span></div>' +
+      '<p style="font-size:.8rem;color:var(--muted)">' + esc(t("mitmSetup")) + '</p>' +
+      '<div class="set-row"><span class="txt"><b>' + esc(t("mitmCa")) + '</b><span>' + esc(t("mitmCaSub")) + '</span></span>' +
+      '<span class="row" style="gap:6px"><button class="mini-btn" type="button" id="mmGenCA">' + esc(t("mitmGenerateCA")) + '</button>' +
+      '<a class="mini-btn" id="mmDLCA" href="/api/v3/mitm/ca" download="meguri-mitm-ca.crt" style="display:none">' + esc(t("mitmDownloadCA")) + '</a></span></div>' +
+      '<p id="mmCA" style="font-size:.78rem;color:var(--muted)"></p>' +
+      '<p id="mmMsg" style="font-size:13px"></p></div></div>' +
+      '<div class="risk-note">' + warnSvg() + '<span><b>' + esc(t("proxyRiskTitle")) + '</b> ' + esc(t("mitmRisk")) + '</span></div>' +
+      '<p class="fld-note">' + esc(t("proxyOffNote")) + '</p>';
     var cfg = { enabled: false, mode: "sequential", pools: [] };
     var draw = function () {
       $("pxEnabled").checked = !!cfg.enabled;
-      $("pxState").textContent = cfg.enabled ? t("on") : t("off");
+      $("pxPanel").hidden = !cfg.enabled;
+      var scope = LS.get("meguri.proxy.scope", "region");
+      body.querySelectorAll("[data-px-scope]").forEach(function (b) { b.classList.toggle("sel", b.getAttribute("data-px-scope") === scope); });
+      $("pxRotateIp").checked = LS.get("meguri.proxy.rotateIp", false);
       body.querySelectorAll("[data-px-mode]").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-px-mode") === (cfg.mode || "sequential")); });
       var box = $("pxPools");
       if (!cfg.pools.length) { box.innerHTML = "<p>" + esc(t("proxyNoPools")) + "</p>"; return; }
       box.innerHTML = cfg.pools.map(function (pl, i) {
-        return '<div class="kv-row"><span class="kv-label">' + esc(pl.name || pl.url) + '</span><span>' + esc(pl.url) + ' · ' + esc(pl.enabled ? t("on") : t("off")) + '</span>' +
-          '<span><button class="btn small" type="button" data-px-test="' + i + '">' + esc(t("proxyTest")) + '</button> ' +
-          '<button class="btn small" type="button" data-px-toggle="' + i + '">' + esc(pl.enabled ? t("off") : t("on")) + '</button> ' +
-          '<button class="btn small danger" type="button" data-px-del="' + i + '">' + esc(t("proxyDelete")) + "</button></span></div>";
+        return '<div class="act-row"><span class="p-logo sm">' + esc((pl.name || "?").charAt(0).toUpperCase()) + '</span><span class="txt"><b>' + esc(pl.name || pl.url) + '</b><span>' + esc(pl.url) + ' · ' + esc(pl.enabled ? t("on") : t("off")) + '</span></span>' +
+          '<span class="row" style="gap:6px"><button class="mini-btn" type="button" data-px-test="' + i + '">' + esc(t("proxyTest")) + '</button>' +
+          '<button class="mini-btn" type="button" data-px-toggle="' + i + '">' + esc(pl.enabled ? t("off") : t("on")) + '</button>' +
+          '<button class="mini-btn danger" type="button" data-px-del="' + i + '">' + esc(t("proxyDelete")) + "</button></span></div>";
       }).join("");
       box.querySelectorAll("[data-px-test]").forEach(function (b) {
         b.addEventListener("click", function () {
@@ -3775,9 +3992,6 @@
       cfg = { enabled: !!r.enabled, mode: r.mode || "sequential", pools: r.pools || [] };
       draw();
     }).catch(function (err) { $("pxMsg").textContent = err.message; });
-    api("/api/v3/tunnel").then(function (r) {
-      if (r.reason) $("tnNote").textContent = r.reason;
-    }).catch(function () {});
     // MITM Bridge: status + acknowledgement-gated enable. The
     // toggle stays disabled until the user ticks the Risk Notice
     // acknowledgement; enabling without it is also refused by the
@@ -3790,9 +4004,8 @@
       $("mmCA").textContent = mm.ca_exists ? t("mitmCAFinger", { fp: mm.ca_fingerprint }) : t("mitmNoCA");
       $("mmDLCA").style.display = mm.ca_exists ? "" : "none";
       $("mmAck").checked = !!mm.acknowledged;
-      var btn = $("mmToggle");
-      btn.textContent = mm.enabled ? t("mitmDisable") : t("mitmEnable");
-      btn.disabled = !mm.enabled && !mm.acknowledged;
+      $("mmToggleSw").checked = !!mm.enabled;
+      $("mmPanel").hidden = !mm.enabled;
     };
     var mmSave = function (patch) {
       var body = { enabled: patch.enabled, acknowledged: $("mmAck").checked };
@@ -3810,9 +4023,13 @@
       mm.acknowledged = $("mmAck").checked; mmDraw();
       if (mm.acknowledged && !mm.enabled) { $("mmMsg").textContent = ""; }
     });
-    $("mmToggle").addEventListener("click", function () {
-      if (!mm.enabled && !$("mmAck").checked) { $("mmMsg").textContent = t("mitmNeedAck"); return; }
-      mmSave({ enabled: !mm.enabled });
+    $("mmToggleSw").addEventListener("change", function (e) {
+      if (e.target.checked && !$("mmAck").checked) {
+        e.target.checked = false;
+        $("mmMsg").textContent = t("mitmNeedAck");
+        return;
+      }
+      mmSave({ enabled: e.target.checked });
     });
     $("mmGenCA").addEventListener("click", function () {
       apiPost("/api/v3/mitm/ca", {}).then(function (r) {
@@ -3824,6 +4041,10 @@
     body.querySelectorAll("[data-px-mode]").forEach(function (b) {
       b.addEventListener("click", function () { cfg.mode = b.getAttribute("data-px-mode"); save(); });
     });
+    body.querySelectorAll("[data-px-scope]").forEach(function (b) {
+      b.addEventListener("click", function () { LS.set("meguri.proxy.scope", b.getAttribute("data-px-scope")); draw(); });
+    });
+    $("pxRotateIp").addEventListener("change", function (e) { LS.set("meguri.proxy.rotateIp", e.target.checked); });
     $("pxAdd").addEventListener("click", function () {
       var url = $("pxUrl").value.trim();
       if (!url) return;
@@ -3920,7 +4141,7 @@
       }
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") { $("modelMenu").hidden = true; $("attachSheet").hidden = true; closeDrawer(); }
+      if (e.key === "Escape") { $("modelMenu").hidden = true; $("attachSheet").hidden = true; closeDrawer(); closeVoiceOverlay(); }
     });
     var input = $("composerInput");
     input.addEventListener("input", function () {
@@ -3934,6 +4155,10 @@
     $("btnSend").addEventListener("click", sendMessage);
     var micBtn = $("btnMic");
     if (micBtn) micBtn.addEventListener("click", function () { startDictation(micBtn); });
+    var voiceBtn = $("btnVoice");
+    if (voiceBtn) voiceBtn.addEventListener("click", function () { openVoiceOverlay(); });
+    var voiceClose = $("btnCloseVoice");
+    if (voiceClose) voiceClose.addEventListener("click", function () { closeVoiceOverlay(); });
     $("btnAgent").addEventListener("click", function () {
       var chat = activeChat();
       if (!chat) { newChat(false); chat = activeChat(); }
