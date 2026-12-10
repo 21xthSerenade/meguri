@@ -28,9 +28,9 @@ type Chat struct {
 	// the preset name shown in the menu/banner ("" = no template).
 	SystemPrompt string
 	TemplateName string
-	Incognito bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Incognito    bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // ChatMessage is one turn (row in messages). Attachments holds the
