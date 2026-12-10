@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -106,6 +107,114 @@ type Message struct {
 	// only understand text. Parts[0] is always the text part holding
 	// Content when Parts is set.
 	Parts []ContentPart `json:"-"`
+	// ToolCalls, on an assistant message, is the native tool calls
+	// the model made in this turn (OpenAI tool_calls, Anthropic
+	// tool_use blocks). Empty for plain text turns.
+	ToolCalls []ToolCall `json:"-"`
+	// ToolCallID, on a "tool" role message, is the id of the tool
+	// call this message answers (OpenAI tool_call_id, Anthropic
+	// tool_use_id). Empty otherwise.
+	ToolCallID string `json:"-"`
+}
+
+// ToolDef is one tool offered to a model for native tool calling:
+// name, honest description, and a JSON-Schema-ish parameter map.
+// Backends translate it to their own wire format (OpenAI function
+// tools, Anthropic tools with input_schema); a backend that has no
+// native format returns ErrToolsUnsupported instead of inventing
+// one.
+type ToolDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+// ToolCall is one native tool invocation a model asked for.
+// Arguments is the raw JSON object text of the call's arguments
+// ("" means {}); Args parses it into a map.
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// Args parses the call's raw JSON arguments into a map; an empty
+// or unparsable Arguments yields an empty map, never nil.
+func (c ToolCall) Args() map[string]any {
+	out := map[string]any{}
+	if strings.TrimSpace(c.Arguments) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(c.Arguments), &out)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+// MarshalJSON serializes a tool call in the OpenAI wire shape
+// (id/type/function), which is also the shape Meguri's own message
+// JSON uses so a round-trip keeps the call intact.
+func (c ToolCall) MarshalJSON() ([]byte, error) {
+	type fn struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}
+	type wire struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function fn     `json:"function"`
+	}
+	args := c.Arguments
+	if strings.TrimSpace(args) == "" {
+		args = "{}"
+	}
+	return json.Marshal(wire{ID: c.ID, Type: "function", Function: fn{Name: c.Name, Arguments: args}})
+}
+
+// UnmarshalJSON parses a tool call from the OpenAI wire shape.
+// Arguments may arrive as a JSON string (the usual wire form) or
+// as an already-decoded object; both are kept as raw JSON text.
+func (c *ToolCall) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	c.ID = wire.ID
+	c.Name = wire.Function.Name
+	raw := strings.TrimSpace(string(wire.Function.Arguments))
+	if raw == "" || raw == "null" {
+		c.Arguments = "{}"
+		return nil
+	}
+	if strings.HasPrefix(raw, `"`) {
+		var s string
+		if err := json.Unmarshal(wire.Function.Arguments, &s); err == nil {
+			raw = s
+		}
+	}
+	c.Arguments = raw
+	return nil
+}
+
+// ErrToolsUnsupported is returned by a backend's Chat when the
+// request carries Tools and the backend has no native tool-calling
+// format. Callers (the router, Agent Mode) treat it as "try the
+// next candidate / fall back to the structured loop", never as a
+// model failure — and never claim the provider did native tool
+// calling when it did not.
+var ErrToolsUnsupported = errors.New("providers: this provider does not support native tool calling")
+
+// IsToolsUnsupported reports whether err (or anything it wraps) is
+// ErrToolsUnsupported.
+func IsToolsUnsupported(err error) bool {
+	return errors.Is(err, ErrToolsUnsupported)
 }
 
 // wirePart is the OpenAI content-block shape a multi-part message
@@ -121,13 +230,17 @@ type wirePart struct {
 // MarshalJSON serializes a message with parts as an OpenAI content
 // array (text + image_url blocks); a plain message stays the
 // {"role","content"} string shape every backend already speaks.
+// Native tool calls ride along: an assistant message carries
+// "tool_calls", a "tool" role message carries "tool_call_id".
 func (m Message) MarshalJSON() ([]byte, error) {
 	type messageJSON struct {
-		Role    string `json:"role"`
-		Content any    `json:"content"`
+		Role       string     `json:"role"`
+		Content    any        `json:"content"`
+		ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+		ToolCallID string     `json:"tool_call_id,omitempty"`
 	}
 	if len(m.Parts) == 0 {
-		return json.Marshal(messageJSON{Role: m.Role, Content: m.Content})
+		return json.Marshal(messageJSON{Role: m.Role, Content: m.Content, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID})
 	}
 	parts := make([]wirePart, 0, len(m.Parts))
 	for _, p := range m.Parts {
@@ -139,7 +252,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 		}
 		parts = append(parts, wp)
 	}
-	return json.Marshal(messageJSON{Role: m.Role, Content: parts})
+	return json.Marshal(messageJSON{Role: m.Role, Content: parts, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID})
 }
 
 // ChatRequest is Meguri's internal, provider-neutral chat request.
@@ -149,6 +262,13 @@ type ChatRequest struct {
 	Temperature *float64
 	MaxTokens   *int
 	Stream      bool
+	// Tools, when non-empty, asks the backend to offer these tools
+	// to the model in the provider's native tool-calling format and
+	// to report the model's tool calls back in ChatResponse.
+	// Backends without a native format return
+	// ErrToolsUnsupported; the router then tries the next
+	// candidate and Agent Mode falls back to the structured loop.
+	Tools []ToolDef
 	// ThinkingLevel is the Thinking level for this request: "low",
 	// "medium", "high", or "" (unset). It is passed through only to
 	// providers that support it (B05): the OpenAI-compatible client
@@ -174,6 +294,9 @@ type ChatResponse struct {
 	Content  string
 	Usage    Usage
 	Provider string // ID of the upstream that served this response
+	// ToolCalls is the model's native tool calls in this turn, in
+	// order; empty when the model answered with plain text.
+	ToolCalls []ToolCall
 }
 
 // StreamChunk is one piece of a streaming response.

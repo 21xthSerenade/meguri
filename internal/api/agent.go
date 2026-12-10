@@ -27,13 +27,17 @@ import (
 )
 
 // SetAgent wires the Agent Mode service after construction. The
-// model adapter (Engine.ChatStream + memory injection) is installed
-// only when the service has no ChatStream yet, so tests can pass a
-// fake draft function.
+// model adapters (Engine.ChatStream + memory injection, and the
+// native tool-calling loop over Engine.Chat) are installed only
+// when the service has no ChatStream / ChatTools yet, so tests
+// can pass a fake draft function.
 func (s *Server) SetAgent(svc *agent.Service) {
 	s.Agent = svc
 	if svc != nil && svc.ChatStream == nil {
 		svc.ChatStream = s.agentChatStream
+	}
+	if svc != nil && svc.ChatTools == nil {
+		svc.ChatTools = s.agentChatTools
 	}
 }
 
@@ -82,6 +86,84 @@ func (s *Server) agentChatStream(ctx context.Context, model string, messages []p
 		out.AccountID = res.Tries[len(res.Tries)-1].AccountID
 	}
 	return out, nil
+}
+
+// agentChatTools is the native provider tool-calling loop (C12):
+// it sends the tools to the model in the provider's own format
+// (Engine.Chat with providers.ChatRequest.Tools), parses the
+// provider's native tool_calls from the response, executes each
+// one for real, and sends the results back for the next turn, up
+// to agent.MaxToolIterations rounds. A provider with no native
+// format makes Engine.Chat fail with
+// providers.ErrToolsUnsupported (after trying every candidate),
+// which execWrite turns into the honest structured fallback —
+// never a "native" claim. Usage comes from the Engine, which
+// already recorded every call, so Recorded is true and the agent
+// run must not record it a second time (C16).
+func (s *Server) agentChatTools(ctx context.Context, model string, messages []providers.Message, tools []agent.ToolDef, execute func(agent.ToolCall) (string, error), onText func(string) error) (agent.ChatResult, error) {
+	messages = s.memoryContextFor(ctx, messages)
+	providerTools := make([]providers.ToolDef, 0, len(tools))
+	for _, t := range tools {
+		providerTools = append(providerTools, providers.ToolDef{
+			Name: t.Name, Description: t.Description, Parameters: t.Parameters,
+		})
+	}
+	var total agent.ChatResult
+	total.Recorded = true
+	msgs := append([]providers.Message(nil), messages...)
+	for round := 0; round < agent.MaxToolIterations; round++ {
+		res, err := s.Engine.Chat(ctx, model, providers.ChatRequest{
+			Model: model, Messages: msgs, Tools: providerTools,
+		})
+		if err != nil {
+			return total, err
+		}
+		total.Usage.PromptTokens += res.Response.Usage.PromptTokens
+		total.Usage.CompletionTokens += res.Response.Usage.CompletionTokens
+		total.Usage.TotalTokens += res.Response.Usage.TotalTokens
+		total.Usage.Calls++
+		for _, t := range res.Tries {
+			total.LatencyMs += t.Latency.Milliseconds()
+		}
+		total.Provider = res.Response.Provider
+		total.Model = res.Response.Model
+		if len(res.Tries) > 0 {
+			total.AccountID = res.Tries[len(res.Tries)-1].AccountID
+		}
+		if len(res.Response.ToolCalls) == 0 {
+			if res.Response.Content != "" {
+				if err := onText(res.Response.Content); err != nil {
+					return total, err
+				}
+			}
+			return total, nil
+		}
+		if res.Response.Content != "" {
+			if err := onText(res.Response.Content); err != nil {
+				return total, err
+			}
+		}
+		// The assistant turn that made the calls, then one tool
+		// result message per call, each answering its own id.
+		msgs = append(msgs, providers.Message{
+			Role: "assistant", Content: res.Response.Content,
+			ToolCalls: res.Response.ToolCalls,
+		})
+		for i, tc := range res.Response.ToolCalls {
+			id := tc.ID
+			if id == "" {
+				id = fmt.Sprintf("call_%d", i)
+			}
+			result, execErr := execute(agent.ToolCall{Name: tc.Name, Arguments: tc.Args()})
+			if execErr != nil {
+				result = "error: " + execErr.Error()
+			}
+			msgs = append(msgs, providers.Message{Role: "tool", ToolCallID: id, Content: result})
+		}
+	}
+	// Loop cap hit with the model still calling tools: stop
+	// honestly instead of looping forever.
+	return total, fmt.Errorf("agent: tool loop stopped after %d rounds with the model still calling tools", agent.MaxToolIterations)
 }
 
 func runToJSON(r *agent.Run) map[string]any {

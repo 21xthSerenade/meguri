@@ -144,7 +144,13 @@ func joinOutput(out any) string {
 }
 
 // Chat creates a prediction and polls until it finishes.
+// Replicate's predictions API has no native chat tool-calling
+// format, so a request carrying Tools fails honestly with
+// ErrToolsUnsupported instead of silently dropping the tools.
 func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
+	if len(req.Tools) > 0 {
+		return providers.ChatResponse{}, providers.ErrToolsUnsupported
+	}
 	owner, name, err := splitModel(req.Model)
 	if err != nil {
 		return providers.ChatResponse{}, err

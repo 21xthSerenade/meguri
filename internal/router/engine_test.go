@@ -20,10 +20,17 @@ type fakeBackend struct {
 	failTimes int32
 	failErr   error
 	calls     int32
+	// toolsUnsupported makes Chat fail with ErrToolsUnsupported
+	// when the request carries Tools (a provider with no native
+	// tool-calling format).
+	toolsUnsupported bool
 }
 
 func (f *fakeBackend) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
 	n := atomic.AddInt32(&f.calls, 1)
+	if f.toolsUnsupported && len(req.Tools) > 0 {
+		return providers.ChatResponse{}, providers.ErrToolsUnsupported
+	}
 	if n <= f.failTimes {
 		return providers.ChatResponse{}, f.failErr
 	}
@@ -131,6 +138,51 @@ func TestEngineChatSameProviderFirstAndFailover(t *testing.T) {
 	}
 	if len(res.Tries) != 2 {
 		t.Fatalf("tries = %d, want 2", len(res.Tries))
+	}
+}
+
+func TestEngineChatToolsUnsupportedFailsOver(t *testing.T) {
+	beA := &fakeBackend{toolsUnsupported: true}
+	beB := &fakeBackend{}
+	eng, svc, _, _, _ := testSetup(t, map[string]*fakeBackend{"fa": beA, "fb": beB})
+	addAccount(t, svc, "a1", "fa")
+	addAccount(t, svc, "b1", "fb")
+
+	// m1 is served by fa and fb; fa has no native tool calling,
+	// so the engine tries the next candidate instead of failing.
+	tools := []providers.ToolDef{{Name: "read_file", Description: "Read a file"}}
+	res, err := eng.Chat(context.Background(), "m1", providers.ChatRequest{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+		Tools:    tools,
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if res.Response.Provider != "fb" {
+		t.Fatalf("served by %q, want fb (fa has no native tools)", res.Response.Provider)
+	}
+	if len(res.Tries) != 2 {
+		t.Fatalf("tries = %d, want 2", len(res.Tries))
+	}
+	if !providers.IsToolsUnsupported(res.Tries[0].Err) {
+		t.Fatalf("first try err = %v, want ErrToolsUnsupported", res.Tries[0].Err)
+	}
+}
+
+func TestEngineChatToolsUnsupportedAllCandidates(t *testing.T) {
+	beA := &fakeBackend{toolsUnsupported: true}
+	eng, svc, _, _, _ := testSetup(t, map[string]*fakeBackend{"fa": beA})
+	addAccount(t, svc, "a1", "fa")
+
+	// No candidate supports native tools: the honest error comes
+	// back so Agent Mode can fall back to the structured loop.
+	tools := []providers.ToolDef{{Name: "read_file", Description: "Read a file"}}
+	_, err := eng.Chat(context.Background(), "m1", providers.ChatRequest{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+		Tools:    tools,
+	})
+	if !providers.IsToolsUnsupported(err) {
+		t.Fatalf("err = %v, want ErrToolsUnsupported", err)
 	}
 }
 

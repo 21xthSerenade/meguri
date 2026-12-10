@@ -14,22 +14,25 @@ import (
 // The tools Agent Mode offers the model: read_file, write_file,
 // run_command, fetch_page and git. How they reach the model:
 //
-//   - Native provider tool_calls (ToolMode "native"): only when a
-//     ChatTools hook is wired (Service.ChatTools). No provider wires
-//     it yet — providers.ChatRequest has no tools field and the
-//     OpenAI-compatible client never sends a tools parameter — so
-//     this path is currently unreachable and the mode is never
-//     reported. Wiring it needs the provider layer, outside this
-//     slice's owned files; see ToolChatFunc.
-//   - Structured tool calls (ToolMode "structured"): the model is
+//   - Native provider tool_calls (ToolMode "native"): the
+//     ChatTools hook sends the tool definitions in the provider's
+//     own format (OpenAI function tools, Anthropic tools, Gemini
+//     via its OpenAI-compatible endpoint) through Engine.Chat,
+//     parses the provider's native tool_calls from the response,
+//     executes each one for real, and sends the results back for
+//     the next turn (max MaxToolIterations rounds). "native" is
+//     only reported when at least one native call actually ran.
+//   - Structured tool calls (ToolMode "structured"): when no
+//     native hook is wired, or when no candidate supports native
+//     tool calling (providers.ErrToolsUnsupported), the model is
 //     given the tool schemas in the system prompt and answers with
 //     ```toolcall fences carrying {"tool": ..., "arguments": {...}}.
 //     The executor parses each fence, runs the tool for real, feeds
 //     the result back as a tool message, and loops (max
 //     MaxToolIterations). This is real tool use — the model chooses
 //     the tool and the system executes it — transported over the
-//     text channel because the provider layer cannot carry native
-//     tool_calls yet. It is labelled "structured", never "native".
+//     text channel because the provider cannot carry native
+//     tool_calls. It is labelled "structured", never "native".
 //   - Fallback (ToolMode "fallback_fenced"): the model emitted no
 //     tool calls, so execWrite falls back to the old fenced-code
 //     parser and labels the run as fallback in the response.

@@ -18,6 +18,13 @@ type anthropicMessage struct {
 	Content any    `json:"content"`
 }
 
+// anthropicTool is one native tool in Anthropic's wire format.
+type anthropicTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema"`
+}
+
 // anthropicRequest is the wire format for POST /v1/messages.
 type anthropicRequest struct {
 	Model       string             `json:"model"`
@@ -26,12 +33,19 @@ type anthropicRequest struct {
 	System      string             `json:"system,omitempty"`
 	Temperature *float64           `json:"temperature,omitempty"`
 	Stream      bool               `json:"stream"`
+	// Tools carries the native tools (Anthropic format); the model
+	// answers with tool_use blocks, which Chat parses back into
+	// ChatResponse.ToolCalls.
+	Tools []anthropicTool `json:"tools,omitempty"`
 }
 
 // splitSystem pulls "system" messages out: Anthropic wants them as a
 // top-level field, not as a message role. Image parts become image
 // blocks (base64 source); text stays a text block. A turn with no
-// image parts keeps the plain string shape.
+// image parts keeps the plain string shape. Native tool turns are
+// translated too: an assistant message with ToolCalls becomes
+// text + tool_use blocks, and a "tool" role message becomes a user
+// turn carrying a tool_result block.
 func splitSystem(msgs []providers.Message) (string, []anthropicMessage) {
 	var sys []string
 	var rest []anthropicMessage
@@ -40,6 +54,25 @@ func splitSystem(msgs []providers.Message) (string, []anthropicMessage) {
 			// System turns never carry images in Meguri; their text
 			// goes to the top-level field, parts included.
 			sys = append(sys, m.Content)
+			continue
+		}
+		if m.Role == "tool" {
+			rest = append(rest, anthropicMessage{Role: "user", Content: []any{map[string]any{
+				"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content,
+			}}})
+			continue
+		}
+		if len(m.ToolCalls) > 0 {
+			blocks := []any{}
+			if m.Content != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+			}
+			for _, tc := range m.ToolCalls {
+				blocks = append(blocks, map[string]any{
+					"type": "tool_use", "id": tc.ID, "name": tc.Name, "input": tc.Args(),
+				})
+			}
+			rest = append(rest, anthropicMessage{Role: "assistant", Content: blocks})
 			continue
 		}
 		if len(m.Parts) == 0 {
@@ -101,9 +134,18 @@ func (c *Client) body(req providers.ChatRequest) anthropicRequest {
 			system = c.SystemPrefix + "\n" + system
 		}
 	}
+	var tools []anthropicTool
+	for _, t := range req.Tools {
+		schema := t.Parameters
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, anthropicTool{Name: t.Name, Description: t.Description, InputSchema: schema})
+	}
 	return anthropicRequest{
 		Model: req.Model, MaxTokens: maxTokens, Messages: rest,
 		System: system, Temperature: req.Temperature, Stream: req.Stream,
+		Tools: tools,
 	}
 }
 
@@ -111,8 +153,11 @@ func (c *Client) body(req providers.ChatRequest) anthropicRequest {
 type anthropicResponse struct {
 	Model   string `json:"model"`
 	Content []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		ID    string          `json:"id,omitempty"`
+		Name  string          `json:"name,omitempty"`
+		Input json.RawMessage `json:"input,omitempty"`
 	} `json:"content"`
 	Usage struct {
 		InputTokens  int `json:"input_tokens"`
@@ -120,7 +165,9 @@ type anthropicResponse struct {
 	} `json:"usage"`
 }
 
-// Chat performs one non-streaming chat completion.
+// Chat performs one non-streaming chat completion. With req.Tools
+// set, the tools are sent natively (Anthropic format) and the
+// model's tool_use blocks come back in ChatResponse.ToolCalls.
 func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
 	body := c.body(req)
 	body.Stream = false
@@ -139,16 +186,31 @@ func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers
 		return providers.ChatResponse{}, err
 	}
 	var text strings.Builder
-	for _, block := range out.Content {
-		if block.Type == "text" {
+	var toolCalls []providers.ToolCall
+	for i, block := range out.Content {
+		switch block.Type {
+		case "text":
 			text.WriteString(block.Text)
+		case "tool_use":
+			id := block.ID
+			if id == "" {
+				// A tool call without an id cannot be answered:
+				// synthesize a stable one instead of dropping it.
+				id = fmt.Sprintf("toolu_%d", i)
+			}
+			args := strings.TrimSpace(string(block.Input))
+			if args == "" || args == "null" {
+				args = "{}"
+			}
+			toolCalls = append(toolCalls, providers.ToolCall{ID: id, Name: block.Name, Arguments: args})
 		}
 	}
 	c.setErr(nil)
 	return providers.ChatResponse{
-		Model:    out.Model,
-		Content:  text.String(),
-		Provider: c.name,
+		Model:     out.Model,
+		Content:   text.String(),
+		ToolCalls: toolCalls,
+		Provider:  c.name,
 		Usage: providers.Usage{
 			PromptTokens:     out.Usage.InputTokens,
 			CompletionTokens: out.Usage.OutputTokens,
@@ -170,8 +232,16 @@ type anthropicStreamEvent struct {
 	} `json:"usage,omitempty"`
 }
 
-// ChatStream performs a streaming chat completion.
+// ChatStream performs a streaming chat completion. Native tool
+// calling is not supported on the streaming path: streaming
+// tool_use input_json_delta blocks would need per-call argument
+// accumulation, and Agent Mode (the only tools caller) uses the
+// non-streaming Chat loop instead. A streaming request that
+// carries Tools fails honestly with ErrToolsUnsupported.
 func (c *Client) ChatStream(ctx context.Context, req providers.ChatRequest, fn func(providers.StreamChunk) error) error {
+	if len(req.Tools) > 0 {
+		return providers.ErrToolsUnsupported
+	}
 	body := c.body(req)
 	body.Stream = true
 	headers, err := c.authHeaders(ctx)

@@ -201,8 +201,14 @@ func toConverseMessages(in []providers.Message) (msgs []converseMessage, system 
 	return msgs, system
 }
 
-// Chat performs one non-streaming Converse call.
+// Chat performs one non-streaming Converse call. Bedrock's Converse
+// API does have a toolConfig, but this client does not wire it, so
+// a request carrying Tools fails honestly with
+// ErrToolsUnsupported instead of silently dropping the tools.
 func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
+	if len(req.Tools) > 0 {
+		return providers.ChatResponse{}, providers.ErrToolsUnsupported
+	}
 	if strings.TrimSpace(req.Model) == "" {
 		return providers.ChatResponse{}, fmt.Errorf("bedrock: a model id is required (e.g. anthropic.claude-sonnet-4-5-20250929-v1:0)")
 	}
