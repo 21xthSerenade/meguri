@@ -6,10 +6,11 @@ repo so the dashboard keeps working offline — nothing is hotlinked
 from the internet at runtime.
 
 The SVGs are served from the embedded filesystem (`/icons/*.svg`) and
-inlined by the dashboard JavaScript, so they inherit the tile colour
-(`fill: currentColor`). None of the files carry `fill` attributes of
-their own. The monogram letter tile (`tile()` in `app.js`) is kept
-only as a fallback for provider types without an icon here.
+inlined by the dashboard JavaScript. Most are mono and inherit the
+tile colour (`fill: currentColor`); a few keep their own brand fills
+(see the note at the end of this file) — do not strip them. The
+monogram letter tile (`tile()` in `app.js`) is kept only as a
+fallback for provider types without an icon here (only `custom`).
 
 | File | Provider | Source | Licence / notes |
 |------|----------|--------|-----------------|
@@ -73,17 +74,27 @@ only as a fallback for provider types without an icon here.
 | `vertex.svg` | Google Vertex AI | Simple Icons v16.40.0 (CC0), path from Meguri Mobile Mockup BRAND_PATHS, verbatim (Google Cloud mark) |
 | `windsurf.svg` | Windsurf | Simple Icons v16.40.0 (CC0), path from Meguri Mobile Mockup BRAND_PATHS, verbatim |
 | `yi.svg` | Yi · 01.AI | LobeHub Icons (MIT), mono variant, path data verbatim from @lobehub/icons-static-svg 1.107.0 |
+| `amazonq.svg` | Amazon Q | AWS Architecture Icons `Arch_Amazon-Q_64.svg`, © Amazon Web Services, Inc. (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md) |
+| `blackbox.svg` | Blackbox AI | Brand mark embedded as inline SVG on the blackbox.ai homepage (`cm-brand-mark`) (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md) |
+| `commandr.svg` | Command R · Cohere | Cohere mark — Command R is a Cohere model (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md) |
+| `falcon.svg` | Falcon · TII | Technology Innovation Institute mark — Falcon is a TII model; falconllm.tii.ae uses the TII logo (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md) |
+| `octoai.svg` | OctoAI | Official OctoAI mark from the OctoML/OctoAI GitHub org avatar, vector-traced in brand blue #0086FF. OctoAI was shut down Oct 2024 and published no official SVG, so this is the only vector form of its mark (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md). OctoAI is also a DISABLED provider in Meguri. |
+| `phi.svg` | Phi · Microsoft | Microsoft logo — Phi is a Microsoft model family (from Meguri Mobile Mockup `assets/provider-logos/`, SOURCES.md) |
 
 
 No verified icon yet (neutral initial tile, never an invented logo):
-`blackbox` (no SVG found on blackbox.ai), `amazonq` (no stable AWS
-Architecture Icons file found), `commandr`, `phi`, `falcon`, `octoai`
-(no matching icon in Simple Icons v16.40.0 or LobeHub
-@lobehub/icons-static-svg 1.107.0). The mockup's SOURCES.md claimed
-LobeHub icons for `commandr`, `phi`, `falcon` and `octoai`, but the
-1.107.0 package contains none of those four ids — the claim was not
-reproduced, so these four keep the initial tile. `custom` also has no
-brand mark by design.
+only `custom` — the user-defined provider has no brand mark by design.
+The six ids listed above (`amazonq`, `blackbox`, `commandr`, `falcon`,
+`octoai`, `phi`) were added 2026-12-10 from the mockup's vendored
+`assets/provider-logos/`; their sources are the mockup SOURCES.md
+entries quoted in the table above, not Simple Icons or LobeHub
+1.107.0 (which contain none of those six).
+
+Note: most icons here are mono and inherit the tile colour, but a
+few keep their own fills by design (`cody` multi-colour,
+`blackbox` dark fills, `phi` Microsoft colours, `octoai` brand blue,
+`amazonq` AWS fills). Do not strip those fills — the mark would
+lose its identity.
 
 Meguri logo (`meguri-logo-light.webp` / `meguri-logo-dark.webp`):
 extracted 2026-12-09 from the Meguri Mobile Mockup's own embedded

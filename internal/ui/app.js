@@ -287,7 +287,7 @@
     return found;
   }
   function logoHtml(providerId, cls) {
-    var has = ["ai21", "aleph", "anthropic", "antigravity", "anyscale", "aya", "azure", "bedrock", "cerebras", "claudecode", "cloudflare", "codeium", "cody", "cohere", "cursor", "dashscope", "deepinfra", "deepseek", "doubao", "elevenlabs", "ernie", "fireworks", "gemini", "gemma", "githubmodels", "glm", "grok", "groq", "huggingface", "hunyuan", "hyperbolic", "jetbrains", "kilo", "kimi", "lepton", "llama", "metaai", "midjourney", "minimax", "mistral", "mixtral", "muse", "novita", "nvidia", "ollama", "openai", "openrouter", "perplexity", "qwen", "replicate", "runway", "sambanova", "solar", "stability", "stepfun", "tabnine", "together", "vertex", "windsurf", "yi"].indexOf(providerId) >= 0;
+    var has = ["ai21", "aleph", "amazonq", "anthropic", "antigravity", "anyscale", "aya", "azure", "bedrock", "blackbox", "cerebras", "claudecode", "cloudflare", "codeium", "cody", "cohere", "commandr", "cursor", "dashscope", "deepinfra", "deepseek", "doubao", "elevenlabs", "ernie", "falcon", "fireworks", "gemini", "gemma", "githubmodels", "glm", "grok", "groq", "huggingface", "hunyuan", "hyperbolic", "jetbrains", "kilo", "kimi", "lepton", "llama", "metaai", "midjourney", "minimax", "mistral", "mixtral", "muse", "novita", "nvidia", "octoai", "ollama", "openai", "openrouter", "perplexity", "phi", "qwen", "replicate", "runway", "sambanova", "solar", "stability", "stepfun", "tabnine", "together", "vertex", "windsurf", "yi"].indexOf(providerId) >= 0;
     var c = "logo-tile" + (cls ? " " + cls : "");
     if (has) return '<span class="' + c + '"><img src="icons/' + providerId + '.svg" alt="" loading="lazy"></span>';
     var p = providerById(providerId);
