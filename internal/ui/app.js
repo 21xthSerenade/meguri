@@ -2512,7 +2512,7 @@
       box.innerHTML =
         '<div style="display:grid;gap:12px">' +
         (p.id === "muse" ? '<p class="notice info">' + esc(t("museApiKeyNote")) + "</p>" : "") +
-        '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="aaKey" type="password" autocomplete="off" placeholder="MODEL_API_KEY"></label>' +
+        '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="aaKey" type="password" autocomplete="off" placeholder="' + esc(p.id === "muse" ? "MODEL_API_KEY" : t("apiKeyPh")) + '"></label>' +
         '<div class="row"><button class="btn" type="button" id="aaPaste">' + esc(t("paste")) + "</button>" +
         '<button class="btn primary" type="button" id="aaSave">' + esc(t("save")) + "</button>" +
         '<button class="btn" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' + esc(t("cancel")) + "</button></div>" +
