@@ -48,6 +48,39 @@ features outside the spec were added; MCP was removed entirely
   removed (6 files, 17 dead functions); the v0.2.1 CLI/serve/config
   are KEPT because `meguri chat` autostart and serve3 still use them.
 
+### Changed (OAuth audit, 2026-12-10 — 65 providers audited one by one)
+
+- OAuth is now wired for **7** providers (was 5): `claudecode`, `gemini`,
+  `githubmodels`, `qwen`, `amazonq`, plus new **Muse AI** (Meta device
+  flow RFC 8628 + key mint, `LLM|...` valid ~24h, re-minted while the
+  Meta sign-in lasts) and new **OpenRouter** (official PKCE, no client
+  registration; stateless `?code=` callback + paste-code fallback).
+  Full per-provider table:
+  `goals/meguri-ai-router/files/v030-oauth-audit-2026-12-10.md`.
+- Gemini OAuth no longer requires editing `meguri.yaml`: the BYO Google
+  OAuth client id + secret can be set from Add Account > OAuth
+  (new `POST/GET /api/v3/oauth/setup`, secret stored encrypted, never
+  returned). A Gemini CLI / Cloud Code Assist lane was deliberately NOT
+  built: the Gemini CLI public client token only entitles Cloud Code
+  Assist, not the `generativelanguage.googleapis.com` endpoint the
+  gemini provider calls.
+- Dead OAuth buttons removed: the 12 mockup-OAuth providers with no
+  wired flow no longer show an OAuth tab, the provider list badge only
+  uses `oauth_wired`, and `POST /api/v3/oauth/start` for them answers
+  `api_key_only` / `provider_disabled` with a reason. `oauth_not_configured`
+  now carries step-by-step setup instructions; a wrong GitHub App client
+  id (HTTP 404) is translated into "check the client id in the setup form".
+- Cookie login is NOT wired for any provider in v0.3.1 (9Router's cookie
+  lanes exist only for web providers — DeepSeek Web, Gemini Web, Kimi
+  Web — each needing a reverse-engineered web backend Meguri does not
+  have). The Cookie tab now shows the mockup fields + risk note + an
+  honest explanation, with no save button and no fake cookie accounts.
+- Fixed: the builtin `gemini` and `muse` providers ignored `cfg.TokenFn`,
+  so an OAuth account failed every chat with "no API key configured".
+- Known caveat: Amazon Q's OAuth login is real and wired, but chat has
+  no backend in v0.3.1 (stub refuses with a reason) — a real Amazon Q
+  Developer chat backend is separate future work.
+
 ### Fixed (release, re-audit bugs B1-B3, B5)
 
 - B1: `npm test` no longer uses a shell glob. The v0.3.0 workflow

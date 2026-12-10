@@ -259,3 +259,98 @@ func TestOAuthRefreshConcurrentRefreshesOnce(t *testing.T) {
 		t.Fatalf("concurrent refresh calls = %d, want 1", calls.Load())
 	}
 }
+
+func TestOAuthClientConfigRoundTrip(t *testing.T) {
+	svc, _, ctx := testOAuthService(t)
+	// Nothing stored yet.
+	cfg, err := svc.GetOAuthClientConfig(ctx, "gemini")
+	if err != nil || cfg.Configured {
+		t.Fatalf("unconfigured gemini: cfg=%+v err=%v", cfg, err)
+	}
+	if secret, err := svc.OAuthClientSecret(ctx, "gemini"); err != nil || secret != "" {
+		t.Fatalf("unconfigured secret = %q err=%v", secret, err)
+	}
+	// Store id + secret, read the id back; the secret comes back
+	// only through OAuthClientSecret, never through Get.
+	if err := svc.SetOAuthClientConfig(ctx, "gemini", "google-client-1", "google-secret-1"); err != nil {
+		t.Fatalf("SetOAuthClientConfig: %v", err)
+	}
+	cfg, err = svc.GetOAuthClientConfig(ctx, "gemini")
+	if err != nil || !cfg.Configured || cfg.ClientID != "google-client-1" || cfg.ClientSecret != "" {
+		t.Fatalf("GetOAuthClientConfig = %+v err=%v (secret must never be returned here)", cfg, err)
+	}
+	if secret, err := svc.OAuthClientSecret(ctx, "gemini"); err != nil || secret != "google-secret-1" {
+		t.Fatalf("OAuthClientSecret = %q err=%v", secret, err)
+	}
+	// Saving without a secret clears the stored one.
+	if err := svc.SetOAuthClientConfig(ctx, "gemini", "google-client-2", ""); err != nil {
+		t.Fatalf("SetOAuthClientConfig (clear secret): %v", err)
+	}
+	if secret, err := svc.OAuthClientSecret(ctx, "gemini"); err != nil || secret != "" {
+		t.Fatalf("secret after clear = %q err=%v", secret, err)
+	}
+	// Providers without a BYO client are rejected, and an empty id
+	// is rejected too.
+	if err := svc.SetOAuthClientConfig(ctx, "openai", "x", ""); err == nil {
+		t.Fatal("openai accepted a BYO OAuth client, want rejection")
+	}
+	if err := svc.SetOAuthClientConfig(ctx, "gemini", "", ""); err == nil {
+		t.Fatal("empty client id accepted, want rejection")
+	}
+}
+
+func TestOAuthRefreshMintsMuseKey(t *testing.T) {
+	svc, database, ctx := testOAuthService(t)
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.Header.Get("x-api-version") != "1.0.0" {
+			t.Errorf("x-api-version = %q, want 1.0.0", r.Header.Get("x-api-version"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"api_key":"LLM|minted-refresh"}`)
+	}))
+	defer server.Close()
+	svc.SetRefresher(func(ctx context.Context, providerID string) (*oauth.TokenClient, error) {
+		if providerID != "muse" {
+			return nil, fmt.Errorf("no automatic refresh for provider %q", providerID)
+		}
+		return &oauth.TokenClient{MintKeyURL: server.URL, ClientID: oauth.MetaClientID}, nil
+	})
+	// Stored OAuth account: access = minted key (expired), refresh
+	// = the Meta identity token. tokenFn must re-mint with the
+	// identity token and persist the new key, keeping the identity.
+	if _, err := svc.AddOAuth(ctx, db.ProviderAccount{ID: "m1", ProviderID: "muse", Name: "Muse AI (Meta Account)"},
+		"LLM|old-key", "identity-789", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatalf("AddOAuth: %v", err)
+	}
+	got, err := svc.tokenFn("m1")(ctx)
+	if err != nil {
+		t.Fatalf("tokenFn on expired muse key: %v", err)
+	}
+	if got != "LLM|minted-refresh" {
+		t.Fatalf("tokenFn = %q, want the re-minted key", got)
+	}
+	if gotAuth != "Bearer identity-789" {
+		t.Fatalf("mint Authorization = %q, want Bearer identity-789", gotAuth)
+	}
+	stored, err := database.GetOAuthToken(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, crypto.DeviceKeySize)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	acc, err := crypto.Decrypt(key, stored.AccessTokenEncrypted)
+	if err != nil || string(acc) != "LLM|minted-refresh" {
+		t.Fatalf("stored access token: %q err=%v", acc, err)
+	}
+	ref, err := crypto.Decrypt(key, stored.RefreshTokenEncrypted)
+	if err != nil || string(ref) != "identity-789" {
+		t.Fatalf("stored refresh (identity) token changed: %q err=%v", ref, err)
+	}
+	if time.Until(stored.ExpiresAt) < 22*time.Hour {
+		t.Fatalf("stored expiry too soon: %v (minted keys live ~24h)", stored.ExpiresAt)
+	}
+}

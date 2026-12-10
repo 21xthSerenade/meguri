@@ -296,8 +296,9 @@ router:
 
 ## OAuth Connections
 
-Two providers can log in with an account instead of (or next to) an
-API key. Both flows are Auth Code + PKCE, with a localhost callback
+Seven providers can log in with an account instead of (or next to) an
+API key: Claude Code, Gemini, GitHub Models, Qwen, Amazon Q, Muse AI
+and OpenRouter. All flows use a localhost callback
 (`http://localhost:8080/callback`) and a manual callback-URL paste
 fallback for when the browser does not return by itself. Tokens are
 stored only in `data/meguri-oauth.json` (mode 0600, gitignored), are
@@ -337,7 +338,9 @@ register:
 2. Add `http://localhost:8080/callback` as an authorized redirect URI
    (use your own port if `listen` is different).
 3. Paste the client id into `meguri.yaml` as the gemini provider's
-   `oauth_client_id` and restart Meguri (or reload from the dashboard).
+   `oauth_client_id` and restart Meguri (or reload from the dashboard),
+   or paste the client id + secret in Add Account > OAuth > Google OAuth
+   setup — no `meguri.yaml` edit needed.
 4. Connect from the Gemini provider page. If no client id is set, the
    dashboard says so instead of starting a broken login.
 
@@ -345,6 +348,29 @@ Gemini can use keys and a connection at the same time: requests cycle
 through the static keys and then the fresh OAuth token. A provider
 with a rejected key (401) shows "Key rejected" on the dashboard
 instead of a silently empty model list.
+
+**Muse AI** — sign in with a Meta account (device code, no client
+registration): the login mints a chat key (`LLM|...`) valid about 24
+hours, and Meguri mints a fresh one automatically while your Meta
+sign-in lasts. This flow is unofficial and undocumented — Meta
+publishes no public OAuth for third-party routers — so it can stop
+working at any time; use a spare Meta account. Muse AI also works
+with an API key (`MODEL_API_KEY`).
+
+**OpenRouter** — sign in with OpenRouter (official PKCE, no client
+registration). The login creates a long-lived OpenRouter API key on
+your account, stored as an API-key account; revoke it in the
+OpenRouter dashboard any time. There is no token to refresh.
+
+**GitHub Models, Qwen, Amazon Q** — GitHub Models uses a device code
+with a GitHub OAuth App client id of your own (set it in Add Account >
+OAuth > GitHub OAuth setup); Qwen uses a device code with Qwen Code's
+public client; Amazon Q uses a device code with an AWS Builder ID.
+Amazon Q's login is wired, but chat has no backend in v0.3.1 — the
+account is stored honestly and chat refuses with a reason until a real
+Amazon Q Developer backend exists. Every other provider is API-key
+only: no OAuth tab is shown, and starting OAuth for one answers with
+an honest error instead of a dead button.
 
 ## Architecture
 

@@ -39,6 +39,51 @@ import (
 //     NOTE: the OIDC API host is oidc.{region}.amazonaws.com —
 //     portal.sso.{region}.amazonaws.com is the user-facing portal
 //     and 404s /client/register (probed live 2026-12-09).
+//   - Muse AI / Meta (Muse Code, verified 2026-12-10 by live probe
+//     of the device-code endpoint, which returned a real
+//     device/user code with no login): RFC 8628 device flow at
+//     https://auth.meta.com — device code
+//     /oidc/device/authorization/ with form {client_id:
+//     "1031625952748946"} (the public client id Pi's pi-meta-oauth
+//     uses), token /oidc/device/token/ with form
+//     {grant_type: device_code, device_code, client_id}. The token
+//     endpoint returns an identity token (access_token) that
+//     CANNOT be refreshed: when it expires, minting a new key fails
+//     and the user signs in again. The chat API key is minted
+//     separately: POST https://api.meta.ai/muse-code/key with
+//     Authorization: Bearer <identity token>,
+//     x-api-version: 1.0.0, body {} → {api_key: "LLM|..."} valid
+//     ~24h. Refresh = mint again with the stored identity token.
+//     Unofficial and undocumented: Meta publishes no public OAuth
+//     flow for third-party routers, so this can stop working at
+//     any time (Risk Notice on the provider + at login start).
+//   - OpenRouter: the documented official OAuth PKCE flow —
+//     authorize https://openrouter.ai/auth?callback_url=...&
+//     code_challenge=...&code_challenge_method=S256 (no client
+//     registration, no secret, no state: the callback carries only
+//     ?code=), exchange POST https://openrouter.ai/api/v1/auth/keys
+//     JSON {code, code_verifier, code_challenge_method} →
+//     {"key": "sk-or-..."}. The exchange yields a long-lived API
+//     key, not an expiring access token, so the account is stored
+//     as an API-key account and there is nothing to refresh.
+//   - Gemini CLI public client (NOT wired, recorded so the next
+//     slice does not re-derive it): client_id
+//     681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com
+//     with scopes cloud-platform, userinfo.email, userinfo.profile
+//     (the installed-app client_secret is published in
+//     google-gemini/gemini-cli packages/core/src/code_assist/
+//     oauth2.ts). Its tokens entitle ONLY the Cloud Code Assist
+//     API (cloudcode-pa.googleapis.com/v1internal), never the
+//     public Gemini API (generativelanguage.googleapis.com) that
+//     Meguri's gemini provider calls — so wiring that client into
+//     the gemini browser flow would log in fine and then 403 on
+//     every chat. A real Gemini CLI lane needs a whole new Code
+//     Assist backend (loadCodeAssist project discovery, the
+//     wrapped {model, project, request} generateContent envelope,
+//     SSE streaming, retrieveUserQuota) and cannot be verified
+//     end to end here without a real Google account, so it was
+//     deliberately NOT built in this slice; Gemini OAuth stays
+//     BYO-client against generativelanguage (see the API layer).
 const (
 	QwenDeviceCodeURL = "https://chat.qwen.ai/api/v1/oauth2/device/code"
 	QwenTokenURL      = "https://chat.qwen.ai/api/v1/oauth2/token"
@@ -49,6 +94,24 @@ const (
 	GitHubTokenURL      = "https://github.com/login/oauth/access_token"
 	GitHubUserURL       = "https://api.github.com/user"
 	GitHubScope         = "read:user"
+
+	// Meta (Muse AI) device flow (RFC 8628) at auth.meta.com.
+	MetaClientID       = "1031625952748946"
+	MetaDeviceCodeURL  = "https://auth.meta.com/oidc/device/authorization/"
+	MetaDeviceTokenURL = "https://auth.meta.com/oidc/device/token/"
+	// MetaKeyURL mints the ~24h chat API key from an identity
+	// token: POST with Authorization: Bearer <identity token>,
+	// x-api-version: 1.0.0, body {} → {"api_key": "LLM|..."}.
+	MetaKeyURL = "https://api.meta.ai/muse-code/key"
+	// MetaLoginURL is the provider's own login page, shown as the
+	// OAuth login link (the device verification page is
+	// https://auth.meta.com/oauth/device/, returned per login).
+	MetaLoginURL = "https://auth.meta.com"
+
+	// OpenRouter's documented official OAuth PKCE flow (no client
+	// registration, no secret, no state in the callback).
+	OpenRouterAuthorizeURL = "https://openrouter.ai/auth"
+	OpenRouterKeysURL      = "https://openrouter.ai/api/v1/auth/keys"
 
 	// SSORegion is the AWS region whose SSO OIDC API serves
 	// Builder ID device logins. SSOOIDCBase builds the OIDC API
@@ -353,4 +416,110 @@ func FetchGitHubAccount(ctx context.Context, httpClient *http.Client, userURL, a
 		return GitHubAccount{}, err
 	}
 	return out, nil
+}
+
+// --- Muse AI / Meta: mint the chat API key from an identity token ---
+//
+// The device flow returns an identity token, not a chat credential:
+// POST MetaKeyURL with the identity token as Bearer and
+// x-api-version: 1.0.0 mints the LLM|... API key (~24h validity,
+// no expiry field in the answer — callers treat it as 23h, a
+// safety margin under 24h, so refresh-mint runs before it dies).
+// A 401/403 means the identity token itself is dead, so the error
+// carries "invalid_grant" and callers treat it as "sign in again"
+// instead of a transient failure worth retrying.
+func MintMuseKey(ctx context.Context, httpClient *http.Client, keyURL, identityToken string) (string, error) {
+	client := httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, keyURL, strings.NewReader("{}"))
+	if err != nil {
+		return "", fmt.Errorf("build muse key request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+identityToken)
+	req.Header.Set("x-api-version", "1.0.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("muse key request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("muse key mint HTTP %d: invalid_grant (the Meta identity token was rejected — sign in again)", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("muse key mint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("decode muse key response: %w", err)
+	}
+	if out.APIKey == "" {
+		return "", fmt.Errorf("muse key mint returned no api_key")
+	}
+	return out.APIKey, nil
+}
+
+// MuseMintedKeyLifetime is how long a minted LLM|... key is treated
+// as valid: ~24h per the flow's documentation, minus a 1h margin so
+// the refresh-mint runs before the key actually dies.
+const MuseMintedKeyLifetime = 23 * time.Hour
+
+// --- OpenRouter: documented official OAuth PKCE flow ---
+
+// OpenRouterAuthURL builds the authorize URL: callback_url is
+// Meguri's /oauth/callback (localhost callbacks work on any port),
+// plus the PKCE S256 challenge. There is no client_id and no
+// state — the callback carries only ?code=.
+func OpenRouterAuthURL(callbackURL string, pkce PKCE) string {
+	q := url.Values{
+		"callback_url":          {callbackURL},
+		"code_challenge":        {pkce.Challenge},
+		"code_challenge_method": {"S256"},
+	}
+	return OpenRouterAuthorizeURL + "?" + q.Encode()
+}
+
+// ExchangeOpenRouterCode swaps the PKCE code for the user's
+// OpenRouter API key: POST keysURL with JSON {code, code_verifier,
+// code_challenge_method} → {"key": "sk-or-..."}. The key is
+// long-lived, so there is no refresh token and no expiry.
+func ExchangeOpenRouterCode(ctx context.Context, httpClient *http.Client, keysURL, code, verifier string) (string, error) {
+	client := httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	raw, _ := json.Marshal(map[string]string{
+		"code": code, "code_verifier": verifier, "code_challenge_method": "S256",
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, keysURL, strings.NewReader(string(raw)))
+	if err != nil {
+		return "", fmt.Errorf("build openrouter key request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("openrouter key request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("openrouter key endpoint HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", fmt.Errorf("decode openrouter key response: %w", err)
+	}
+	if out.Key == "" {
+		return "", fmt.Errorf("openrouter key endpoint returned no key")
+	}
+	return out.Key, nil
 }

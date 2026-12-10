@@ -81,7 +81,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			"description":  meta.Description,
 			"pricing_url":  meta.PricingURL,
 			"oauth_url":    meta.OAuthLoginURL,
-			// oauth_wired (B09): only the 5 providers with a real
+			// oauth_wired (B09): only the 7 providers with a real
 			// wired OAuth flow show an OAuth tab; every other
 			// provider is API Key only, so no Sign In button can
 			// lead to a guaranteed failure.

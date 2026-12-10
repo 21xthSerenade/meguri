@@ -200,6 +200,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v3/oauth/callback", s.handleOAuthCallback)
 	mux.HandleFunc("POST /api/v3/oauth/device/poll", s.handleOAuthDevicePoll)
 	mux.HandleFunc("GET /api/v3/oauth/device/qr", s.handleOAuthDeviceQR)
+	mux.HandleFunc("POST /api/v3/oauth/setup", s.handleOAuthSetup)
+	mux.HandleFunc("GET /api/v3/oauth/setup", s.handleOAuthSetupGet)
 	// Chat persistence, model comparison, attachments (Gap 5).
 	mux.HandleFunc("GET /api/v3/chats", s.handleChatsList)
 	mux.HandleFunc("POST /api/v3/chats", s.handleChatsCreate)

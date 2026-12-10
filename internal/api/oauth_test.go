@@ -20,13 +20,15 @@ import (
 // device-code, SSO-register and userinfo endpoints are) ---
 
 type fakeOAuth struct {
-	t       *testing.T
-	mu      sync.Mutex
-	polls   map[string]int
-	forms   map[string]url.Values // recorded device-code request forms, by path
-	uas     map[string]string     // recorded User-Agent headers, by path
-	srv     *httptest.Server
-	baseURL string
+	t        *testing.T
+	mu       sync.Mutex
+	polls    map[string]int
+	forms    map[string]url.Values // recorded device-code request forms, by path
+	uas      map[string]string     // recorded User-Agent headers, by path
+	mintAuth string                // recorded Authorization on the Muse key mint
+	mintVer  string                // recorded x-api-version on the Muse key mint
+	srv      *httptest.Server
+	baseURL  string
 }
 
 func newFakeOAuth(t *testing.T) *fakeOAuth {
@@ -37,6 +39,8 @@ func newFakeOAuth(t *testing.T) *fakeOAuth {
 	mux.HandleFunc("/device/", f.handleDeviceCode)
 	mux.HandleFunc("/sso/device_authorization", f.handleDeviceCode)
 	mux.HandleFunc("/sso/client/register", f.handleSSORegister)
+	mux.HandleFunc("/keys/openrouter", f.handleOpenRouterKeys)
+	mux.HandleFunc("/muse/key", f.handleMuseKey)
 	mux.HandleFunc("/userinfo/google", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"email": "ayu@example.test", "name": "Ayu"})
 	})
@@ -93,6 +97,12 @@ func (f *fakeOAuth) handleToken(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "authorization_pending"})
 			return
 		}
+		// Muse's device flow returns an identity token, not a
+		// chat credential (the chat key is minted from it).
+		if code == "dc-muse" {
+			writeJSON(w, http.StatusOK, map[string]any{"access_token": "identity-token-1", "token_type": "Bearer", "expires_in": 3600})
+			return
+		}
 		out := map[string]any{"access_token": "at-device", "token_type": "Bearer", "expires_in": 3600}
 		if strings.HasPrefix(code, "dc-qwen") {
 			out["refresh_token"] = "rt-device"
@@ -101,6 +111,32 @@ func (f *fakeOAuth) handleToken(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
 	}
+}
+
+// handleOpenRouterKeys answers the OpenRouter key exchange: the
+// PKCE code becomes a long-lived API key.
+func (f *fakeOAuth) handleOpenRouterKeys(w http.ResponseWriter, r *http.Request) {
+	var req map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req["code"] != "good-code" || req["code_verifier"] == "" || req["code_challenge_method"] != "S256" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": "sk-or-test-key"})
+}
+
+// handleMuseKey answers the Meta key mint: the identity token
+// becomes a ~24h LLM|... chat key.
+func (f *fakeOAuth) handleMuseKey(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.mintAuth = r.Header.Get("Authorization")
+	f.mintVer = r.Header.Get("x-api-version")
+	f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer identity-token-1" {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"api_key": "LLM|minted-test-key"})
 }
 
 func (f *fakeOAuth) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
@@ -130,9 +166,19 @@ func (f *fakeOAuth) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	f.forms[r.URL.Path] = r.Form
 	f.uas[r.URL.Path] = r.Header.Get("User-Agent")
 	f.mu.Unlock()
+	// GitHub answers 404 for an OAuth App client id that does not
+	// exist: the handler must turn that into a named fix, not a
+	// bare upstream body.
+	if strings.HasSuffix(r.URL.Path, "/github") && r.Form.Get("client_id") == "bad-gh-app" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Not Found"})
+		return
+	}
 	code := "dc-github"
 	if strings.HasSuffix(r.URL.Path, "/qwen") {
 		code = "dc-qwen"
+	}
+	if strings.HasSuffix(r.URL.Path, "/muse") {
+		code = "dc-muse"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_code": code, "user_code": "ABCD-EFGH",
@@ -172,12 +218,16 @@ func oauthTestServer(t *testing.T) (*Server, *fakeOAuth) {
 			"githubmodels": fake.baseURL + "/token/github",
 			"qwen":         fake.baseURL + "/token/qwen",
 			"amazonq":      fake.baseURL + "/token/sso",
+			"muse":         fake.baseURL + "/token/muse",
+			"openrouter":   fake.baseURL + "/keys/openrouter",
 		},
 		DeviceCodeURLs: map[string]string{
 			"githubmodels": fake.baseURL + "/device/github",
 			"qwen":         fake.baseURL + "/device/qwen",
+			"muse":         fake.baseURL + "/device/muse",
 		},
 		SSOOIDCBase: fake.baseURL + "/sso",
+		MuseKeyURL:  fake.baseURL + "/muse/key",
 	}
 	srv.SetOAuthFlowConfig(cfg)
 	return srv, fake
@@ -228,7 +278,7 @@ func TestOAuthFlowIDsAreRegistryIDs(t *testing.T) {
 	// provider could ever build. The dashboard sends registry ids.
 	srv, _ := oauthTestServer(t)
 	_ = srv
-	for _, id := range []string{"claudecode", "gemini", "githubmodels", "qwen", "amazonq"} {
+	for _, id := range []string{"claudecode", "gemini", "githubmodels", "qwen", "amazonq", "muse", "openrouter"} {
 		if _, ok := oauthFlowFor(id); !ok {
 			t.Fatalf("no OAuth flow for registry id %q", id)
 		}
@@ -381,6 +431,17 @@ func TestOAuthStartHonestErrors(t *testing.T) {
 		if errObj, _ := body["error"].(map[string]any); errObj["code"] != "api_key_only" {
 			t.Fatalf("%s error code = %v, want api_key_only", provider, errObj["code"])
 		}
+	}
+	// Antigravity is disabled by design (not API-key only): the
+	// error says so and names the reason.
+	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"antigravity"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("antigravity start: status = %d, want 400", rec.Code)
+	}
+	body = nil
+	_ = json.NewDecoder(rec.Body).Decode(&body)
+	if errObj, _ := body["error"].(map[string]any); errObj["code"] != "provider_disabled" {
+		t.Fatalf("antigravity error code = %v, want provider_disabled", errObj["code"])
 	}
 	// Unknown provider id.
 	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"nosuch-provider"}`)
@@ -540,5 +601,175 @@ func TestOAuthDeviceFlowAmazonQ(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no amazon-q account after device poll: %+v", oauthAccounts(t, srv))
+	}
+}
+
+func TestOAuthDeviceFlowMuse(t *testing.T) {
+	srv, fake := oauthTestServer(t)
+	out := oauthStart(t, srv, "muse")
+	if out["login_via"] != "device" {
+		t.Fatalf("login_via = %v, want device", out["login_via"])
+	}
+	if out["user_code"] != "ABCD-EFGH" {
+		t.Fatalf("user_code = %v, want ABCD-EFGH", out["user_code"])
+	}
+	if out["risk_notice"] == nil || !strings.Contains(fmt.Sprint(out["risk_notice"]), "24 hours") {
+		t.Fatalf("muse start lacks the ~24h key note: %v", out["risk_notice"])
+	}
+	// The device-code request went to Meta with the public client.
+	fake.mu.Lock()
+	form := fake.forms["/device/muse"]
+	fake.mu.Unlock()
+	if form.Get("client_id") != "1031625952748946" {
+		t.Fatalf("muse device request client_id = %q, want the Meta public client", form.Get("client_id"))
+	}
+	if form.Get("scope") != "" {
+		t.Fatalf("muse device request carries a scope %q — Meta's endpoint takes only client_id", form.Get("scope"))
+	}
+	session, _ := out["session_id"].(string)
+	for i := 0; i < 3; i++ {
+		rec := doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/device/poll", `{"session_id":"`+session+`"}`)
+		var body map[string]any
+		_ = json.NewDecoder(rec.Body).Decode(&body)
+		if i < 2 && body["status"] != "pending" {
+			t.Fatalf("muse poll %d: %+v, want pending", i+1, body)
+		}
+		if i == 2 && body["status"] != "complete" {
+			t.Fatalf("muse poll 3: %+v, want complete", body)
+		}
+	}
+	// The key was minted with the identity token as Bearer.
+	fake.mu.Lock()
+	mintAuth, mintVer := fake.mintAuth, fake.mintVer
+	fake.mu.Unlock()
+	if mintAuth != "Bearer identity-token-1" {
+		t.Fatalf("mint Authorization = %q, want Bearer identity-token-1", mintAuth)
+	}
+	if mintVer != "1.0.0" {
+		t.Fatalf("mint x-api-version = %q, want 1.0.0", mintVer)
+	}
+	found := false
+	for _, a := range oauthAccounts(t, srv) {
+		if a["provider_id"] == "muse" && a["name"] == "Muse AI (Meta Account)" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no muse account after device poll: %+v", oauthAccounts(t, srv))
+	}
+}
+
+func TestOAuthBrowserOpenRouter(t *testing.T) {
+	srv, _ := oauthTestServer(t)
+	out := oauthStart(t, srv, "openrouter")
+	if out["login_via"] != "browser" {
+		t.Fatalf("login_via = %v, want browser", out["login_via"])
+	}
+	authURL, _ := out["authorize_url"].(string)
+	for _, want := range []string{
+		"openrouter.ai/auth", "callback_url=http%3A%2F%2Flocalhost%3A8080%2Foauth%2Fcallback",
+		"code_challenge=", "code_challenge_method=S256",
+	} {
+		if !strings.Contains(authURL, want) {
+			t.Fatalf("authorize_url %q lacks %q", authURL, want)
+		}
+	}
+	if strings.Contains(authURL, "client_id=") || strings.Contains(authURL, "state=") {
+		t.Fatalf("openrouter authorize_url must carry no client_id/state: %q", authURL)
+	}
+	if out["paste_code"] != true {
+		t.Fatalf("start lacks paste_code=true: %v", out)
+	}
+
+	// The callback carries only ?code= (no state): the GET handler
+	// completes the login from the provider-keyed pending login.
+	rec := doCallbackReq(t, srv, "127.0.0.1:1234", "/oauth/callback?code=good-code")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stateless callback status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Connected to openrouter") {
+		t.Fatalf("callback page lacks success text: %s", rec.Body.String())
+	}
+	found := false
+	for _, a := range oauthAccounts(t, srv) {
+		// The exchange yields a long-lived API key, stored as an
+		// API-key account — not an OAuth account.
+		if a["provider_id"] == "openrouter" && a["name"] == "OpenRouter" && a["auth_kind"] == "api_key" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no openrouter API-key account after callback: %+v", oauthAccounts(t, srv))
+	}
+
+	// The paste-code path: a second login, completed by posting a
+	// bare code + provider instead of a callback URL.
+	out2 := oauthStart(t, srv, "openrouter")
+	_ = out2
+	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/callback", `{"provider":"openrouter","code":"good-code"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("paste-code callback status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// A bad code fails honestly and stores nothing more.
+	_ = oauthStart(t, srv, "openrouter")
+	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/callback", `{"provider":"openrouter","code":"bad-code"}`)
+	if rec.Code == http.StatusOK {
+		t.Fatal("bad openrouter code was accepted")
+	}
+}
+
+func TestOAuthSetupEndpoints(t *testing.T) {
+	srv, fake := oauthTestServer(t)
+	// Unknown provider / empty client id are rejected.
+	for _, body := range []string{
+		`{"provider":"openai","client_id":"x"}`,
+		`{"provider":"gemini","client_id":""}`,
+	} {
+		rec := doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/setup", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("setup %s: status = %d, want 400", body, rec.Code)
+		}
+	}
+	// Save a Gemini BYO client from the dashboard (secret included).
+	rec := doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/setup", `{"provider":"gemini","client_id":"ui-client-1","client_secret":"ui-secret-1"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup save status = %d: %s", rec.Code, rec.Body.String())
+	}
+	// The GET reports the id, never the secret.
+	rec = doReq(t, srv, "127.0.0.1:1234", "GET", "/api/v3/oauth/setup?provider=gemini", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup get status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got map[string]any
+	_ = json.NewDecoder(rec.Body).Decode(&got)
+	if got["configured"] != true || got["client_id"] != "ui-client-1" {
+		t.Fatalf("setup get = %v, want configured ui-client-1", got)
+	}
+	if _, hasSecret := got["client_secret"]; hasSecret {
+		t.Fatalf("setup get leaks the client secret: %v", got)
+	}
+	// With the yaml client id cleared, the dashboard-saved client
+	// is what the Gemini start uses (DB fallback, no restart).
+	srv.SetOAuthFlowConfig(&OAuthFlowConfig{HTTP: fake.srv.Client(), RedirectBase: "http://localhost:8080"})
+	out := oauthStart(t, srv, "gemini")
+	authURL, _ := out["authorize_url"].(string)
+	if !strings.Contains(authURL, "client_id=ui-client-1") {
+		t.Fatalf("gemini authorize_url %q lacks the dashboard-saved client id", authURL)
+	}
+}
+
+func TestOAuthDeviceStartGitHubBadClientID(t *testing.T) {
+	srv, _ := oauthTestServer(t)
+	rec := doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/setup", `{"provider":"githubmodels","client_id":"bad-gh-app"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup save status = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/oauth/start", `{"provider":"githubmodels"}`)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("start status = %d, want 502: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "GitHub rejected the OAuth App client id") {
+		t.Fatalf("start error lacks the client-id hint: %s", rec.Body.String())
 	}
 }

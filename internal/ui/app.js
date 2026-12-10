@@ -2077,7 +2077,7 @@
           ((p.risk_warning || "").indexOf("Deprecated") === 0 ? '<span class="pill deprecated">' + esc(t("provDeprecated")) + "</span>" : "") +
           ((p.risk_warning || "").indexOf("Unofficial") >= 0 ? '<span class="pill warn">' + esc(t("provUnofficialBan")) + "</span>" : "") +
           (n && rr ? '<span class="pill rr">' + esc(t("rrOn")) + "</span>" : "") +
-          ((p.auth === "oauth" || p.oauth_wired) ? '<span class="pill tier">' + esc(t("provAuthBoth")) + "</span>" : '<span class="pill tier">' + esc(t("provAuthKeyOnly")) + "</span>") +
+          ((p.oauth_wired) ? '<span class="pill tier">' + esc(t("provAuthBoth")) + "</span>" : '<span class="pill tier">' + esc(t("provAuthKeyOnly")) + "</span>") +
           "</span>";
         return '<button class="menu-item prov-row" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' +
           '<span class="prov-logo">' + logoHtml(p.id) + "</span>" +
@@ -2396,9 +2396,9 @@
     var oauthSvc = { gemini: ["Google", "accounts.google.com", "Gemini CLI"], claudecode: ["Claude", "claude.ai", "Claude Code"], githubmodels: ["GitHub", "github.com", "GitHub"], qwen: ["Qwen", "chat.qwen.ai", "Qwen Code"], amazonq: ["Amazon", "profile.aws.amazon.com", "Amazon Q"], muse: ["Meta", "auth.meta.com", "Muse"] }[p.id] || [p.name, "", p.name];
     var html = '<div class="card"><div class="row">' + logoHtml(p.id) + "<div><h2>" + esc(p.name) + "</h2><p>" + esc(t("addAccountSub")) + "</p></div></div></div>" +
       '<div class="card"><div class="seg" role="tablist">' +
-      (p.oauth_url ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
+      (p.oauth_wired ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
       '<button type="button" data-tab="apikey">' + esc(t("authApiKey")) + "</button>" +
-      '<button type="button" data-tab="cookie" disabled title="' + esc(t("oauthComing")) + '">' + esc(t("authCookie")) + "</button></div>" +
+      '<button type="button" data-tab="cookie" title="' + esc(t("cookieNotWired")) + '">' + esc(t("authCookie")) + "</button></div>" +
       '<div id="addBody" style="margin-top:14px"></div></div>';
     body.innerHTML = html;
     var oauthTimer = null;
@@ -2417,14 +2417,39 @@
           '<div class="row"><button class="btn primary" type="button" id="oauthStart">' + esc(t("oauthSignIn", { name: oauthSvc[0] })) + "</button>" +
           (p.oauth_url ? '<a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" : "") + "</div>" +
           (oauthSvc[1] ? '<p style="font-size:13px;color:var(--muted)">' + esc(oauthSvc[1]) + "</p>" : "") +
+          '<div id="oauthSetup" style="margin-top:14px"></div>' +
           '<div id="oauthArea" style="margin-top:14px"></div>' +
-          '<label class="fld" style="margin-top:14px"><span>' + esc(t("oauthStepPaste")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="http://localhost:20128/callback?code=…"></label>' +
+          '<label class="fld" style="margin-top:14px"><span id="oauthPasteLabel">' + esc(t("oauthStepPaste")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="http://localhost:20128/callback?code=…"></label>' +
           '<p style="font-size:13px;color:var(--muted)">' + esc(t("oauthPasteHintFull")) + "</p>" +
           '<div class="row"><button class="btn" type="button" id="oauthPasteGo">' + esc(t("oauthComplete")) + "</button></div>" +
           '<p class="notice info">' + esc(t("oauthAutoRefreshNote")) + "</p>" +
           '<p id="oauthMsg" style="font-size:13px"></p>' +
           '<p class="notice">⚠ ' + esc(t("riskOAuth")) + "</p>" +
           '<p class="notice info">' + esc(t("riskOAuthNoRefresh")) + "</p>";
+        // BYO OAuth setup (Gemini, GitHub Models): the login needs a
+        // client the user registers themselves. The form stores it
+        // (id in the clear, secret encrypted) so no meguri.yaml
+        // edit is needed; the status is read back on every open.
+        if (p.id === "gemini" || p.id === "githubmodels") {
+          var setupBox = $("oauthSetup");
+          var drawSetup = function (cfg) {
+            setupBox.innerHTML = '<div class="oauth-note"><b>' + esc(t("oauthSetupTitle")) + "</b><span>" + esc(t("oauthSetupHint")) + "</span>" +
+              (cfg && cfg.configured ? "<span>" + esc(t("oauthSetupConfigured", { id: cfg.client_id || "" })) + "</span>" : "") + "</div>" +
+              '<label class="fld"><span>' + esc(t("oauthSetupClientId")) + '</span><input class="input" id="oauthSetupId" type="text" autocomplete="off" value="' + esc(cfg && cfg.client_id ? cfg.client_id : "") + '"></label>' +
+              '<label class="fld"><span>' + esc(t("oauthSetupClientSecret")) + '</span><input class="input" id="oauthSetupSecret" type="password" autocomplete="off" placeholder="••••••••"></label>' +
+              '<div class="row"><button class="btn" type="button" id="oauthSetupSave">' + esc(t("oauthSetupSave")) + '</button></div><p id="oauthSetupMsg" style="font-size:13px"></p>';
+            $("oauthSetupSave").addEventListener("click", function () {
+              var cid = $("oauthSetupId").value.trim();
+              if (!cid) { $("oauthSetupMsg").textContent = t("errSend", { e: "client_id is required" }); return; }
+              $("oauthSetupMsg").textContent = t("loading");
+              apiPost("/api/v3/oauth/setup", { provider: p.id, client_id: cid, client_secret: $("oauthSetupSecret").value }).then(function () {
+                $("oauthSetupMsg").textContent = t("oauthSetupSaved");
+                drawSetup({ configured: true, client_id: cid });
+              }).catch(function (e) { $("oauthSetupMsg").textContent = t("errSend", { e: e.message }); });
+            });
+          };
+          api("/api/v3/oauth/setup?provider=" + encodeURIComponent(p.id)).then(drawSetup).catch(function () { drawSetup(null); });
+        }
         var beforeIds = {};
         S.accounts.forEach(function (a) { if (a.provider_id === p.id) beforeIds[a.id] = true; });
         var oauthDone = function () {
@@ -2465,12 +2490,16 @@
           };
           oauthTimer = setTimeout(poll, Math.max(5, intervalSec || 5) * 1000);
         };
+        var pasteCodeMode = false;
         var pasteGo = $("oauthPasteGo");
         if (pasteGo) pasteGo.addEventListener("click", function () {
           var url = $("oauthCbUrl").value.trim();
           if (!url) return;
           $("oauthMsg").textContent = t("loading");
-          apiPost("/api/v3/oauth/callback", { callback_url: url }).then(function () { oauthDone(); })
+          // OpenRouter shows the code on screen (its callback
+          // carries no state): send the bare code, not a URL.
+          var payload = pasteCodeMode ? { provider: p.id, code: url } : { callback_url: url };
+          apiPost("/api/v3/oauth/callback", payload).then(function () { oauthDone(); })
             .catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
         });
         $("oauthStart").addEventListener("click", function () {
@@ -2498,12 +2527,40 @@
             }
             window.open(r.authorize_url, "_blank", "noopener");
             $("oauthMsg").textContent = t("oauthWaiting");
+            // OpenRouter's authorize page shows the code on screen
+            // (its callback carries no state): the upfront paste
+            // box takes the bare code instead of a callback URL.
+            pasteCodeMode = !!r.paste_code;
+            if (pasteCodeMode) {
+              $("oauthPasteLabel").textContent = t("oauthPasteCodeLabel");
+              $("oauthCbUrl").setAttribute("placeholder", "code");
+              $("oauthCbUrl").setAttribute("type", "text");
+            }
             oauthWatchBrowser();
           }).catch(function (e) {
             $("oauthStart").disabled = false;
             $("oauthMsg").textContent = t("errSend", { e: e.message });
           });
         });
+        return;
+      }
+      if (tab === "cookie") {
+        // Cookie sign-in (mockup's third Add Account method): no
+        // provider has a wired cookie login in Meguri yet, so the
+        // tab shows the mockup's session-label field (disabled —
+        // there is nothing to save it into) and the mockup's risk
+        // note, plus an honest per-provider explanation. There is
+        // deliberately NO connect button here: the mockup's
+        // "Hubungkan akun" would create a cookie account that
+        // cannot chat. In 9Router, cookie sign-in only exists for
+        // three web providers (DeepSeek Web, Gemini Web, Kimi Web),
+        // and each one needs its own backend talking to the
+        // provider's website instead of its public API — Meguri
+        // has no such backend (see the OAuth audit doc).
+        var webLane = { deepseek: "DeepSeek Web", gemini: "Gemini Web", kimi: "Kimi Web" }[p.id];
+        box.innerHTML = '<p class="notice">⚠ ' + esc(t("cookieRisk")) + "</p>" +
+          '<label class="fld"><span>' + esc(t("cookieLabelPh")) + '</span><input class="input" type="text" autocomplete="off" disabled></label>' +
+          '<p style="font-size:13px;color:var(--muted)">' + esc(webLane ? t("cookieWhyWebLane", { lane: webLane }) : t("cookieWhy")) + "</p>";
         return;
       }
       // Mockup API Key tab: one password field + Paste button.
@@ -2541,7 +2598,7 @@
     // Keep the chosen tab across re-renders: a background data
     // refresh re-renders the page, and without this the tab would
     // snap back to OAuth every time.
-    drawTab(S.addTab || (p.oauth_url ? "oauth" : "apikey"));
+    drawTab(S.addTab || (p.oauth_wired ? "oauth" : "apikey"));
     body.querySelectorAll("[data-tab]").forEach(function (b) {
       if (b.disabled) return;
       b.addEventListener("click", function () { S.addTab = b.getAttribute("data-tab"); drawTab(S.addTab); });
