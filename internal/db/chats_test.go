@@ -149,3 +149,35 @@ func TestChatsCRUD(t *testing.T) {
 		t.Fatalf("delete missing chat err = %v, want ErrNoRows", err)
 	}
 }
+
+// Template & persona (migration 0015): system_prompt + template_name
+// round-trip through create/get/update.
+func TestChatTemplatePersists(t *testing.T) {
+	ctx := context.Background()
+	database, err := OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.CreateChat(ctx, Chat{ID: "chat-tpl", Title: "T", SystemPrompt: "You are a tutor.", TemplateName: "Tutor"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := database.GetChat(ctx, "chat-tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SystemPrompt != "You are a tutor." || got.TemplateName != "Tutor" {
+		t.Fatalf("got system_prompt=%q template=%q", got.SystemPrompt, got.TemplateName)
+	}
+	got.SystemPrompt, got.TemplateName = "", ""
+	if err := database.UpdateChat(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, err = database.GetChat(ctx, "chat-tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SystemPrompt != "" || got.TemplateName != "" {
+		t.Fatalf("after clear: system_prompt=%q template=%q", got.SystemPrompt, got.TemplateName)
+	}
+}

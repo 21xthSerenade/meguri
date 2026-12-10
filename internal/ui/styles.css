@@ -894,3 +894,8 @@ select.model-select { border: 1px solid var(--border); background: var(--surface
 
 /* Base icon style from the mockup: every bare .ic svg is a stroked line icon. */
 .ic { width: 22px; height: 22px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Model menu router card (mockup .mm-router): real status, not demo. */
+.mm-router { margin: 4px 10px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); display: grid; gap: 6px; }
+.mm-router .row { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.mm-router .row span { color: var(--muted); }

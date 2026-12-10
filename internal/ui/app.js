@@ -644,7 +644,7 @@
           var kids = S.chats.filter(function (c) { return c.folder === f && matches(c); });
           var open = S.folderOpen[f] !== false;
           html += '<div class="folder-row"><button class="folder-toggle" type="button" data-folder-toggle="' + esc(f) + '" aria-expanded="' + open + '">' +
-            '<span class="folder-ic">📁</span><span class="folder-name">' + esc(f) + '</span>' +
+            '<span class="folder-ic"><svg class="ic sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg></span><span class="folder-name">' + esc(f) + '</span>' +
             '<span class="count">' + kids.length + "</span>" +
             '<span class="folder-chev">' + (open ? "▾" : "▸") + "</span></button>" +
             '<button class="folder-rename" type="button" data-folder-rename="' + esc(f) + '" aria-label="' + esc(t("folderRename")) + '">✎</button></div>';
@@ -762,15 +762,28 @@
   function renderModelMenu() {
     var menu = $("modelMenu");
     var html = "";
-    var aliases = (S.rotation && S.rotation.aliases) || {};
-    var aliasNames = ["auto", "fast", "smart"];
-    var aliasSub = { auto: t("aliasAuto"), fast: t("aliasFast"), smart: t("aliasSmart") };
-    html += '<div class="mm-group">' + esc(t("aliasesTitle")) + "</div>";
+    // Mockup model menu: MODEL — Meguri Flash / Pro / Ringan with
+    // subtitles, Compare models, then a ROUTER · 9ROUTER status card.
+    var aliasNames = [["auto", "Meguri " + t("modelFlash"), t("aliasFlashSub")], ["fast", "Meguri " + t("modelPro"), t("aliasProSub")], ["smart", "Meguri " + t("modelSmart"), t("aliasLightSub")]];
+    html += '<div class="mm-group">' + esc(t("modelsTitle")) + "</div>";
     aliasNames.forEach(function (a) {
-      var on = S.model === a ? " active" : "";
-      html += '<button class="mm-item' + on + '" type="button" data-model="' + esc(a) + '">' +
-        '<span class="nm"><b>' + esc(a) + "</b><span>" + esc(aliasSub[a]) + "</span></span></button>";
+      var on = S.model === a[0] ? " active" : "";
+      html += '<button class="mm-item' + on + '" type="button" data-model="' + esc(a[0]) + '">' +
+        '<span class="nm"><b>' + esc(a[1]) + "</b><span>" + esc(a[2]) + "</span></span></button>";
     });
+    html += '<button class="mm-item" type="button" id="mmCompare"><span class="nm"><b>' + esc(t("ctxCompare")) + "</b><span>" + esc(t("chatMenuCompareDesc")) + "</span></span></button>";
+    var activeProv = "—", tokensToday = 0;
+    if (S.quota && S.quota.accounts) S.quota.accounts.forEach(function (q) { tokensToday += q.used || 0; });
+    if (S.accounts.length) {
+      var first = S.accounts.filter(function (a) { return a.enabled; })[0] || S.accounts[0];
+      var fp = providerById(first.provider_id);
+      activeProv = fp ? fp.name : first.provider_id;
+    }
+    html += '<div class="mm-group">' + esc(t("modelMenuRouter")) + "</div>" +
+      '<div class="mm-router"><div class="row"><span>' + esc(t("routerActiveProvider")) + "</span><b>" + esc(activeProv) + "</b></div>" +
+      '<div class="row"><span>' + esc(t("routerTokensToday")) + "</span><b>" + esc(fmtNum(tokensToday)) + "</b></div>" +
+      '<div class="row"><span>' + esc(t("routerFallback")) + "</span><b>" + esc(t("fallbackAuto")) + "</b></div>" +
+      '<button class="btn small" type="button" id="mmRouterSettings">' + esc(t("routerConfigure")) + "</button></div>";
     html += '<div class="mm-group">' + esc(t("modelsTitle")) + "</div>";
     if (!S.models.length) {
       html += '<div class="empty">' + esc(t("provModelsEmpty")) + "</div>";
@@ -801,6 +814,10 @@
         renderTopbar();
       });
     });
+    var mmC = $("mmCompare");
+    if (mmC) mmC.addEventListener("click", function () { menu.hidden = true; location.hash = "#/compare"; });
+    var mmR = $("mmRouterSettings");
+    if (mmR) mmR.addEventListener("click", function () { menu.hidden = true; location.hash = "#/settings/rotation"; });
     menu.querySelectorAll("[data-apimode]").forEach(function (el) {
       el.addEventListener("click", function () {
         S.apiMode = el.getAttribute("data-apimode"); LS.set("meguri.apiMode", S.apiMode);
@@ -2375,10 +2392,12 @@
   function renderAddAccount(body) {
     var p = providerById(S.pageArg);
     if (!p) { body.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
+    // Mockup tab order, default OAuth: OAuth / API Key / Cookie.
+    var oauthSvc = { gemini: ["Google", "accounts.google.com", "Gemini CLI"], claudecode: ["Claude", "claude.ai", "Claude Code"], githubmodels: ["GitHub", "github.com", "GitHub"], qwen: ["Qwen", "chat.qwen.ai", "Qwen Code"], amazonq: ["Amazon", "profile.aws.amazon.com", "Amazon Q"], muse: ["Meta", "auth.meta.com", "Muse"] }[p.id] || [p.name, "", p.name];
     var html = '<div class="card"><div class="row">' + logoHtml(p.id) + "<div><h2>" + esc(p.name) + "</h2><p>" + esc(t("addAccountSub")) + "</p></div></div></div>" +
       '<div class="card"><div class="seg" role="tablist">' +
-      '<button type="button" class="on" data-tab="apikey">' + esc(t("authApiKey")) + "</button>" +
       (p.oauth_url ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
+      '<button type="button" data-tab="apikey">' + esc(t("authApiKey")) + "</button>" +
       '<button type="button" data-tab="cookie" disabled title="' + esc(t("oauthComing")) + '">' + esc(t("authCookie")) + "</button></div>" +
       '<div id="addBody" style="margin-top:14px"></div></div>';
     body.innerHTML = html;
@@ -2393,12 +2412,19 @@
         // a new tab, and poll /api/v3/accounts until the new account
         // appears (the callback lands on /oauth/callback). The paste
         // box is the fallback when the browser does not return.
-        box.innerHTML = '<p class="notice">⚠ ' + esc(t("riskOAuth")) + "</p>" +
-          '<p class="notice info">' + esc(t("riskOAuthNoRefresh")) + "</p>" +
+        box.innerHTML = '<p class="fld-label">' + esc(t("oauthStepSignIn", { s: oauthSvc[2] })) + "</p>" +
           '<div id="oauthRisk"></div>' +
-          '<div class="row"><button class="btn primary" type="button" id="oauthStart">' + esc(t("oauthSignIn", { name: p.name })) + "</button>" +
+          '<div class="row"><button class="btn primary" type="button" id="oauthStart">' + esc(t("oauthSignIn", { name: oauthSvc[0] })) + "</button>" +
           (p.oauth_url ? '<a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" : "") + "</div>" +
-          '<div id="oauthArea" style="margin-top:14px"></div><p id="oauthMsg" style="font-size:13px"></p>';
+          (oauthSvc[1] ? '<p style="font-size:13px;color:var(--muted)">' + esc(oauthSvc[1]) + "</p>" : "") +
+          '<div id="oauthArea" style="margin-top:14px"></div>' +
+          '<label class="fld" style="margin-top:14px"><span>' + esc(t("oauthStepPaste")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="http://localhost:20128/callback?code=…"></label>' +
+          '<p style="font-size:13px;color:var(--muted)">' + esc(t("oauthPasteHintFull")) + "</p>" +
+          '<div class="row"><button class="btn" type="button" id="oauthPasteGo">' + esc(t("oauthComplete")) + "</button></div>" +
+          '<p class="notice info">' + esc(t("oauthAutoRefreshNote")) + "</p>" +
+          '<p id="oauthMsg" style="font-size:13px"></p>' +
+          '<p class="notice">⚠ ' + esc(t("riskOAuth")) + "</p>" +
+          '<p class="notice info">' + esc(t("riskOAuthNoRefresh")) + "</p>";
         var beforeIds = {};
         S.accounts.forEach(function (a) { if (a.provider_id === p.id) beforeIds[a.id] = true; });
         var oauthDone = function () {
@@ -2439,6 +2465,14 @@
           };
           oauthTimer = setTimeout(poll, Math.max(5, intervalSec || 5) * 1000);
         };
+        var pasteGo = $("oauthPasteGo");
+        if (pasteGo) pasteGo.addEventListener("click", function () {
+          var url = $("oauthCbUrl").value.trim();
+          if (!url) return;
+          $("oauthMsg").textContent = t("loading");
+          apiPost("/api/v3/oauth/callback", { callback_url: url }).then(function () { oauthDone(); })
+            .catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
+        });
         $("oauthStart").addEventListener("click", function () {
           $("oauthStart").disabled = true;
           $("oauthMsg").textContent = t("loading");
@@ -2464,17 +2498,6 @@
             }
             window.open(r.authorize_url, "_blank", "noopener");
             $("oauthMsg").textContent = t("oauthWaiting");
-            $("oauthArea").innerHTML =
-              '<label class="fld"><span>' + esc(t("oauthPasteLabel")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="https://…/oauth/callback?code=…&state=…"></label>' +
-              '<p style="font-size:13px;color:var(--muted)">' + esc(t("oauthPasteHint")) + "</p>" +
-              '<div class="row"><button class="btn" type="button" id="oauthPasteGo">' + esc(t("oauthComplete")) + "</button></div>";
-            $("oauthPasteGo").addEventListener("click", function () {
-              var url = $("oauthCbUrl").value.trim();
-              if (!url) return;
-              $("oauthMsg").textContent = t("loading");
-              apiPost("/api/v3/oauth/callback", { callback_url: url }).then(function () { oauthDone(); })
-                .catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
-            });
             oauthWatchBrowser();
           }).catch(function (e) {
             $("oauthStart").disabled = false;
@@ -2483,24 +2506,29 @@
         });
         return;
       }
+      // Mockup API Key tab: one password field + Paste button.
+      // (Name/email/nickname are optional and can be edited later
+      // on the account card; the mockup does not ask for them here.)
       box.innerHTML =
         '<div style="display:grid;gap:12px">' +
-        '<label class="fld"><span>' + esc(t("fName")) + '</span><input class="input" id="aaName" type="text" autocomplete="off"></label>' +
-        '<label class="fld"><span>' + esc(t("fEmail")) + '</span><input class="input" id="aaEmail" type="email" autocomplete="off"></label>' +
-        '<label class="fld"><span>' + esc(t("fNickname")) + '</span><input class="input" id="aaNick" type="text" autocomplete="off"></label>' +
-        '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="aaKey" type="password" autocomplete="off"></label>' +
-        '<div class="row"><button class="btn primary" type="button" id="aaSave">' + esc(t("save")) + "</button>" +
+        (p.id === "muse" ? '<p class="notice info">' + esc(t("museApiKeyNote")) + "</p>" : "") +
+        '<label class="fld"><span>' + esc(t("fApiKey")) + '</span><input class="input" id="aaKey" type="password" autocomplete="off" placeholder="MODEL_API_KEY"></label>' +
+        '<div class="row"><button class="btn" type="button" id="aaPaste">' + esc(t("paste")) + "</button>" +
+        '<button class="btn primary" type="button" id="aaSave">' + esc(t("save")) + "</button>" +
         '<button class="btn" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' + esc(t("cancel")) + "</button></div>" +
         '<p id="aaMsg" style="font-size:13px"></p></div>';
       box.querySelector("[data-go]").addEventListener("click", function () { location.hash = "#/settings/provider/" + p.id; });
+      $("aaPaste").addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then(function (txt) { $("aaKey").value = (txt || "").trim(); }).catch(function () {});
+        }
+      });
       $("aaSave").addEventListener("click", function () {
         var key = $("aaKey").value.trim();
         if (!key) { $("aaMsg").textContent = t("errSend", { e: "api_key is required" }); return; }
         $("aaMsg").textContent = t("loading");
         apiPost("/api/v3/accounts", {
-          id: uid("acc-"), provider_id: p.id,
-          name: $("aaName").value.trim(), email: $("aaEmail").value.trim(),
-          nickname: $("aaNick").value.trim(), api_key: key
+          id: uid("acc-"), provider_id: p.id, api_key: key
         }).then(function () {
           toast(t("accountAdded"));
           return refreshAll();
@@ -2510,7 +2538,7 @@
         }).catch(function (e) { $("aaMsg").textContent = t("errSend", { e: e.message }); });
       });
     };
-    drawTab("apikey");
+    drawTab(p.oauth_url ? "oauth" : "apikey");
     body.querySelectorAll("[data-tab]").forEach(function (b) {
       if (b.disabled) return;
       b.addEventListener("click", function () { drawTab(b.getAttribute("data-tab")); });
