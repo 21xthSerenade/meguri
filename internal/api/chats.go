@@ -45,7 +45,8 @@ func (s *Server) requireChat(w http.ResponseWriter) *chat.Service {
 func chatToJSON(c db.Chat) map[string]any {
 	return map[string]any{
 		"id": c.ID, "title": c.Title, "folder": c.Folder, "model": c.Model,
-		"agent_mode": c.AgentMode, "incognito": c.Incognito,
+		"agent_mode": c.AgentMode, "system_prompt": c.SystemPrompt,
+		"template_name": c.TemplateName, "incognito": c.Incognito,
 		"created_at": c.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		"updated_at": c.UpdatedAt.Format("2006-01-02T15:04:05Z"),
 	}
@@ -169,12 +170,14 @@ func (s *Server) handleChatsList(w http.ResponseWriter, r *http.Request) {
 // --- POST /api/v3/chats ---
 
 type createChatRequest struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Folder    string `json:"folder"`
-	Model     string `json:"model"`
-	AgentMode string `json:"agent_mode"`
-	Incognito bool   `json:"incognito"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Folder       string `json:"folder"`
+	Model        string `json:"model"`
+	AgentMode    string `json:"agent_mode"`
+	SystemPrompt string `json:"system_prompt"`
+	TemplateName string `json:"template_name"`
+	Incognito    bool   `json:"incognito"`
 }
 
 func (s *Server) handleChatsCreate(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +200,9 @@ func (s *Server) handleChatsCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := svc.CreateChat(r.Context(), db.Chat{
 		ID: req.ID, Title: req.Title, Folder: req.Folder,
-		Model: req.Model, AgentMode: req.AgentMode, Incognito: false,
+		Model: req.Model, AgentMode: req.AgentMode,
+		SystemPrompt: req.SystemPrompt, TemplateName: req.TemplateName,
+		Incognito: false,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -254,6 +259,12 @@ func (s *Server) handleChatPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := patch["model"].(string); ok {
 		c.Model = v
+	}
+	if v, ok := patch["system_prompt"].(string); ok {
+		c.SystemPrompt = v
+	}
+	if v, ok := patch["template_name"].(string); ok {
+		c.TemplateName = v
 	}
 	if v, ok := patch["agent_mode"].(string); ok {
 		if v != "auto" && v != "on" && v != "off" {

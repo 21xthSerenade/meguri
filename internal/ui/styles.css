@@ -308,6 +308,13 @@ label.fld > span { user-select: none; }
 }
 .agent-banner[hidden] { display: none; }
 .agent-banner span { flex: 1; }
+/* Template banner (mockup .banner-tpl) + chat menu separator (mockup .cm-sep). */
+.banner-tpl { background: var(--surface-2); }
+.cm-sep { height: 1px; background: var(--border); margin: 6px 4px; }
+.tpl-list { display: grid; gap: 8px; margin: 10px 0; }
+.tpl-row { display: block; width: 100%; text-align: left; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; cursor: pointer; color: var(--text); font-size: 13px; line-height: 1.45; }
+.tpl-row.sel { border-color: var(--accent); background: var(--accent-soft); }
+.tpl-row .txt b { display: block; font-size: 14px; }
 .agent-toggle.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .agent-card { border: 1px solid var(--border); background: var(--surface); border-radius: 18px; padding: 13px 14px; margin-top: 10px; }
 .agent-head { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }

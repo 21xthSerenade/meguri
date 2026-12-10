@@ -100,7 +100,7 @@
       api("/api/v3/chats").then(function (r) {
         S.chatsFromDraft = false;
         var server = (r.chats || []).map(function (c) {
-          return { id: c.id, title: c.title || "", folder: c.folder || "", model: c.model || "", agentMode: c.agent_mode || "auto", incognito: false, messages: [], created: Date.parse(c.created_at) || Date.now(), _server: true, _loaded: false };
+          return { id: c.id, title: c.title || "", folder: c.folder || "", model: c.model || "", agentMode: c.agent_mode || "auto", systemPrompt: c.system_prompt || "", templateName: c.template_name || "", incognito: false, messages: [], created: Date.parse(c.created_at) || Date.now(), _server: true, _loaded: false };
         });
         var byId = {};
         server.forEach(function (c) { byId[c.id] = true; });
@@ -332,7 +332,7 @@
     LS.set("meguri.activeChat", S.activeChatId);
   }
   function newChat(isTask, incognito) {
-    var c = { id: uid("chat-"), title: "", task: !!isTask, messages: [], created: Date.now(), agentMode: "auto", incognito: !!incognito, _server: false, _loaded: true };
+    var c = { id: uid("chat-"), title: "", task: !!isTask, messages: [], created: Date.now(), agentMode: "auto", systemPrompt: "", templateName: "", incognito: !!incognito, _server: false, _loaded: true };
     S.chats.unshift(c); S.activeChatId = c.id; saveChats();
     showView("chat"); renderAll();
     if (!incognito) syncChatToServer(c);
@@ -346,7 +346,7 @@
     if (chat.incognito || chat._server) return Promise.resolve(chat);
     if (chat._syncing) return chat._syncing;
     var model = (S.model && S.model !== "auto" && S.model !== "fast" && S.model !== "smart") ? S.model : "";
-    chat._syncing = apiPost("/api/v3/chats", { id: chat.id, title: chat.title || "", folder: chat.folder || "", model: model, agent_mode: chat.agentMode || "auto" }).then(function (saved) {
+    chat._syncing = apiPost("/api/v3/chats", { id: chat.id, title: chat.title || "", folder: chat.folder || "", model: model, agent_mode: chat.agentMode || "auto", system_prompt: chat.systemPrompt || "", template_name: chat.templateName || "" }).then(function (saved) {
       chat._server = true; chat.title = saved.title || chat.title; chat._syncing = null;
       saveChats(); renderSidebar();
       return chat;
@@ -821,6 +821,7 @@
     $("chatTools").hidden = empty;
     renderChips();
     renderAgentChrome();
+    renderTplBanner();
     renderAttachChips();
     renderMessages();
     $("sendError").hidden = true;
@@ -1023,6 +1024,9 @@
     var history = chat.messages.filter(function (m) { return m.role !== "error"; }).slice(0, -1).map(function (m) {
       return { role: m.role, content: m.content };
     });
+    // Template & persona (mockup): the chat's system prompt goes first,
+    // only in this chat. The server never invents one.
+    if (chat.systemPrompt) history.unshift({ role: "system", content: chat.systemPrompt });
     var agentTurn = false;
     var done = function () {
       S.sending = false;
@@ -1336,6 +1340,91 @@
     });
     download((chatTitle(chat) || "meguri-chat").replace(/[^\w\-]+/g, "-").slice(0, 40) + ".md", lines.join("\n"), "text/markdown");
     toast(t("exportDone"));
+  }
+
+  // Template & persona (mockup #chatSheet): 4 presets + a custom
+  // system prompt, stored on the chat (server PATCH) and prepended
+  // as a system message on send. "Tanpa template" clears it.
+  function tplPresets() {
+    return [
+      { name: t("tplP1Name"), prompt: t("tplP1Prompt") },
+      { name: t("tplP2Name"), prompt: t("tplP2Prompt") },
+      { name: t("tplP3Name"), prompt: t("tplP3Prompt") },
+      { name: t("tplP4Name"), prompt: t("tplP4Prompt") }
+    ];
+  }
+  function renderTplBanner() {
+    var b = $("tplBanner");
+    if (!b) return;
+    var chat = activeChat();
+    var on = !!(chat && chat.systemPrompt);
+    b.hidden = !on;
+    if (on) {
+      $("tplBannerText").textContent = t("tplBanner", { n: chat.templateName || t("tplCustom") });
+      $("btnTplOff").textContent = t("tplRemove");
+    }
+  }
+  function saveTpl(chat, name, prompt) {
+    chat.templateName = name || "";
+    chat.systemPrompt = prompt || "";
+    saveChats(); renderTplBanner(); renderChat();
+    if (!chat.incognito && chat._server) patchChat(chat, { system_prompt: chat.systemPrompt, template_name: chat.templateName }).catch(function () {});
+    toast(prompt ? t("tplSaved") : t("tplRemoved"));
+  }
+  function openTplSheet() {
+    var chat = activeChat();
+    if (!chat) return;
+    var sheet = $("tplSheet");
+    var presets = tplPresets();
+    var rows = '<button class="tpl-row' + (!chat.systemPrompt ? " sel" : "") + '" type="button" data-tpl="none"><span class="txt"><b>' + esc(t("tplNoTemplate")) + "</b></span></button>" +
+      presets.map(function (pr, i) {
+        var sel = chat.templateName === pr.name && chat.systemPrompt === pr.prompt;
+        return '<button class="tpl-row' + (sel ? " sel" : "") + '" type="button" data-tpl="' + i + '"><span class="txt"><b>' + esc(pr.name) + "</b> " + esc(pr.prompt) + "</span></button>";
+      }).join("");
+    sheet.innerHTML =
+      '<div class="grab"></div>' +
+      '<h3 class="sheet-title">' + esc(t("tplTitle")) + "</h3>" +
+      '<p class="sheet-sub">' + esc(t("tplSub")) + "</p>" +
+      '<div class="tpl-list">' + rows + "</div>" +
+      '<p class="fld-label">' + esc(t("tplCustom")) + "</p>" +
+      '<textarea id="tplCustomInput" class="input" rows="3">' + esc(chat.systemPrompt || "") + "</textarea>" +
+      '<div class="git-foot"><button id="btnTplSave" class="btn-primary-sm" type="button">' + esc(t("tplSaveUse")) + '</button>' +
+      '<button id="btnTplClose" class="btn-ghost-full" type="button">' + esc(t("tplClose")) + "</button></div>";
+    sheet.hidden = false;
+    var picked = null;
+    sheet.querySelectorAll("[data-tpl]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        sheet.querySelectorAll("[data-tpl]").forEach(function (x) { x.classList.remove("sel"); });
+        el.classList.add("sel");
+        var k = el.getAttribute("data-tpl");
+        picked = k === "none" ? { name: "", prompt: "" } : presets[parseInt(k, 10)];
+        $("tplCustomInput").value = picked.prompt;
+      });
+    });
+    $("btnTplSave").addEventListener("click", function () {
+      var custom = $("tplCustomInput").value.trim();
+      if (picked) saveTpl(chat, picked.name, picked.prompt);
+      else saveTpl(chat, "", custom);
+      sheet.hidden = true;
+    });
+    $("btnTplClose").addEventListener("click", function () { sheet.hidden = true; });
+  }
+  // Export to PDF (mockup): render the chat as a clean print page
+  // and open the browser print dialog, where the user saves it as
+  // PDF. No fake PDF bytes are generated.
+  function exportChatPdf() {
+    var chat = activeChat();
+    if (!chat) return;
+    var body = chat.messages.map(function (m) {
+      var who = m.role === "user" ? t("you") : (m.role === "assistant" ? t("answeredBy") : m.role);
+      return "<h2>" + esc(who) + "</h2><p>" + esc(m.content || "").replace(/\n/g, "<br>") + "</p>";
+    }).join("");
+    var w = window.open("", "_blank");
+    if (!w) { toast(t("exportDone")); return; }
+    w.document.write("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" + esc(chatTitle(chat) || "Meguri") + "</title><style>body{font-family:sans-serif;max-width:700px;margin:32px auto;padding:0 16px;line-height:1.6}h1{font-size:20px}h2{font-size:14px;margin:24px 0 4px}p{white-space:pre-wrap}</style></head><body><h1>" + esc(chatTitle(chat) || "Meguri") + "</h1>" + body + "</body></html>");
+    w.document.close();
+    w.focus();
+    w.print();
   }
 
   /* ---------------- local auth gate ----------------
@@ -1728,6 +1817,19 @@
     }
     body.innerHTML = "";
     p[1](body);
+    // Issue 5: every Settings / sub-menu entry starts at the top.
+    // .page-body keeps its scrollTop when innerHTML is replaced, so
+    // entering a new page landed mid-page and had to be scrolled up
+    // by hand. Scroll only on navigation (page/arg changed), not on
+    // re-renders of the same page (toggles, refreshes).
+    var pageKey = (S.page || "") + "/" + (S.pageArg || "");
+    if (S._lastPageKey !== pageKey) {
+      S._lastPageKey = pageKey;
+      body.scrollTop = 0;
+      window.scrollTo(0, 0);
+      var main = document.querySelector(".main");
+      if (main) main.scrollTop = 0;
+    }
     body.querySelectorAll("[data-go]").forEach(function (el) {
       el.addEventListener("click", function () { location.hash = el.getAttribute("data-go"); });
     });
@@ -4062,19 +4164,32 @@
       e.stopPropagation();
       var menu = $("chatMenu");
       if (menu.hidden) {
+        // Mockup #chatMenu, same order: group "Chat ini" (Template &
+        // persona with state, Cari di chat, Mode incognito with state,
+        // Bandingkan model), separator, group "Ekspor" (Markdown, PDF).
+        var chat = activeChat();
+        var tplState = (chat && chat.systemPrompt) ? ((chat.templateName || "") + " — " + esc(t("tplCustom"))) : esc(t("tplNoTemplate"));
+        var incogState = (chat && chat.incognito) ? esc(t("chatMenuIncognitoOn")) : esc(t("chatMenuIncognitoOff"));
         menu.innerHTML =
-          '<button class="mm-item" type="button" data-cm="search"><span class="nm"><b>' + esc(t("chatMenuSearch")) + "</b></span></button>" +
-          '<button class="mm-item" type="button" data-cm="incognito"><span class="nm"><b>' + esc(t("newIncognitoChat")) + "</b></span></button>" +
-          '<button class="mm-item" type="button" data-cm="compare"><span class="nm"><b>' + esc(t("ctxCompare")) + "</b></span></button>" +
-          '<button class="mm-item" type="button" data-cm="export"><span class="nm"><b>' + esc(t("exportMd")) + "</b></span></button>";
+          '<div class="mm-group">' + esc(t("chatMenuThisChat")) + "</div>" +
+          '<button class="mm-item" type="button" data-cm="template"><span class="nm"><b>' + esc(t("chatMenuTemplate")) + "</b><span>" + tplState + "</span></span></button>" +
+          '<button class="mm-item" type="button" data-cm="search"><span class="nm"><b>' + esc(t("chatMenuSearch")) + "</b><span>" + esc(t("chatMenuSearchDesc")) + "</span></span></button>" +
+          '<button class="mm-item" type="button" data-cm="incognito"><span class="nm"><b>' + esc(t("chatMenuIncognito")) + "</b><span>" + incogState + "</span></span></button>" +
+          '<button class="mm-item" type="button" data-cm="compare"><span class="nm"><b>' + esc(t("ctxCompare")) + "</b><span>" + esc(t("chatMenuCompareDesc")) + "</span></span></button>" +
+          '<div class="cm-sep"></div>' +
+          '<div class="mm-group">' + esc(t("chatMenuExportGroup")) + "</div>" +
+          '<button class="mm-item" type="button" data-cm="export"><span class="nm"><b>' + esc(t("exportMd")) + "</b><span>" + esc(t("chatMenuExportMdDesc")) + "</span></span></button>" +
+          '<button class="mm-item" type="button" data-cm="exportpdf"><span class="nm"><b>' + esc(t("exportPdf")) + "</b><span>" + esc(t("chatMenuExportPdfDesc")) + "</span></span></button>";
         menu.querySelectorAll("[data-cm]").forEach(function (b) {
           b.addEventListener("click", function () {
             menu.hidden = true;
             var k = b.getAttribute("data-cm");
-            if (k === "search") { $("chatTools").hidden = !$("chatTools").hidden; if (!$("chatTools").hidden) $("chatSearch").focus(); }
+            if (k === "template") openTplSheet();
+            else if (k === "search") { $("chatTools").hidden = !$("chatTools").hidden; if (!$("chatTools").hidden) $("chatSearch").focus(); }
             else if (k === "incognito") newChat(false, true);
             else if (k === "compare") location.hash = "#/compare";
             else if (k === "export") exportChatMd();
+            else if (k === "exportpdf") exportChatPdf();
           });
         });
         menu.hidden = false;
@@ -4142,6 +4257,11 @@
         api("/api/v3/chats/" + encodeURIComponent(chat.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent_mode: "off" }) }).catch(function () {});
       }
       toast(t("agentModeSet", { m: t("agentModeOff") }));
+    });
+    $("btnTplOff").addEventListener("click", function () {
+      var chat = activeChat();
+      if (!chat) return;
+      saveTpl(chat, "", "");
     });
     $("btnAttach").addEventListener("click", function (e) {
       e.stopPropagation();

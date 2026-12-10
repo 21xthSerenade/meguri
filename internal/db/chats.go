@@ -23,6 +23,11 @@ type Chat struct {
 	Folder    string
 	Model     string
 	AgentMode string // auto | on | off
+	// Template & persona (migration 0015): system_prompt is the
+	// preset/custom prompt used only in this chat; TemplateName is
+	// the preset name shown in the menu/banner ("" = no template).
+	SystemPrompt string
+	TemplateName string
 	Incognito bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -89,9 +94,9 @@ func (d *DB) CreateChat(ctx context.Context, c Chat) (Chat, error) {
 	}
 	now := nowUTC()
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO chats (id, title, folder, model, agent_mode, incognito, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, boolToInt(c.Incognito), now, now)
+		INSERT INTO chats (id, title, folder, model, agent_mode, system_prompt, template_name, incognito, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, c.SystemPrompt, c.TemplateName, boolToInt(c.Incognito), now, now)
 	if err != nil {
 		return Chat{}, fmt.Errorf("db: create chat %q: %w", c.ID, err)
 	}
@@ -105,9 +110,9 @@ func (d *DB) GetChat(ctx context.Context, id string) (Chat, error) {
 	var incognito int
 	var created, updated string
 	err := d.sql.QueryRowContext(ctx, `
-		SELECT id, title, folder, model, agent_mode, incognito, created_at, updated_at
+		SELECT id, title, folder, model, agent_mode, system_prompt, template_name, incognito, created_at, updated_at
 		FROM chats WHERE id = ?`, id).Scan(
-		&c.ID, &c.Title, &c.Folder, &c.Model, &c.AgentMode, &incognito, &created, &updated)
+		&c.ID, &c.Title, &c.Folder, &c.Model, &c.AgentMode, &c.SystemPrompt, &c.TemplateName, &incognito, &created, &updated)
 	if err != nil {
 		return Chat{}, fmt.Errorf("db: get chat %q: %w", id, err)
 	}
@@ -119,7 +124,7 @@ func (d *DB) GetChat(ctx context.Context, id string) (Chat, error) {
 // ListChats returns all chats, most recently updated first.
 func (d *DB) ListChats(ctx context.Context) ([]Chat, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, title, folder, model, agent_mode, incognito, created_at, updated_at
+		SELECT id, title, folder, model, agent_mode, system_prompt, template_name, incognito, created_at, updated_at
 		FROM chats ORDER BY updated_at DESC, rowid DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("db: list chats: %w", err)
@@ -130,7 +135,7 @@ func (d *DB) ListChats(ctx context.Context) ([]Chat, error) {
 		var c Chat
 		var incognito int
 		var created, updated string
-		if err := rows.Scan(&c.ID, &c.Title, &c.Folder, &c.Model, &c.AgentMode, &incognito, &created, &updated); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.Folder, &c.Model, &c.AgentMode, &c.SystemPrompt, &c.TemplateName, &incognito, &created, &updated); err != nil {
 			return nil, fmt.Errorf("db: scan chat: %w", err)
 		}
 		c.Incognito = incognito != 0
@@ -143,9 +148,9 @@ func (d *DB) ListChats(ctx context.Context) ([]Chat, error) {
 // UpdateChat overwrites a chat's mutable fields and bumps updated_at.
 func (d *DB) UpdateChat(ctx context.Context, c Chat) error {
 	res, err := d.sql.ExecContext(ctx, `
-		UPDATE chats SET title = ?, folder = ?, model = ?, agent_mode = ?, updated_at = ?
+		UPDATE chats SET title = ?, folder = ?, model = ?, agent_mode = ?, system_prompt = ?, template_name = ?, updated_at = ?
 		WHERE id = ?`,
-		c.Title, c.Folder, c.Model, c.AgentMode, nowUTC(), c.ID)
+		c.Title, c.Folder, c.Model, c.AgentMode, c.SystemPrompt, c.TemplateName, nowUTC(), c.ID)
 	if err != nil {
 		return fmt.Errorf("db: update chat %q: %w", c.ID, err)
 	}
@@ -211,9 +216,9 @@ func (d *DB) RestoreChat(ctx context.Context, c Chat) error {
 		updated = created
 	}
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT OR IGNORE INTO chats (id, title, folder, model, agent_mode, incognito, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, boolToInt(c.Incognito), created, updated)
+		INSERT OR IGNORE INTO chats (id, title, folder, model, agent_mode, system_prompt, template_name, incognito, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, c.SystemPrompt, c.TemplateName, boolToInt(c.Incognito), created, updated)
 	if err != nil {
 		return fmt.Errorf("db: restore chat %q: %w", c.ID, err)
 	}

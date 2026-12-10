@@ -599,12 +599,14 @@ func (d *DB) RestoreChatRow(ctx context.Context, c Chat) error {
 		c.AgentMode = "auto"
 	}
 	_, err := d.sql.ExecContext(ctx, `
-		INSERT INTO chats (id, title, folder, model, agent_mode, incognito, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chats (id, title, folder, model, agent_mode, system_prompt, template_name, incognito, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET title = excluded.title, folder = excluded.folder, model = excluded.model,
-			agent_mode = excluded.agent_mode, incognito = excluded.incognito,
+			agent_mode = excluded.agent_mode, system_prompt = excluded.system_prompt,
+			template_name = excluded.template_name, incognito = excluded.incognito,
 			created_at = excluded.created_at, updated_at = excluded.updated_at`,
-		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, boolToInt(c.Incognito),
+		c.ID, c.Title, c.Folder, c.Model, c.AgentMode, c.SystemPrompt, c.TemplateName,
+		boolToInt(c.Incognito),
 		formatRowTime(c.CreatedAt), formatRowTime(c.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("db: restore chat %q: %w", c.ID, err)
