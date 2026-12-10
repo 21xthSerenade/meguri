@@ -2538,10 +2538,13 @@
         }).catch(function (e) { $("aaMsg").textContent = t("errSend", { e: e.message }); });
       });
     };
-    drawTab(p.oauth_url ? "oauth" : "apikey");
+    // Keep the chosen tab across re-renders: a background data
+    // refresh re-renders the page, and without this the tab would
+    // snap back to OAuth every time.
+    drawTab(S.addTab || (p.oauth_url ? "oauth" : "apikey"));
     body.querySelectorAll("[data-tab]").forEach(function (b) {
       if (b.disabled) return;
-      b.addEventListener("click", function () { drawTab(b.getAttribute("data-tab")); });
+      b.addEventListener("click", function () { S.addTab = b.getAttribute("data-tab"); drawTab(S.addTab); });
     });
   }
   function renderCustomProvider(body) {
