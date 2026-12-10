@@ -100,7 +100,7 @@
       api("/api/v3/chats").then(function (r) {
         S.chatsFromDraft = false;
         var server = (r.chats || []).map(function (c) {
-          return { id: c.id, title: c.title || "", folder: c.folder || "", model: c.model || "", agentMode: c.agent_mode || "auto", systemPrompt: c.system_prompt || "", templateName: c.template_name || "", incognito: false, messages: [], created: Date.parse(c.created_at) || Date.now(), _server: true, _loaded: false };
+          return { id: c.id, title: c.title || "", folder: c.folder || "", model: c.model || "", agentMode: c.agent_mode || "auto", systemPrompt: c.system_prompt || "", templateName: c.template_name || "", incognito: false, messages: [], created: Date.parse(c.created_at) || Date.now(), updated: Date.parse(c.updated_at) || Date.parse(c.created_at) || Date.now(), _server: true, _loaded: false };
         });
         var byId = {};
         server.forEach(function (c) { byId[c.id] = true; });
@@ -332,7 +332,7 @@
     LS.set("meguri.activeChat", S.activeChatId);
   }
   function newChat(isTask, incognito) {
-    var c = { id: uid("chat-"), title: "", task: !!isTask, messages: [], created: Date.now(), agentMode: "auto", systemPrompt: "", templateName: "", incognito: !!incognito, _server: false, _loaded: true };
+    var c = { id: uid("chat-"), title: "", task: !!isTask, messages: [], created: Date.now(), updated: Date.now(), agentMode: "auto", systemPrompt: "", templateName: "", incognito: !!incognito, _server: false, _loaded: true };
     S.chats.unshift(c); S.activeChatId = c.id; saveChats();
     showView("chat"); renderAll();
     if (!incognito) syncChatToServer(c);
@@ -530,8 +530,6 @@
     document.title = "Meguri";
     $("btnNewChat").innerHTML = '<span class="sa-ic">＋</span> <span class="sa-tx">' + esc(t("newChat")) + "</span>";
     $("btnNewTask").innerHTML = '<span class="sa-ic">✓</span> <span class="sa-tx">' + esc(t("newTask")) + '</span> <span class="tag">' + esc(t("ctxOne")) + "</span>";
-    $("btnCompare").innerHTML = '<span class="sa-ic">⇄</span> <span class="sa-tx">' + esc(t("compareTitle")) + "</span>";
-    $("btnNewIncognito").innerHTML = '<span class="sa-ic">🕶</span> <span class="sa-tx">' + esc(t("newIncognitoChat")) + "</span>";
     $("brandSub").textContent = t("brandSub");
     renderSideFoot();
     $("greetTitle").textContent = t("greetTitle");
@@ -637,7 +635,7 @@
       html += '<p class="empty">' + esc(t("chatEmpty")) + "</p>";
     } else {
       if (pinned.length) {
-        html += '<div class="group">📌 ' + esc(t("pinned")) + "</div>";
+        html += '<div class="group">' + esc(t("pinned")) + "</div>";
         pinned.forEach(function (c) { html += chatItemHtml(c); });
       }
       if (folders.length || S.chats.some(inFolder)) {
@@ -697,12 +695,25 @@
     var nf = $("btnNewFolder");
     if (nf) nf.addEventListener("click", createFolder);
   }
+  // Mockup sidebar: each chat shows a short day label (Sen, Sel,
+  // ..., Kemarin) from its last activity, like the mockup .when span.
+  function chatWhen(c) {
+    var d = new Date(c.updated || c.created || Date.now());
+    if (isNaN(d.getTime())) return "";
+    var now = new Date();
+    var dayStart = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    if (dayStart(d) === dayStart(now)) return t("dayToday");
+    if (dayStart(d) === dayStart(now) - 86400000) return t("dayYesterday");
+    var days = ["daySun", "dayMon", "dayTue", "dayWed", "dayThu", "dayFri", "daySat"];
+    return t(days[d.getDay()]);
+  }
   function chatItemHtml(c, inFolder) {
     var active = c.id === S.activeChatId ? " active" : "";
     var badge = c.task ? ' <span class="badge">' + esc(t("taskBadge")) + "</span>" : "";
     if (c.incognito) badge += ' <span class="badge">' + esc(t("incognitoBadge")) + "</span>";
     return '<button class="chat-item' + active + (inFolder ? " in-folder" : "") + '" type="button" data-chat="' + esc(c.id) + '">' +
       '<span class="t">' + esc(chatTitle(c)) + badge + "</span>" +
+      '<span class="when">' + esc(chatWhen(c)) + "</span>" +
       '<span class="x" data-move="' + esc(c.id) + '" role="button" tabindex="0" aria-label="' + esc(t("folderMove")) + '">📁</span>' +
       '<span class="x" data-del="' + esc(c.id) + '" role="button" tabindex="0" aria-label="Delete">✕</span></button>';
   }
@@ -4152,8 +4163,6 @@
     $("scrim").addEventListener("click", closeDrawer);
     $("btnNewChat").addEventListener("click", function () { newChat(false); closeDrawer(); });
     $("btnNewTask").addEventListener("click", function () { newChat(true); closeDrawer(); });
-    $("btnCompare").addEventListener("click", function () { location.hash = "#/compare"; closeDrawer(); });
-    $("btnNewIncognito").addEventListener("click", function () { newChat(false, true); closeDrawer(); });
     $("btnThemeTop").addEventListener("click", cycleTheme);
     $("btnLangTop").addEventListener("click", cycleLang);
     $("btnNewChatTop").addEventListener("click", function () { newChat(false); });
