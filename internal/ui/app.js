@@ -2098,8 +2098,9 @@
     if (!p) { body.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
     var accts = accountsFor(p.id);
     var models = S.models.filter(function (m) { return m.owned_by === p.id; });
-    var rrMode = (S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id]) || "sequential";
-    var rr = S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id];
+    var rrCfg = (S.rotation && S.rotation.configs && S.rotation.configs[p.id]) || null;
+    var rrMode = (rrCfg && rrCfg.mode) || (S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id]) || "sequential";
+    var rr = rrCfg ? !!rrCfg.enabled : !!(S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id]);
     var refreshSvg = '<svg class="ic sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
     var priceUpdated = "—";
     Object.keys(S.pricing[p.id] || {}).forEach(function (mid) {
@@ -2114,7 +2115,7 @@
       (rr ? '<span class="pill rr">' + esc(t("rrOn")) + '</span>' : '') + '</div>' +
       (p.disabled ? '<p class="notice bad">' + esc(t("providerDisabled", { r: p.disabled_reason || "" })) + "</p>" : "") +
       '<div class="btn-row"><button class="btn-primary-sm" type="button" id="provTestBtn"' + (accts.length ? "" : " disabled") + '><svg class="ic" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5Z"/></svg>' + esc(t("provTest")) + "</button>" +
-      '<button class="btn-ghost-full" type="button" style="width:auto;height:40px;padding:0 16px;font-size:.84rem" disabled title="' + esc(t("advNoApi")) + '">' + esc(t("pdDisableAll")) + "</button></div>" +
+      '<button class="btn-ghost-full" type="button" id="provDisableAllBtn" style="width:auto;height:40px;padding:0 16px;font-size:.84rem">' + esc(p.disabled ? t("provEnableProvider") : t("pdDisableAll")) + "</button></div>" +
       '<p id="provTestResult">' + esc(S.lastProvTest || "") + "</p></div>";
     if (p.risk_warning) {
       html += '<div class="risk-note danger">' + warnSvg() + '<span>' + esc(p.risk_warning) + "</span></div>";
@@ -2130,11 +2131,11 @@
     html += "</div>";
     html += '<p class="fld-label"><span>' + esc(t("provRr")) + '</span></p><div class="set-card">' +
       '<div class="set-row"><span class="txt"><b>' + esc(t("provRr")) + '</b><span>' + esc(t("provRrSub")) + '</span></span>' +
-      '<label class="switch" title="' + esc(t("rrNoApi")) + '"><input type="checkbox" disabled' + (rr ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<label class="switch"><input type="checkbox" id="rrToggle"' + (rr ? " checked" : "") + '><span class="tr"></span></label></div>' +
       '<div class="set-row stack"><span class="txt"><b>' + esc(t("provRrMode")) + '</b><span>' + esc(t("provRrModeSub")) + '</span></span>' +
       '<span class="seg seg-wide seg-auto">' +
       [["sequential", t("provRrSeq")], ["random", t("provRrRand")], ["most-quota-first", t("provRrQuota")]].map(function (x) {
-        return '<button type="button" disabled' + (rrMode === x[0] ? ' class="sel"' : "") + ">" + esc(x[1]) + "</button>";
+        return '<button type="button" data-rr-mode="' + x[0] + '"' + (rrMode === x[0] ? ' class="sel"' : "") + ">" + esc(x[1]) + "</button>";
       }).join("") + '</span></div>' +
       (accts.length ? accts.slice().sort(function (a, b) { return (a.round_robin || 0) - (b.round_robin || 0); }).map(function (a, k) {
         return '<div class="chain-row"><span class="ord">' + (k + 1) + '</span><span class="txt"><b>' + esc(a.nickname || a.name || a.email || a.id) + '</b><span>' + esc(a.email || a.auth_kind || "") + '</span></span></div>';
@@ -2151,16 +2152,22 @@
       '<div class="sync-status">' + refreshSvg + '<span id="pdSyncText">' + esc(t("provModelsCount", { n: models.length })) + '</span></div></div>' +
       '<div class="set-card"><div class="row"><input id="modelSearch" class="input" type="search" placeholder="' + esc(t("provModelsSearch")) + '" value="' + esc(S.modelQuery) + '"></div>' +
       '<div id="modelGrid"></div></div>';
+    var advThinking = p.thinking_level || "medium";
+    var advHeaders = "";
+    try { var hobj = JSON.parse(p.custom_headers || "{}"); advHeaders = Object.keys(hobj).map(function (k) { return k + ": " + hobj[k]; }).join("\n"); } catch (e) { advHeaders = ""; }
     html += '<p class="fld-label"><span>' + esc(t("pdAdvanced")) + '</span></p><div class="set-card">' +
       '<div class="set-row stack"><span class="txt"><b>' + esc(t("provCustomEndpoint")) + '</b><span>' + esc(t("provCustomEndpointSub")) + '</span></span>' +
-      '<input class="adv-field" type="url" disabled placeholder="https://…"></div>' +
+      '<input class="adv-field" type="url" id="advEndpoint" placeholder="https://" value="' + esc(p.custom_endpoint || "") + '"></div>' +
       '<div class="set-row stack"><span class="txt"><b>' + esc(t("provCustomHeaders")) + '</b><span>' + esc(t("provCustomHeadersSub")) + '</span></span>' +
-      '<input class="adv-field" type="text" disabled placeholder="Name: value"></div>' +
+      '<textarea class="adv-field" id="advHeaders" rows="2" placeholder="Name: value">' + esc(advHeaders) + '</textarea></div>' +
       '<div class="set-row stack"><span class="txt"><b>' + esc(t("provThinking")) + '</b><span>' + esc(t("provThinkingSub")) + '</span></span>' +
-      '<span class="seg seg-wide seg-auto"><button type="button" disabled>' + esc(t("provThinkingLow")) + '</button><button type="button" disabled class="sel">' + esc(t("provThinkingMed")) + '</button><button type="button" disabled>' + esc(t("provThinkingHigh")) + '</button></span></div>' +
+      '<span class="seg seg-wide seg-auto">' +
+      [["low", t("provThinkingLow")], ["medium", t("provThinkingMed")], ["high", t("provThinkingHigh")]].map(function (x) {
+        return '<button type="button" data-adv-thinking="' + x[0] + '"' + (advThinking === x[0] ? ' class="sel"' : "") + ">" + esc(x[1]) + "</button>";
+      }).join("") + '</span></div>' +
       '<div class="set-row"><span class="txt"><b>' + esc(t("provDisableProvider")) + '</b><span>' + esc(t("provDisableProviderSub")) + '</span></span>' +
-      '<label class="switch" title="' + esc(t("advNoApi")) + '"><input type="checkbox" disabled><span class="tr"></span></label></div>' +
-      '<p class="notice info">' + esc(t("advNoApi")) + '</p></div>';
+      '<label class="switch"><input type="checkbox" id="advDisableProv"' + (p.disabled ? " checked" : "") + '><span class="tr"></span></label></div>' +
+      '<div class="row"><button class="btn primary" type="button" id="advSave">' + esc(t("save")) + '</button><span id="advMsg" style="font-size:13px"></span></div></div>';
     html += '<p class="fld-label"><span>' + esc(t("pdActivity")) + '</span></p><div class="set-card" id="pdActivity"><p class="empty">' + esc(t("provActivityEmpty")) + '</p></div>';
     body.innerHTML = html;
     body.querySelectorAll("[data-go]").forEach(function (el) {
@@ -2178,6 +2185,75 @@
         refreshAll().then(renderPage);
       }).catch(function (e) { S.lastProvTest = t("testFail", { e: e.message }); $("provTestResult").textContent = S.lastProvTest; });
     });
+    // Disable-all / enable provider (mockup "Nonaktifkan semua
+    // akun"): PATCH provider disabled flips the provider row and
+    // every account on it (SetProviderDisabled, B05).
+    var disBtn = $("provDisableAllBtn");
+    if (disBtn) disBtn.addEventListener("click", function () {
+      api("/api/v3/providers/" + encodeURIComponent(p.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ disabled: !p.disabled }) })
+        .then(function () { return refreshAll(); }).then(renderPage)
+        .catch(function (e) { toast(t("errSend", { e: e.message })); });
+    });
+    // Round Robin on/off + mode (mockup card): POST /api/v3/rotation.
+    var rrT = $("rrToggle");
+    if (rrT) rrT.addEventListener("change", function () {
+      apiPost("/api/v3/rotation", { provider_id: p.id, enabled: rrT.checked }).then(function () { return refreshAll(); }).then(renderPage)
+        .catch(function (e) { toast(t("errSend", { e: e.message })); renderPage(); });
+    });
+    body.querySelectorAll("[data-rr-mode]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        apiPost("/api/v3/rotation", { provider_id: p.id, mode: b.getAttribute("data-rr-mode") }).then(function () { return refreshAll(); }).then(renderPage)
+          .catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
+    // Advanced (mockup "Lanjutan"): endpoint + headers + thinking
+    // level, saved in one PATCH /advanced call; the disable toggle
+    // is the same provider-disabled switch as the header button.
+    var advThinking = p.thinking_level || "medium";
+    body.querySelectorAll("[data-adv-thinking]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        advThinking = b.getAttribute("data-adv-thinking");
+        body.querySelectorAll("[data-adv-thinking]").forEach(function (x) { x.classList.toggle("sel", x === b); });
+      });
+    });
+    var advSaveBtn = $("advSave");
+    if (advSaveBtn) advSaveBtn.addEventListener("click", function () {
+      var headers = {};
+      var bad = false;
+      ($("advHeaders").value || "").split("\n").forEach(function (line) {
+        var i = line.indexOf(":");
+        if (i < 0) { if (line.trim()) bad = true; return; }
+        var k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+        if (k) headers[k] = v;
+      });
+      if (bad) { $("advMsg").textContent = t("advHeadersBad"); return; }
+      $("advMsg").textContent = t("loading");
+      api("/api/v3/providers/" + encodeURIComponent(p.id) + "/advanced", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ custom_endpoint: $("advEndpoint").value.trim(), custom_headers: headers, thinking_level: advThinking }) })
+        .then(function () { return refreshAll(); }).then(function () { $("advMsg").textContent = t("saved"); renderPage(); })
+        .catch(function (e) { $("advMsg").textContent = t("errSend", { e: e.message }); });
+    });
+    var advDis = $("advDisableProv");
+    if (advDis) advDis.addEventListener("change", function () {
+      api("/api/v3/providers/" + encodeURIComponent(p.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ disabled: advDis.checked }) })
+        .then(function () { return refreshAll(); }).then(renderPage)
+        .catch(function (e) { toast(t("errSend", { e: e.message })); renderPage(); });
+    });
+    // Activity (mockup "Aktivitas terakhir"): real usage events
+    // from GET /api/v3/activity, not a static empty line.
+    api("/api/v3/activity?provider_id=" + encodeURIComponent(p.id) + "&limit=10").then(function (r) {
+      var box = $("pdActivity");
+      if (!box) return;
+      S.lastUsed = r.last_used || {};
+      var evs = r.events || [];
+      if (!evs.length) { box.innerHTML = '<p class="empty">' + esc(t("provActivityEmpty")) + "</p>"; return; }
+      box.innerHTML = evs.map(function (e) {
+        var ok = e.success ? "✓" : "✕";
+        return '<div class="set-row"><span class="txt"><b>' + esc(e.model || "") + '</b><span>' + esc(ok + " · " + (e.total_tokens || 0) + " tokens · " + (e.latency_ms || 0) + " ms" + (e.error ? " · " + e.error : "")) + '</span></span><span style="font-size:12px;color:var(--muted)">' + esc(fmtDate(new Date(e.created_at))) + "</span></div>";
+      }).join("");
+      // Re-render account cards so the real last-used shows.
+      var accBox = $("pdAccounts");
+      if (accBox) { accBox.innerHTML = accts.map(function (a) { return accountCardHtml(a); }).join(""); accts.forEach(function (a) { wireAccountCard(a); }); }
+    }).catch(function () {});
     $("provSyncBtn").addEventListener("click", function () {
       apiPost("/api/v3/models/sync", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshModels")); });
     });
@@ -2203,9 +2279,16 @@
           '<span style="font-size:12.5px;color:var(--muted)">' + esc(price) + "</span>" +
           '<span class="row between"><span style="font-size:12.5px">' + esc(off ? t("disabled") : t("enabled")) + "</span>" +
           '<label class="switch" title="' + esc(firstAcct ? "" : t("provNoAccounts")) + '"><input type="checkbox" data-model-toggle="' + esc(m.id) + '"' + (off ? "" : " checked") + (firstAcct ? "" : " disabled") + '><span class="tr"></span></label></span>' +
-          '<span class="row"><button class="btn small" type="button" disabled title="' + esc(t("advNoApi")) + '">' + esc(t("provSetDefault")) + "</button></span></div>";
+          '<span class="row"><button class="btn small" type="button" data-model-default="' + esc(m.id) + '"' + ((p.default_model || "") === m.id ? " disabled" : "") + '>' + esc((p.default_model || "") === m.id ? t("provDefaultSet") : t("provSetDefault")) + "</button></span></div>";
       }).join("") + "</div>" +
         (accts.length > 1 ? '<p class="notice info">' + esc(t("provModels") + " — " + (firstAcct ? (firstAcct.nickname || firstAcct.name || firstAcct.id) : "")) + "</p>" : "");
+      grid.querySelectorAll("[data-model-default]").forEach(function (el) {
+        el.addEventListener("click", function () {
+          api("/api/v3/providers/" + encodeURIComponent(p.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ default_model: el.getAttribute("data-model-default") }) })
+            .then(function () { return refreshAll(); }).then(renderPage)
+            .catch(function (e) { toast(t("errSend", { e: e.message })); });
+        });
+      });
       grid.querySelectorAll("[data-model-toggle]").forEach(function (el) {
         el.addEventListener("change", function () {
           if (!firstAcct) return;
@@ -2219,6 +2302,14 @@
     $("modelSearch").addEventListener("input", function (e) { S.modelQuery = e.target.value; drawModels(); });
     accts.forEach(function (a) { wireAccountCard(a); });
   }
+  // Last-used per account, from GET /api/v3/activity (B06).
+  // Loaded into S.lastUsed when the provider detail page renders.
+  function acctLastUsed(id) {
+    var v = S.lastUsed && S.lastUsed[id];
+    if (!v) return t("acctNotTracked");
+    var d = new Date(v);
+    return isNaN(d.getTime()) ? t("acctNotTracked") : fmtDate(d);
+  }
   function accountCardHtml(a) {
     var q = quotaFor(a.id);
     var used = q ? (q.used || 0) : 0;
@@ -2229,16 +2320,32 @@
       '<div class="set-row"><span class="txt"><b>' + esc(name) + '</b><span>' +
       (a.email && a.email !== name ? esc(a.email) + " · " : "") + esc(a.auth_kind || "") + " · " + esc(t(a.enabled ? "acctEnabled" : "acctDisabled")) + '</span></span>' +
       '<span class="pill ' + (a.health === "ready" ? "ok" : "mut") + '">' + esc(a.health || "") + "</span></div>" +
-      '<div class="q-row"><div class="q-top"><span class="q-num">' + esc(fmtNum(used)) + " / " + esc(limitTxt) + '</span><span class="q-sub">' + esc(t("acctUsageToday")) + " · " + esc(t("acctLastUsed")) + ": " + esc(t("acctNotTracked")) + '</span></div>' +
+      '<div class="q-row"><div class="q-top"><span class="q-num">' + esc(fmtNum(used)) + " / " + esc(limitTxt) + '</span><span class="q-sub">' + esc(t("acctUsageToday")) + " · " + esc(t("acctLastUsed")) + ": " + esc(acctLastUsed(a.id)) + '</span></div>' +
       '<div class="q-bar"><i class="q-fill' + (pct >= 80 ? " warn" : "") + '" style="width:' + Math.min(100, pct) + '%"></i></div></div>' +
       '<div class="row" style="margin-top:10px">' +
-      '<label class="switch" title="' + esc(t("toggleNoApi")) + '"><input type="checkbox" disabled' + (a.enabled ? " checked" : "") + '><span class="tr"></span></label>' +
+      '<label class="switch"><input type="checkbox" data-acct-enabled="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + '><span class="tr"></span></label>' +
       '<button class="mini-btn" type="button" data-acct-test="' + esc(a.id) + '">' + esc(t("test")) + "</button>" +
-      '<button class="mini-btn" type="button" data-acct-nick="' + esc(a.id) + '" title="' + esc(t("nickNoApi")) + '" disabled>' + esc(t("edit")) + "</button>" +
+      '<button class="mini-btn" type="button" data-acct-nick="' + esc(a.id) + '">' + esc(t("edit")) + "</button>" +
       '<button class="mini-btn danger" type="button" data-acct-del="' + esc(a.id) + '">' + esc(t("disconnect")) + "</button>" +
       '<span data-acct-msg="' + esc(a.id) + '" style="font-size:12.5px">' + esc(S.lastAcctTest && S.lastAcctTest.id === a.id ? S.lastAcctTest.text : "") + "</span></div></div>";
   }
   function wireAccountCard(a) {
+    document.querySelectorAll('[data-acct-enabled="' + a.id + '"]').forEach(function (el) {
+      el.addEventListener("change", function () {
+        api("/api/v3/accounts/" + encodeURIComponent(a.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: el.checked }) })
+          .then(function () { return refreshAll(); }).then(renderPage)
+          .catch(function (e) { toast(t("errSend", { e: e.message })); renderPage(); });
+      });
+    });
+    document.querySelectorAll('[data-acct-nick="' + a.id + '"]').forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = window.prompt(t("nickPrompt"), a.nickname || a.name || "");
+        if (name == null) return;
+        api("/api/v3/accounts/" + encodeURIComponent(a.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nickname: name.trim() }) })
+          .then(function () { return refreshAll(); }).then(renderPage)
+          .catch(function (e) { toast(t("errSend", { e: e.message })); });
+      });
+    });
     document.querySelectorAll('[data-acct-test="' + a.id + '"]').forEach(function (b) {
       b.addEventListener("click", function () {
         var msg = document.querySelector('[data-acct-msg="' + a.id + '"]');

@@ -94,6 +94,19 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			"models":          len(p.Models()),
 			"mockup":          !catalog.IsExtraID(id),
 		}
+		// Advanced values (B05): the provider detail page edits
+		// these, so they must come back with the row instead of
+		// the UI guessing from an empty field.
+		if prow, err := s.Accounts.ProviderRow(r.Context(), id); err == nil {
+			row["custom_endpoint"] = prow.CustomEndpoint
+			row["custom_headers"] = prow.CustomHeaders
+			row["thinking_level"] = prow.ThinkingLevel
+		}
+		if d := s.dbOrNil(); d != nil {
+			if dm, found, err := d.GetSetting(r.Context(), "default_model:"+id); err == nil && found {
+				row["default_model"] = dm
+			}
+		}
 		if catalog.IsExtraID(id) {
 			// B01: extras are NOT mockup tiles. They live in their
 			// own list so the 65 count stays honest: anthropic is
