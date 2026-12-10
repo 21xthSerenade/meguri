@@ -474,12 +474,15 @@
   function renderChrome() {
     document.title = "Meguri";
     $("btnNewChat").innerHTML = '<span class="sa-ic">＋</span> <span class="sa-tx">' + esc(t("newChat")) + "</span>";
-    $("btnNewTask").innerHTML = '<span class="sa-ic">✓</span> <span class="sa-tx">' + esc(t("newTask")) + "</span>";
+    $("btnNewTask").innerHTML = '<span class="sa-ic">✓</span> <span class="sa-tx">' + esc(t("newTask")) + '</span> <span class="tag">' + esc(t("ctxOne")) + "</span>";
     $("btnCompare").innerHTML = '<span class="sa-ic">⇄</span> <span class="sa-tx">' + esc(t("compareTitle")) + "</span>";
     $("btnNewIncognito").innerHTML = '<span class="sa-ic">🕶</span> <span class="sa-tx">' + esc(t("newIncognitoChat")) + "</span>";
     $("brandSub").textContent = t("brandSub");
     renderSideFoot();
     $("greetTitle").textContent = t("greetTitle");
+    $("greetAccent").textContent = t("greetAccent");
+    $("ctxOne").textContent = t("ctxOne");
+    $("btnCompareComposer").textContent = t("ctxCompare");
     $("greetSub").textContent = t("greetSub");
     $("greetStart").textContent = t("startWith");
     $("composerInput").placeholder = t("composerPh");
@@ -503,7 +506,7 @@
     var user = (S.auth && S.auth.logged_in && S.auth.user) || null;
     var name = user ? (user.name || "") : "";
     var email = user ? (user.email || "") : "";
-    var initial = esc(((name || email || "?").trim().charAt(0) || "?").toUpperCase());
+    var initial = esc(((name || email || "G").trim().charAt(0) || "G").toUpperCase());
     var who = user
       ? '<span class="who"><b>' + esc(name || email) + "</b>" + (name && email ? "<span>" + esc(email) + "</span>" : "") + "</span>"
       : '<span class="who"><b>' + esc(t("accountNoAccount")) + "</b><span>" + esc(t("accountOpenSettings")) + "</span></span>";
@@ -675,13 +678,20 @@
   }
   function renderTopbar() {
     $("modelBtnName").textContent = "Meguri";
-    $("modelBtnSub").textContent = S.model;
+    // Mockup model names for the built-in aliases; real model ids keep
+    // their short id. Never show a "No account" chip in the model button.
+    var sub = S.model === "auto" ? t("modelFlash") : S.model === "fast" ? t("modelPro") : S.model === "smart" ? t("modelSmart") : (S.model || "").split("/").pop();
+    $("modelBtnSub").textContent = sub;
     var chip = quotaChipText();
     var chipEl = $("quotaChip");
     chipEl.textContent = chip.text; chipEl.className = "quota-chip" + (chip.cls ? " " + chip.cls : "");
-    chipEl.hidden = false;
-    $("btnLangTop").textContent = "🌐";
-    $("btnThemeTop").textContent = "◐";
+    chipEl.hidden = !S.accounts.length;
+    $("btnLangTop").innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg><span>' + esc({ en: "EN", id: "ID", ja: "JA" }[S.lang]) + "</span>";
+    var dark = document.documentElement.getAttribute("data-theme") === "yozakura";
+    $("btnThemeTop").innerHTML = dark ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
+    $("btnNewChatTop").innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3Z"/></svg>';
+    var user = (S.auth && S.auth.logged_in && S.auth.user) || null;
+    $("btnTopAvatar").textContent = user ? ((user.name || user.email || "G").trim().charAt(0) || "G").toUpperCase() : "G";
   }
   function renderModelMenu() {
     var menu = $("modelMenu");
@@ -777,6 +787,7 @@
     var msgs = chat ? chat.messages : [];
     var empty = !msgs.length;
     $("greeting").hidden = !empty;
+    document.querySelector(".app").classList.toggle("chatting", !empty);
     // A11: the custom theme background image shows on the greeting
     // screen only (and only when a custom theme with an image is on).
     var bgEl = $("customBg");
@@ -814,9 +825,18 @@
     if (!S.showChips) { chips.innerHTML = ""; return; }
     // Mockup: 7 chips, including Translate. A chip sends the full
     // prompt text, not the short label.
+    var ICONS = {
+      chipImage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.5-3.5L6 23"/></svg>',
+      chipStory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3Z"/></svg>',
+      chipStudy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>',
+      chipPlan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 20l-5.5-2.5v-13L9 7l6-2.5L20.5 7v13L15 17.5 9 20Z"/><path d="M9 7v13M15 4.5v13"/></svg>',
+      chipMockup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 9h18M7 21h10"/></svg>',
+      chipBrainstorm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2Z"/></svg>',
+      chipTranslate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6M4 14l6-6 2-2M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>'
+    };
     var defs = [["chipImage", "chipPromptImage"], ["chipStory", "chipPromptStory"], ["chipStudy", "chipPromptStudy"], ["chipPlan", "chipPromptPlan"], ["chipMockup", "chipPromptMockup"], ["chipBrainstorm", "chipPromptBrainstorm"], ["chipTranslate", "chipPromptTranslate"]];
     chips.innerHTML = defs.map(function (d) {
-      return '<button class="chip" type="button" data-chip="' + esc(t(d[1])) + '">' + esc(t(d[0])) + "</button>";
+      return '<button class="chip" type="button" data-chip="' + esc(t(d[1])) + '">' + (ICONS[d[0]] || "") + esc(t(d[0])) + "</button>";
     }).join("");
     chips.querySelectorAll("[data-chip]").forEach(function (el) {
       el.addEventListener("click", function () {
@@ -1650,7 +1670,6 @@
     var body = $("pageBody");
     var title = $("pageTitle");
     var back = $("btnBack");
-    back.style.visibility = S.page === "menu" ? "hidden" : "visible";
     var pages = {
       menu: [t("settingsTitle"), renderSettingsMenu],
       providers: [t("providersTitle"), renderProvidersPage],
@@ -1673,7 +1692,15 @@
       compare: [t("compareTitle"), renderComparePage]
     };
     var p = pages[S.page] || pages.menu;
-    title.textContent = p[0];
+    if (S.page === "menu") {
+      title.innerHTML = esc(p[0]) + '<span class="jp-accent">設定</span>';
+      back.innerHTML = "✕";
+      back.style.visibility = "visible";
+    } else {
+      title.textContent = p[0];
+      back.innerHTML = "← <span id=\"backLabel\">" + esc(t("back")) + "</span>";
+      back.style.visibility = "visible";
+    }
     body.innerHTML = "";
     p[1](body);
     body.querySelectorAll("[data-go]").forEach(function (el) {
@@ -3546,6 +3573,32 @@
     $("btnNewIncognito").addEventListener("click", function () { newChat(false, true); closeDrawer(); });
     $("btnThemeTop").addEventListener("click", cycleTheme);
     $("btnLangTop").addEventListener("click", cycleLang);
+    $("btnNewChatTop").addEventListener("click", function () { newChat(false); });
+    $("btnTopAvatar").addEventListener("click", function () { goSettings("account"); });
+    $("btnRailHistory").addEventListener("click", function () { setRail(false); });
+    $("btnCompareComposer").addEventListener("click", function () { location.hash = "#/compare"; });
+    $("btnChatMenu").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var menu = $("chatMenu");
+      if (menu.hidden) {
+        menu.innerHTML =
+          '<button class="mm-item" type="button" data-cm="search"><span class="nm"><b>' + esc(t("chatMenuSearch")) + "</b></span></button>" +
+          '<button class="mm-item" type="button" data-cm="incognito"><span class="nm"><b>' + esc(t("newIncognitoChat")) + "</b></span></button>" +
+          '<button class="mm-item" type="button" data-cm="compare"><span class="nm"><b>' + esc(t("ctxCompare")) + "</b></span></button>" +
+          '<button class="mm-item" type="button" data-cm="export"><span class="nm"><b>' + esc(t("exportMd")) + "</b></span></button>";
+        menu.querySelectorAll("[data-cm]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            menu.hidden = true;
+            var k = b.getAttribute("data-cm");
+            if (k === "search") { $("chatTools").hidden = !$("chatTools").hidden; if (!$("chatTools").hidden) $("chatSearch").focus(); }
+            else if (k === "incognito") newChat(false, true);
+            else if (k === "compare") location.hash = "#/compare";
+            else if (k === "export") exportChatMd();
+          });
+        });
+        menu.hidden = false;
+      } else menu.hidden = true;
+    });
     $("sideSearch").addEventListener("input", function (e) { S.sideSearch = e.target.value; renderSidebar(); });
     $("modelBtn").addEventListener("click", function (e) {
       e.stopPropagation();
@@ -3559,6 +3612,8 @@
         menu.hidden = true; $("modelBtn").setAttribute("aria-expanded", "false");
       }
       if (!$("attachSheet").hidden && !$("attachSheet").contains(e.target) && e.target !== $("btnAttach")) $("attachSheet").hidden = true;
+      var cm = $("chatMenu");
+      if (cm && !cm.hidden && !cm.contains(e.target) && e.target !== $("btnChatMenu") && !$("btnChatMenu").contains(e.target)) cm.hidden = true;
       // A2: click-outside closes the desktop sidebar (back to the rail).
       // Clicks inside the sidebar, on the menu button, or on mobile
       // (drawer + scrim) are not a click-outside.
@@ -3574,7 +3629,8 @@
     var input = $("composerInput");
     input.addEventListener("input", function () {
       input.style.height = "auto";
-      input.style.height = Math.min(160, input.scrollHeight) + "px";
+      input.style.height = Math.min(130, input.scrollHeight) + "px";
+      $("composer").classList.toggle("has-text", input.value.trim().length > 0);
     });
     input.addEventListener("keydown", function (e) {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
@@ -3665,6 +3721,20 @@
     setInterval(function () { if (!S.sending) refreshLive(); }, 30000);
   }
   function boot() {
+    // Mockup sky: 26 twinkling stars; greeting petals total 14.
+    var stars = $("stars");
+    if (stars && !stars.children.length) {
+      for (var i = 0; i < 26; i++) {
+        var st = document.createElement("span");
+        st.className = "star";
+        st.style.left = (Math.random() * 96) + "%";
+        st.style.top = (Math.random() * 60) + "%";
+        st.style.animationDelay = (Math.random() * 3.4) + "s";
+        stars.appendChild(st);
+      }
+    }
+    var petals = document.querySelector(".petals");
+    if (petals) { while (petals.children.length < 14) petals.appendChild(document.createElement("i")); }
     applyTheme();
     applyRailDefault();
     wireEvents();

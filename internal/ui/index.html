@@ -26,6 +26,7 @@
     </div>
     <div class="side-actions">
       <button id="btnNewChat" class="btn primary block" type="button"></button>
+      <button id="btnRailHistory" class="btn block rail-only" type="button" aria-label="Chat history">🕐</button>
       <button id="btnNewTask" class="btn block" type="button"></button>
       <button id="btnCompare" class="btn block" type="button"></button>
       <button id="btnNewIncognito" class="btn block" type="button"></button>
@@ -40,6 +41,10 @@
 
   <!-- Main column -->
   <main class="main">
+    <div class="sky" id="sky" aria-hidden="true">
+      <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="blob b4"></div>
+      <div class="moon"></div><div id="stars"></div>
+    </div>
     <header class="topbar">
       <button id="btnMenu" class="icon-btn" type="button" aria-label="Menu">☰</button>
       <button id="modelBtn" class="model-btn" type="button" aria-haspopup="true" aria-expanded="false">
@@ -49,10 +54,14 @@
         <span class="caret">▾</span>
       </button>
       <div class="top-right">
-        <button id="btnLangTop" class="icon-btn" type="button" aria-label="Language">🌐</button>
-        <button id="btnThemeTop" class="icon-btn" type="button" aria-label="Theme">◐</button>
+        <button id="btnLangTop" class="lang-pill" type="button" aria-label="Language"></button>
+        <button id="btnThemeTop" class="icon-btn" type="button" aria-label="Theme"></button>
+        <button id="btnNewChatTop" class="icon-btn" type="button" aria-label="New chat"></button>
+        <button id="btnChatMenu" class="icon-btn" type="button" aria-label="Chat menu" aria-haspopup="true">⋮</button>
+        <button id="btnTopAvatar" class="top-avatar" type="button" aria-label="Account">G</button>
       </div>
       <div id="modelMenu" class="model-menu" hidden></div>
+      <div id="chatMenu" class="model-menu chat-menu" hidden></div>
     </header>
 
     <div id="customBg" class="custom-bg" aria-hidden="true" hidden></div>
@@ -61,8 +70,9 @@
       <div id="chatModelBar" class="chat-model-bar" hidden></div>
       <div id="greeting" class="greeting" hidden>
         <div class="petals" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <svg class="branch" viewBox="0 0 200 110" aria-hidden="true"><path d="M198 6C150 18 118 34 84 62 60 82 36 94 4 100" fill="none" stroke="#8a5a44" stroke-width="5" stroke-linecap="round" opacity=".55"/><g fill="var(--petal)"><path d="M150 22c5 1 8 5 8 10-5-1-8-5-8-10Z"/><path d="M118 38c5 1 8 5 8 10-5-1-8-5-8-10Z"/><path d="M84 60c5 1 8 5 8 10-5-1-8-5-8-10Z"/><path d="M168 14c4 3 5 8 3 12-4-3-5-8-3-12Z"/><path d="M52 82c5 1 8 5 8 10-5-1-8-5-8-10Z"/></g><g fill="var(--petal-2)" opacity=".8"><circle cx="140" cy="34" r="6"/><circle cx="102" cy="52" r="5"/><circle cx="66" cy="76" r="5"/><circle cx="178" cy="24" r="4"/></g></svg>
         <img class="greet-logo" src="icons/meguri-logo-light.webp" alt="" data-logo-light="icons/meguri-logo-light.webp" data-logo-dark="icons/meguri-logo-dark.webp">
-        <h1 class="greet-title" id="greetTitle"></h1>
+        <h1 class="greet-title"><span class="greet-accent" id="greetAccent"></span><span id="greetTitle"></span></h1>
         <p class="greet-sub" id="greetSub"></p>
         <p class="greet-start" id="greetStart"></p>
         <div class="chips" id="chips"></div>
@@ -80,12 +90,17 @@
       <div id="sendError" class="send-error" hidden></div>
       <div id="attachChips" class="attach-chips" hidden></div>
       <input id="filePicker" type="file" hidden>
-      <div class="composer">
-        <button id="btnAttach" class="icon-btn" type="button" aria-label="Attach">＋</button>
-        <button id="btnAgent" class="btn small agent-toggle" type="button" aria-pressed="false">Agent</button>
-        <textarea id="composerInput" rows="1" aria-label="Message"></textarea>
-        <button id="btnMic" class="icon-btn" type="button" aria-label="Dictate">🎤</button>
-        <button id="btnSend" class="btn primary send-btn" type="button" aria-label="Send">➤</button>
+      <div class="composer" id="composer">
+        <div class="composer-top"><textarea id="composerInput" rows="1" aria-label="Message"></textarea></div>
+        <div class="composer-bottom">
+          <button id="btnAttach" class="icon-btn" type="button" aria-label="Attach">＋</button>
+          <span class="ctx-chip" id="ctxOne"></span>
+          <button id="btnAgent" class="ctx-chip agent-toggle" type="button" aria-pressed="false">Agent</button>
+          <button id="btnCompareComposer" class="ctx-chip" type="button"></button>
+          <span class="composer-spacer"></span>
+          <button id="btnMic" class="icon-btn" type="button" aria-label="Dictate">🎤</button>
+          <button id="btnSend" class="btn primary send-btn" type="button" aria-label="Send">➤</button>
+        </div>
       </div>
       <div id="attachSheet" class="attach-sheet" hidden></div>
       <p class="fineprint" id="fineprint"></p>

@@ -8,5 +8,5 @@ package ui
 
 import "embed"
 
-//go:embed index.html styles.css i18n.js app.js icons
+//go:embed index.html styles.css i18n.js app.js icons fonts
 var FS embed.FS
