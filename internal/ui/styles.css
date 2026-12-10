@@ -771,6 +771,8 @@ body.glass .card, body.glass .menu-item { background: color-mix(in srgb, var(--s
 }
 .folder-toggle:hover { background: var(--surface-2); }
 .folder-toggle .folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-toggle .folder-ic { display: inline-flex; color: var(--muted); flex: none; }
+.folder-toggle .folder-ic svg { width: 16px; height: 16px; }
 .folder-toggle .count { color: var(--muted); font-size: 12px; }
 .folder-toggle .folder-chev { color: var(--muted); font-size: 11px; }
 .folder-rename { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 4px 8px; border-radius: 6px; opacity: 0; }
