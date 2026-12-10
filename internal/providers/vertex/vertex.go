@@ -185,8 +185,15 @@ func (c *Client) generateURL(model, action string) string {
 	return c.baseURL + "/publishers/google/models/" + model + ":" + action
 }
 
-// Chat performs one non-streaming generateContent call.
+// Chat performs one non-streaming generateContent call. Vertex's
+// generateContent API does have function declarations, but this
+// client does not wire them, so a request carrying Tools fails
+// honestly with ErrToolsUnsupported instead of silently dropping
+// the tools.
 func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
+	if len(req.Tools) > 0 {
+		return providers.ChatResponse{}, providers.ErrToolsUnsupported
+	}
 	if err := c.requireBaseURL(); err != nil {
 		return providers.ChatResponse{}, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"os"
@@ -30,8 +31,9 @@ type Service struct {
 	Key           []byte // device key (32 bytes) for Git tokens
 	ChatStream    ChatStreamFunc
 	// ChatTools is the native provider tool-calling hook (C12).
-	// Nil in production: no provider wires it yet (see ToolChatFunc),
-	// so execWrite uses the structured tool-call loop instead.
+	// The API layer wires it to Engine.Chat (see SetAgent); tests
+	// may pass a fake. Nil only when the caller never sets it,
+	// in which case execWrite uses the structured tool-call loop.
 	ChatTools ToolChatFunc
 	// GitAPIBase overrides the API base per host (tests point it at
 	// a local server; empty in production).
@@ -480,16 +482,19 @@ func fetchContext(run *Run) string {
 
 // execWrite runs the write step with real tool calling (C12).
 // When a native ChatTools hook is wired, the provider's own
-// tool_calls loop drives the tools (ToolMode "native"). Otherwise
-// the structured loop runs: the model is given the tool schemas
-// and answers with ```toolcall fences; each call is executed for
-// real, its result fed back, and the loop repeats until the model
-// stops calling tools (ToolMode "structured"). When the model
-// calls no tool at all, the old fenced-code parser runs as an
-// honest fallback (ToolMode "fallback_fenced", recorded on the run
-// and in the result note). Usage from every model call is summed
-// onto the run (C16); a call the transport already recorded is
-// never recorded again (see recordAgentUsage at Execute time).
+// tool_calls loop drives the tools (ToolMode "native", claimed
+// only when at least one native call actually ran). When no
+// candidate supports native tool calling (ErrToolsUnsupported,
+// and no native call ran yet), the structured loop runs instead:
+// the model is given the tool schemas and answers with
+// ```toolcall fences; each call is executed for real, its result
+// fed back, and the loop repeats until the model stops calling
+// tools (ToolMode "structured"). When the model calls no tool at
+// all, the old fenced-code parser runs as an honest fallback
+// (ToolMode "fallback_fenced", recorded on the run and in the
+// result note). Usage from every model call is summed onto the
+// run (C16); a call the transport already recorded is never
+// recorded again (see recordAgentUsage at Execute time).
 func (s *Service) execWrite(ctx context.Context, run *Run, draft *strings.Builder, modelErr *error, emit func(Event)) (string, bool, bool) {
 	if len(run.Files) > 0 {
 		return fmt.Sprintf("%d file sudah ditulis", len(run.Files)), false, false
@@ -517,16 +522,44 @@ func (s *Service) execWrite(ctx context.Context, run *Run, draft *strings.Builde
 	var finalText strings.Builder
 	var err error
 	if s.ChatTools != nil {
+		// Native provider tool calling (C12): the tools go to
+		// the model in the provider's own format (OpenAI
+		// function tools, Anthropic tools) — no ```toolcall
+		// fences in the prompt. The hook executes each native
+		// tool call for real and feeds the result back.
+		// Counting wrapper: ToolCalls counts executed native
+		// calls, so ToolMode "native" is only claimed when at
+		// least one native call actually ran.
+		toolCallsBefore := run.ToolCalls
+		countingExecute := func(call ToolCall) (string, error) {
+			run.ToolCalls++
+			return execute(call)
+		}
 		var res ChatResult
-		res, err = s.ChatTools(ctx, run.Model, appendToolsToMessages(messages), AgentTools(), execute, func(chunk string) error {
+		res, err = s.ChatTools(ctx, run.Model, messages, AgentTools(), countingExecute, func(chunk string) error {
 			finalText.WriteString(chunk)
 			return onText(chunk)
 		})
 		if err == nil {
 			run.Usage.Add(res.Usage)
 			run.Usage.LatencyMs += res.LatencyMs
-			run.ToolMode = ToolModeNative
+			if run.ToolCalls > toolCallsBefore {
+				run.ToolMode = ToolModeNative
+			}
 			s.noteModelCall(ctx, run, res)
+		} else if errors.Is(err, providers.ErrToolsUnsupported) && run.ToolCalls == toolCallsBefore && s.ChatStream != nil {
+			// No candidate supports native tool calling (and
+			// no native call ran yet, so nothing can be
+			// double-executed): fall back to the structured
+			// loop honestly. ToolMode ends up "structured"
+			// or "fallback_fenced" — never "native".
+			var res2 ChatResult
+			res2, err = s.structuredToolLoop(ctx, run, messages, execute, onText, &finalText)
+			if err == nil {
+				run.Usage.Add(res2.Usage)
+				run.Usage.LatencyMs += res2.LatencyMs
+				s.noteModelCall(ctx, run, res2)
+			}
 		}
 	} else {
 		var res ChatResult
@@ -560,8 +593,9 @@ func (s *Service) execWrite(ctx context.Context, run *Run, draft *strings.Builde
 	}
 	// No tool wrote a file: fall back to the fenced-code parser
 	// and label it as fallback, honestly — unless the model did
-	// call tools (e.g. one that errored), in which case the run
-	// stays "structured" and only the file writing fell back.
+	// call tools (e.g. one that errored, or a native call that
+	// only read), in which case the run keeps its "structured"
+	// or "native" mode and only the file writing fell back.
 	if run.ToolMode == "" {
 		run.ToolMode = ToolModeFallbackFenced
 	}
@@ -598,16 +632,6 @@ func (s *Service) execWrite(ctx context.Context, run *Run, draft *strings.Builde
 		return "model tidak mengembalikan file; tidak ada file yang ditulis (tool mode: " + run.ToolMode + ")", false, false
 	}
 	return fmt.Sprintf("%d file ditulis (tool mode: %s)", written, run.ToolMode), false, false
-}
-
-// appendToolsToMessages returns messages with the tool schemas
-// appended to the system prompt (native-hook path).
-func appendToolsToMessages(messages []providers.Message) []providers.Message {
-	out := append([]providers.Message(nil), messages...)
-	if len(out) > 0 && out[0].Role == "system" {
-		out[0].Content += "\n\n" + toolPrompt()
-	}
-	return out
 }
 
 // structuredToolLoop runs the model <-> tool loop over ChatStream

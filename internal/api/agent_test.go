@@ -26,8 +26,12 @@ func testAgentServer(t *testing.T) *Server {
 	t.Cleanup(func() { database.Close() })
 	key := make([]byte, crypto.DeviceKeySize)
 	svc := agent.NewService(database, t.TempDir(), key)
-	// Fake model draft: one HTML file, so the run can complete
-	// without any upstream account.
+	// Fake model draft for the structured/fenced path: one HTML
+	// file, so a run can complete without any upstream account
+	// when the native adapter is unwired (ChatTools == nil).
+	// By default SetAgent wires the real native adapter
+	// (ChatTools), which takes precedence over this draft and
+	// drives the fake upstream's native tool_calls instead.
 	svc.ChatStream = func(ctx context.Context, model string, messages []providers.Message, onText func(string) error) (agent.ChatResult, error) {
 		if err := onText("```index.html\n<h1>hello agent</h1>\n```\nSelesai.\n"); err != nil {
 			return agent.ChatResult{}, err
@@ -61,8 +65,75 @@ func TestAgentDetect(t *testing.T) {
 	}
 }
 
+// TestAgentRunNativeToolCalling is the end-to-end native path:
+// the real agentChatTools adapter (wired by SetAgent) drives the
+// fake upstream's native tool_calls through Engine.Chat, executes
+// write_file for real, feeds the result back, and the run is
+// labelled "native".
+func TestAgentRunNativeToolCalling(t *testing.T) {
+	srv := testAgentServer(t)
+	// testAgentServer sets a fake ChatStream, but ChatTools is
+	// nil, so SetAgent wired the real native adapter: the run
+	// must go through it, not through the fake draft.
+	code, body := agentDo(t, srv, "POST", "/api/v3/agent/runs", `{"prompt":"buatkan website hello","model":"auto","chat_id":"chat-1","agent_mode":"auto"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create status = %d, body %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	code, body = agentDo(t, srv, "POST", "/api/v3/agent/runs/"+id+"/permission", `{"allow":true,"scope":"execute"}`)
+	if code != http.StatusOK || body["status"] != "approved" {
+		t.Fatalf("permission = %d %v", code, body)
+	}
+	rec := doReq(t, srv, "127.0.0.1:1234", "POST", "/api/v3/agent/runs/"+id+"/execute", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("execute SSE status = %d: %s", rec.Code, rec.Body.String())
+	}
+	sse := rec.Body.String()
+	for _, want := range []string{`"type":"file"`, `"type":"done"`, "index.html"} {
+		if !strings.Contains(sse, want) {
+			t.Fatalf("SSE missing %s:\n%s", want, sse)
+		}
+	}
+	code, body = agentDo(t, srv, "GET", "/api/v3/agent/runs/"+id, "")
+	if code != http.StatusOK || body["status"] != "completed" {
+		t.Fatalf("get run = %d %v", code, body)
+	}
+	if body["tool_mode"] != "native" {
+		t.Fatalf("tool_mode = %v, want native", body["tool_mode"])
+	}
+	if body["tool_calls"] != float64(1) {
+		t.Fatalf("tool_calls = %v, want 1", body["tool_calls"])
+	}
+	if !strings.Contains(body["result"].(string), "native") {
+		t.Fatalf("result %q does not label the native mode", body["result"])
+	}
+	rec = doReq(t, srv, "127.0.0.1:1234", "GET", "/api/v3/agent/runs/"+id+"/preview?path=index.html", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "native e2e") {
+		t.Fatalf("preview = %d %q, want the native-tool-written file", rec.Code, rec.Body.String())
+	}
+	// The second Engine.Chat round carried the tool result back
+	// to the model as a tool message answering call_1.
+	be := testFakeBackends["fake"]
+	foundTool := false
+	for _, m := range be.lastMessages {
+		if m.Role == "tool" && m.ToolCallID == "call_1" && strings.Contains(m.Content, "wrote index.html") {
+			foundTool = true
+		}
+		if m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].Name == "write_file" {
+			// The assistant turn that made the call rode along.
+		}
+	}
+	if !foundTool {
+		t.Fatalf("last model messages = %+v, want a tool message answering call_1", be.lastMessages)
+	}
+}
+
 func TestAgentRunFullFlow(t *testing.T) {
 	srv := testAgentServer(t)
+	// This flow test covers the structured/fenced path: unwire
+	// the native adapter so the fake ChatStream draft drives the
+	// run (the native path has its own test below).
+	srv.Agent.ChatTools = nil
 	// 1. Create run: plan, awaiting permission, nothing executed.
 	code, body := agentDo(t, srv, "POST", "/api/v3/agent/runs", `{"prompt":"buatkan website hello","model":"auto","chat_id":"chat-1","agent_mode":"auto"}`)
 	if code != http.StatusCreated {

@@ -18,9 +18,12 @@
 //     commands; push needs a second, explicit push permission.
 //  4. Execute: the model drives real tools (read_file, write_file,
 //     run_command, fetch_page, git — see tools.go) through the
-//     structured tool-call loop, or the provider's native
-//     tool_calls when a ChatTools hook is wired (none is, yet —
-//     see ToolChatFunc); when the model calls no tool, the old
+//     provider's native tool_calls when a ChatTools hook is wired
+//     (the API layer wires Engine.Chat with the provider's native
+//     format; a provider without one reports ErrToolsUnsupported
+//     and the structured tool-call loop takes over, labelled
+//     honestly), or through the structured loop when no native
+//     hook is set. When the model calls no tool, the old
 //     fenced-code parser runs as a labelled fallback. Only
 //     validated files are written, only inside the run's workspace,
 //     only through an allowlisted command runner. Tool outputs are
@@ -191,7 +194,8 @@ type Run struct {
 	// (provider tool_calls, see ChatTools), "structured" (tool-call
 	// JSON fences over the text channel, see tools.go), or
 	// "fallback_fenced" (no tool calls: fenced file blocks only).
-	// It is never "native" while no provider wires ChatTools.
+	// "native" is only ever set when at least one native tool
+	// call actually ran (see execWrite).
 	ToolMode string
 	// ToolCalls counts executed tool calls in this run.
 	ToolCalls int
@@ -268,13 +272,13 @@ type ChatStreamFunc func(ctx context.Context, model string, messages []providers
 // a ChatStreamFunc variant that receives the tool definitions and
 // drives the provider's own tool_calls loop itself, calling execute
 // for each tool call the model makes and returning the model's final
-// text. No provider wires this yet — providers.ChatRequest has no
-// tools field and the OpenAI-compatible client never sends a tools
-// parameter (both outside this slice's owned files) — so Service
-// leaves ChatTools nil and execWrite uses the structured tool-call
-// loop over ChatStream instead, reporting ToolMode "structured" (or
-// "fallback_fenced"). When a provider later implements this hook,
-// runs through it report ToolMode "native".
+// text. The API layer wires it to Engine.Chat (non-streaming,
+// providers.ChatRequest.Tools): OpenAI-compatible providers send
+// function tools, Anthropic sends its own tools format, Gemini
+// goes through its OpenAI-compatible endpoint. A provider with no
+// native format makes the hook fail with
+// providers.ErrToolsUnsupported, and execWrite then falls back to
+// the structured loop instead of claiming "native".
 type ToolChatFunc func(ctx context.Context, model string, messages []providers.Message, tools []ToolDef, execute func(ToolCall) (string, error), onText func(string) error) (ChatResult, error)
 
 func (r *Run) toDB() db.AgentRun {

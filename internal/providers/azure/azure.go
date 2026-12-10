@@ -119,13 +119,53 @@ type chatBody struct {
 	Temperature *float64            `json:"temperature,omitempty"`
 	MaxTokens   *int                `json:"max_tokens,omitempty"`
 	Stream      bool                `json:"stream"`
+	// Tools carries the native function tools: Azure OpenAI speaks
+	// the same chat-completions wire format as OpenAI.
+	Tools      []wireTool `json:"tools,omitempty"`
+	ToolChoice string     `json:"tool_choice,omitempty"`
+}
+
+// wireTool is one native function tool in the OpenAI wire format.
+type wireTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string         `json:"name"`
+		Description string         `json:"description,omitempty"`
+		Parameters  map[string]any `json:"parameters,omitempty"`
+	} `json:"function"`
+}
+
+// wireTools converts Meguri tool definitions to the OpenAI wire
+// format (function tools, tool_choice "auto").
+func wireTools(tools []providers.ToolDef) ([]wireTool, string) {
+	if len(tools) == 0 {
+		return nil, ""
+	}
+	out := make([]wireTool, 0, len(tools))
+	for _, t := range tools {
+		var wt wireTool
+		wt.Type = "function"
+		wt.Function.Name = t.Name
+		wt.Function.Description = t.Description
+		wt.Function.Parameters = t.Parameters
+		out = append(out, wt)
+	}
+	return out, "auto"
 }
 
 type chatResponse struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls,omitempty"`
 		} `json:"message"`
 	} `json:"choices"`
 	Usage struct {
@@ -152,6 +192,9 @@ type streamChunk struct {
 
 // Chat performs one non-streaming chat completion. The model name is
 // the deployment name; the request model field is sent as-is.
+// With req.Tools set, the tools are sent natively (Azure OpenAI
+// speaks the same chat-completions wire format as OpenAI) and the
+// model's tool_calls come back in ChatResponse.ToolCalls.
 func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
 	if err := c.requireBaseURL(); err != nil {
 		return providers.ChatResponse{}, err
@@ -160,7 +203,8 @@ func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers
 	if err != nil {
 		return providers.ChatResponse{}, err
 	}
-	body := chatBody{Model: req.Model, Messages: req.Messages, Temperature: req.Temperature, MaxTokens: req.MaxTokens}
+	tools, toolChoice := wireTools(req.Tools)
+	body := chatBody{Model: req.Model, Messages: req.Messages, Temperature: req.Temperature, MaxTokens: req.MaxTokens, Tools: tools, ToolChoice: toolChoice}
 	resp, err := c.http.PostJSON(ctx, c.chatURL(false), headers, body)
 	if err != nil {
 		return providers.ChatResponse{}, err
@@ -170,13 +214,24 @@ func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers
 		return providers.ChatResponse{}, err
 	}
 	content := ""
+	var toolCalls []providers.ToolCall
 	if len(out.Choices) > 0 {
 		content = out.Choices[0].Message.Content
+		for i, tc := range out.Choices[0].Message.ToolCalls {
+			id := tc.ID
+			if id == "" {
+				// A tool call without an id cannot be answered:
+				// synthesize a stable one instead of dropping it.
+				id = fmt.Sprintf("call_%d", i)
+			}
+			toolCalls = append(toolCalls, providers.ToolCall{ID: id, Name: tc.Function.Name, Arguments: tc.Function.Arguments})
+		}
 	}
 	return providers.ChatResponse{
-		Model:    out.Model,
-		Content:  content,
-		Provider: "azure",
+		Model:     out.Model,
+		Content:   content,
+		ToolCalls: toolCalls,
+		Provider:  "azure",
 		Usage: providers.Usage{
 			PromptTokens:     out.Usage.PromptTokens,
 			CompletionTokens: out.Usage.CompletionTokens,
@@ -187,6 +242,9 @@ func (c *Client) Chat(ctx context.Context, req providers.ChatRequest) (providers
 
 // ChatStream performs a streaming chat completion.
 func (c *Client) ChatStream(ctx context.Context, req providers.ChatRequest, fn func(providers.StreamChunk) error) error {
+	if len(req.Tools) > 0 {
+		return providers.ErrToolsUnsupported
+	}
 	if err := c.requireBaseURL(); err != nil {
 		return err
 	}

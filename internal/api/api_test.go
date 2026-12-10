@@ -31,10 +31,37 @@ type fakeBackend struct {
 	// tests can prove what reached the model (attachment context,
 	// image parts). Tests run sequentially; no mutex needed.
 	lastMessages []providers.Message
+	// toolRounds counts Chat calls that carried native tools, so
+	// the agent native-tool test can script a tool_call round
+	// followed by a final-text round.
+	toolRounds int
 }
 
 func (f *fakeBackend) Chat(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
 	f.lastMessages = req.Messages
+	if len(req.Tools) > 0 {
+		f.toolRounds++
+		if f.toolRounds == 1 {
+			// Round 1: the model makes a native tool call.
+			return providers.ChatResponse{
+				Model:   req.Model,
+				Content: "writing the file",
+				ToolCalls: []providers.ToolCall{{
+					ID: "call_1", Name: "write_file",
+					Arguments: `{"path":"index.html","content":"<h1>native e2e</h1>\n"}`,
+				}},
+				Usage:    providers.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+				Provider: "fake",
+			}, nil
+		}
+		// Round 2 (tool result fed back): final text, no more calls.
+		return providers.ChatResponse{
+			Model:    req.Model,
+			Content:  "Selesai.",
+			Usage:    providers.Usage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15},
+			Provider: "fake",
+		}, nil
+	}
 	return providers.ChatResponse{
 		Model:    req.Model,
 		Content:  "ok from " + req.Model,

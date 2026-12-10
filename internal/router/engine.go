@@ -262,6 +262,15 @@ func (e *Engine) run(ctx context.Context, candidates []Candidate, req providers.
 			result.FallbackModel = cand.Fallback
 			return result, nil
 		}
+		// A provider that cannot do native tool calling is not a
+		// failure of the request: try the next candidate, which
+		// may support tools. The last such error is returned when
+		// no candidate supports tools (and Agent Mode then falls
+		// back to the structured loop, labelled honestly). No
+		// failure usage event is recorded for a capability miss.
+		if providers.IsToolsUnsupported(err) {
+			continue
+		}
 		e.recordFailure(ctx, cand, try.Latency, err)
 		if !providers.IsRetryable(err) {
 			return result, fmt.Errorf("router: %s: %w", prov.ID(), err)
