@@ -3,6 +3,8 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -263,5 +265,108 @@ func TestStoreCorruptFile(t *testing.T) {
 	}
 	if _, err := New(path); err == nil {
 		t.Fatal("expected error for a corrupt store file")
+	}
+}
+
+func TestMintMuseKey(t *testing.T) {
+	var gotAuth, gotVersion, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotVersion = r.Header.Get("x-api-version")
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"api_key":"LLM|test-key-123"}`)
+	}))
+	defer srv.Close()
+	key, err := MintMuseKey(context.Background(), srv.Client(), srv.URL, "identity-abc")
+	if err != nil {
+		t.Fatalf("MintMuseKey: %v", err)
+	}
+	if key != "LLM|test-key-123" {
+		t.Fatalf("key = %q", key)
+	}
+	if gotAuth != "Bearer identity-abc" {
+		t.Fatalf("Authorization = %q, want Bearer identity-abc", gotAuth)
+	}
+	if gotVersion != "1.0.0" {
+		t.Fatalf("x-api-version = %q, want 1.0.0", gotVersion)
+	}
+	if gotBody != "{}" {
+		t.Fatalf("body = %q, want {}", gotBody)
+	}
+}
+
+func TestMintMuseKeyRejectedIdentityIsInvalidGrant(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":"unauthorized"}`)
+	}))
+	defer srv.Close()
+	_, err := MintMuseKey(context.Background(), srv.Client(), srv.URL, "dead-identity")
+	if err == nil || !IsInvalidGrant(err) {
+		t.Fatalf("err = %v, want an invalid_grant error (sign in again, not a retry)", err)
+	}
+}
+
+func TestRefreshMintsMuseKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer identity-xyz" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"api_key":"LLM|minted-2"}`)
+	}))
+	defer srv.Close()
+	tc := &TokenClient{MintKeyURL: srv.URL, ClientID: MetaClientID, HTTP: srv.Client()}
+	resp, err := tc.Refresh(context.Background(), "identity-xyz")
+	if err != nil {
+		t.Fatalf("Refresh (mint): %v", err)
+	}
+	if resp.AccessToken != "LLM|minted-2" {
+		t.Fatalf("access token = %q, want the minted key", resp.AccessToken)
+	}
+	if resp.ExpiresIn != int(MuseMintedKeyLifetime/time.Second) {
+		t.Fatalf("expires_in = %d, want %d (23h)", resp.ExpiresIn, int(MuseMintedKeyLifetime/time.Second))
+	}
+}
+
+func TestOpenRouterAuthURLAndExchange(t *testing.T) {
+	pkce := PKCE{Verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", Challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", State: "s"}
+	u, err := url.Parse(OpenRouterAuthURL("http://localhost:8080/oauth/callback", pkce))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if u.Host != "openrouter.ai" || u.Path != "/auth" {
+		t.Fatalf("auth URL = %q, want openrouter.ai/auth", u.String())
+	}
+	if q.Get("callback_url") != "http://localhost:8080/oauth/callback" || q.Get("code_challenge") != pkce.Challenge || q.Get("code_challenge_method") != "S256" {
+		t.Fatalf("openrouter auth URL params = %v", q)
+	}
+	if q.Get("client_id") != "" || q.Get("state") != "" {
+		t.Fatalf("openrouter auth URL must carry no client_id/state: %v", q)
+	}
+
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", r.Header.Get("Content-Type"))
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"key":"sk-or-test-key"}`)
+	}))
+	defer srv.Close()
+	key, err := ExchangeOpenRouterCode(context.Background(), srv.Client(), srv.URL, "auth-code-1", pkce.Verifier)
+	if err != nil {
+		t.Fatalf("ExchangeOpenRouterCode: %v", err)
+	}
+	if key != "sk-or-test-key" {
+		t.Fatalf("key = %q", key)
+	}
+	if got["code"] != "auth-code-1" || got["code_verifier"] != pkce.Verifier || got["code_challenge_method"] != "S256" {
+		t.Fatalf("exchange body = %v", got)
 	}
 }

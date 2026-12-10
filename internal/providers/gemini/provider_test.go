@@ -110,3 +110,29 @@ func TestQuotaSource(t *testing.T) {
 		t.Fatal("HasQuotaEndpoint true with empty endpoint")
 	}
 }
+
+func TestChatUsesOAuthTokenFn(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"model":"gemini-2.5-flash","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	defer srv.Close()
+	// An OAuth account is built with TokenFn and no API key: the
+	// client must send the fresh OAuth token as Bearer, or every
+	// chat fails with "no API key configured".
+	p := New(providers.Config{BaseURL: srv.URL, TokenFn: func(ctx context.Context) (string, error) { return "oauth-tok-1", nil }})
+	resp, err := p.Chat(context.Background(), providers.ChatRequest{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("resp = %+v, want ok", resp)
+	}
+	if gotAuth != "Bearer oauth-tok-1" {
+		t.Fatalf("Authorization = %q, want Bearer oauth-tok-1 (the OAuth token was ignored)", gotAuth)
+	}
+}

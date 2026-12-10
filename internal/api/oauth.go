@@ -3,18 +3,24 @@
 // RFC 8628 device flow (start / poll / QR), wired to
 // accounts.AddOAuth so a completed login becomes a real account.
 //
-// Providers with a real flow (verified 2026-12-09). The ids below
+// Providers with a real flow (verified 2026-12-09/10). The ids below
 // are the registry ids (what the dashboard sends): "claudecode",
 // "githubmodels" and "amazonq" have no hyphen — the hyphenated
 // forms are only meguri.yaml config names, never API ids.
 //   - claudecode: browser PKCE, Anthropic's public Claude Code
 //     client (same client the CLI uses).
 //   - gemini: browser PKCE, Google, BYO OAuth client id from
-//     meguri.yaml (gemini.oauth_client_id).
+//     meguri.yaml (gemini.oauth_client_id) OR from the dashboard
+//     (Add Account > OAuth > Google OAuth setup, stored encrypted
+//     in SQLite — no yaml edit needed). The token is for the
+//     public Gemini API (generativelanguage.googleapis.com), which
+//     is what Meguri's gemini provider calls. The Gemini CLI's own
+//     public client is deliberately NOT used: its tokens entitle
+//     only the Cloud Code Assist API, and wiring it in would log
+//     in fine and then 403 on every chat (see internal/oauth).
 //   - githubmodels: device flow, BYO GitHub OAuth App client id
-//     (meguri.yaml provider named "github-models",
-//     github-models.oauth_client_id — the config name keeps its
-//     hyphen; the registry id does not).
+//     (meguri.yaml provider named "github-models", or the
+//     dashboard GitHub OAuth setup).
 //   - qwen: device flow + PKCE, the qwen-code CLI's public client.
 //     Qwen's free OAuth tier was discontinued 2026-04-15: the login
 //     still works, but free quota is gone (honest note in the
@@ -24,6 +30,18 @@
 //     persisted, so this login has no refresh: when the token
 //     expires Meguri asks for a fresh sign-in (honest note in the
 //     start response).
+//   - muse: device flow via Meta (auth.meta.com, public client
+//     1031625952748946, live-probed 2026-12-10), then the identity
+//     token mints a ~24h LLM|... chat key from
+//     api.meta.ai/muse-code/key. Refresh = mint again with the
+//     stored identity token; a rejected mint means sign in again.
+//     Unofficial and undocumented (Risk Notice on the provider and
+//     at login start); use a spare Meta account.
+//   - openrouter: browser PKCE, the documented official flow (no
+//     client registration, no secret). The callback carries only
+//     ?code= (no state), so the pending login is keyed by provider
+//     instead of state; the exchange returns a long-lived API key,
+//     stored as an API-key account (nothing to refresh).
 //
 // Every other provider answers with an honest error: API-key-only
 // providers say so (B09: providers without a wired flow have no
@@ -33,9 +51,9 @@
 // only allow-lists localhost:1455/auth/callback and its tokens
 // target chatgpt.com/backend-api/codex, neither of which Meguri's
 // generic /oauth/callback + api.openai.com backend can serve.
-// Muse/Meta was not wired either: Meta publishes no public OAuth
-// flow for third-party routers. The 5 wired flows are the only
-// OAuth in Meguri; everything else is API Key only.
+// Antigravity is disabled by design (Google ToS / ban risk) and
+// is never wired. The 7 wired flows are the only OAuth in Meguri;
+// everything else is API Key only.
 // The PKCE verifier and device code never leave the server; the
 // state in the URL guards the callback against CSRF; both stores
 // expire after 10 minutes (or the provider's own expiry).
@@ -67,18 +85,21 @@ import (
 // GoogleUserinfoURL are test overrides (nil/"" means the real
 // endpoints).
 type OAuthFlowConfig struct {
-	GoogleClientID    string
-	GitHubClientID    string
-	RedirectBase      string // e.g. http://localhost:8080
-	HTTP              *http.Client
-	GitHubUserURL     string
-	GoogleUserinfoURL string
+	GoogleClientID     string
+	GoogleClientSecret string
+	GitHubClientID     string
+	RedirectBase       string // e.g. http://localhost:8080
+	HTTP               *http.Client
+	GitHubUserURL      string
+	GoogleUserinfoURL  string
 	// TokenURLs / DeviceCodeURLs override per-provider endpoints
 	// (tests only: the fake OAuth server). SSOOIDCBase overrides
-	// the AWS SSO OIDC portal base (tests only).
+	// the AWS SSO OIDC portal base (tests only). MuseKeyURL
+	// overrides the Meta key-mint endpoint (tests only).
 	TokenURLs      map[string]string
 	DeviceCodeURLs map[string]string
 	SSOOIDCBase    string
+	MuseKeyURL     string
 }
 
 func (c *OAuthFlowConfig) httpClient() *http.Client {
@@ -135,6 +156,15 @@ func (c *OAuthFlowConfig) deviceCodeURL(providerID, def string) string {
 	return def
 }
 
+// museKeyURL resolves the Meta key-mint endpoint: test override
+// first, then the real muse-code key endpoint.
+func (c *OAuthFlowConfig) museKeyURL() string {
+	if c != nil && strings.TrimSpace(c.MuseKeyURL) != "" {
+		return strings.TrimSpace(c.MuseKeyURL)
+	}
+	return oauth.MetaKeyURL
+}
+
 // ssoOIDCBase resolves the AWS SSO OIDC API base: test override
 // first, then the real OIDC API for the default region.
 func (c *OAuthFlowConfig) ssoOIDCBase() string {
@@ -159,6 +189,10 @@ const (
 // oauthFlow is one provider's login flow. clientID is a fixed public
 // client id; clientIDFrom names the meguri.yaml provider whose
 // oauth_client_id supplies a BYO client id ("google" or "github").
+// keyExchange means the token exchange returns a long-lived API key
+// instead of OAuth tokens (OpenRouter): the account is stored as an
+// API-key account, and the callback carries no state, so the pending
+// login is keyed by provider instead of state.
 type oauthFlow struct {
 	kind          oauthFlowKind
 	authorizeURL  string
@@ -170,6 +204,7 @@ type oauthFlow struct {
 	pkce          bool // device flow with PKCE (Qwen)
 	sso           bool // AWS SSO OIDC device flow (Amazon Q)
 	refreshable   bool
+	keyExchange   bool // browser flow whose exchange yields an API key
 	// userAgent overrides the User-Agent header on the flow's
 	// OAuth requests when non-empty (Qwen's WAF blocks Go's
 	// default UA; the qwen-code CLI sends undici's "node").
@@ -188,12 +223,16 @@ func oauthFlowFor(providerID string) (*oauthFlow, bool) {
 		return &oauthFlow{kind: oauthDevice, deviceCodeURL: oauth.QwenDeviceCodeURL, tokenURL: oauth.QwenTokenURL, clientID: oauth.QwenClientID, scope: oauth.QwenScope, pkce: true, refreshable: true, userAgent: "node"}, true
 	case "amazonq":
 		return &oauthFlow{kind: oauthDevice, deviceCodeURL: oauth.SSOOIDCBase(oauth.SSORegion) + "/device_authorization", tokenURL: oauth.SSOOIDCBase(oauth.SSORegion) + "/token", sso: true, refreshable: false}, true
+	case "muse":
+		return &oauthFlow{kind: oauthDevice, deviceCodeURL: oauth.MetaDeviceCodeURL, tokenURL: oauth.MetaDeviceTokenURL, clientID: oauth.MetaClientID, refreshable: false}, true
+	case "openrouter":
+		return &oauthFlow{kind: oauthBrowser, authorizeURL: oauth.OpenRouterAuthorizeURL, tokenURL: oauth.OpenRouterKeysURL, refreshable: false, keyExchange: true}, true
 	}
 	return nil, false
 }
 
 // oauthWired reports whether a provider has a real wired OAuth flow
-// (B09): the 5 flows in oauthFlowFor. The providers list exposes
+// (B09): the 7 flows in oauthFlowFor. The providers list exposes
 // this so the UI shows an OAuth tab only where a login can actually
 // start; every other provider is API Key only.
 func oauthWired(providerID string) bool {
@@ -202,22 +241,47 @@ func oauthWired(providerID string) bool {
 }
 
 // oauthClientID resolves the flow's client id: fixed public id, or
-// the BYO id from the flow config. The second return is the setup
-// error when a BYO id is missing.
-func (s *Server) oauthClientID(f *oauthFlow) (string, error) {
+// the BYO id from meguri.yaml (OAuthCfg) or from the dashboard
+// setup stored in SQLite (accounts service). The second return is
+// the setup error when a BYO id is missing — written as steps the
+// user can actually follow (dashboard setup first, yaml second),
+// not a bare "not configured".
+func (s *Server) oauthClientID(ctx context.Context, f *oauthFlow) (string, error) {
 	switch f.clientIDFrom {
 	case "google":
-		if s.OAuthCfg == nil || strings.TrimSpace(s.OAuthCfg.GoogleClientID) == "" {
-			return "", fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (register a Google OAuth client of type Desktop app, then add http://localhost:<port>/oauth/callback as an authorized redirect URI)")
+		if s.OAuthCfg != nil && strings.TrimSpace(s.OAuthCfg.GoogleClientID) != "" {
+			return s.OAuthCfg.GoogleClientID, nil
 		}
-		return s.OAuthCfg.GoogleClientID, nil
+		if cfg, err := s.Accounts.GetOAuthClientConfig(ctx, "gemini"); err == nil && cfg.Configured {
+			return cfg.ClientID, nil
+		}
+		return "", fmt.Errorf("Gemini OAuth is not set up yet. Set it up in Add Account > OAuth > Google OAuth setup (no meguri.yaml edit needed): 1) in Google Cloud Console, create a project and enable the Generative Language API; 2) create an OAuth client of type Desktop app and add %s as an authorized redirect URI; 3) paste the client ID (and secret) in the setup form. Or add oauth_client_id to the gemini provider in meguri.yaml", s.OAuthCfg.redirectURI())
 	case "github":
-		if s.OAuthCfg == nil || strings.TrimSpace(s.OAuthCfg.GitHubClientID) == "" {
-			return "", fmt.Errorf("GitHub Models OAuth is not set up yet: add oauth_client_id to the github-models provider in meguri.yaml (create a GitHub OAuth App and copy its Client ID)")
+		if s.OAuthCfg != nil && strings.TrimSpace(s.OAuthCfg.GitHubClientID) != "" {
+			return s.OAuthCfg.GitHubClientID, nil
 		}
-		return s.OAuthCfg.GitHubClientID, nil
+		if cfg, err := s.Accounts.GetOAuthClientConfig(ctx, "githubmodels"); err == nil && cfg.Configured {
+			return cfg.ClientID, nil
+		}
+		return "", fmt.Errorf("GitHub Models OAuth is not set up yet. Set it up in Add Account > OAuth > GitHub OAuth setup (no meguri.yaml edit needed): create a GitHub OAuth App, copy its Client ID, and paste it in the setup form. Or add oauth_client_id to the github-models provider in meguri.yaml")
 	}
 	return f.clientID, nil
+}
+
+// oauthClientSecret resolves a BYO client secret the same way:
+// yaml first, then the encrypted dashboard setup. "" means the
+// flow exchanges with PKCE alone (public clients).
+func (s *Server) oauthClientSecret(ctx context.Context, f *oauthFlow) string {
+	switch f.clientIDFrom {
+	case "google":
+		if s.OAuthCfg != nil && strings.TrimSpace(s.OAuthCfg.GoogleClientSecret) != "" {
+			return s.OAuthCfg.GoogleClientSecret
+		}
+		if secret, err := s.Accounts.OAuthClientSecret(ctx, "gemini"); err == nil {
+			return secret
+		}
+	}
+	return ""
 }
 
 // oauthProviderMeta returns the provider's display metadata
@@ -243,7 +307,13 @@ func oauthRiskNotice(providerID string, meta providers.Metadata, f *oauthFlow) s
 	if providerID == "qwen" {
 		parts = append(parts, "Qwen's free OAuth tier was discontinued 2026-04-15: this login still works, but free quota is gone.")
 	}
-	if !f.refreshable {
+	if providerID == "muse" {
+		parts = append(parts, "Meguri mints a fresh key automatically while your Meta sign-in lasts, and asks you to sign in again when it stops working.")
+	}
+	if providerID == "openrouter" {
+		parts = append(parts, "This login creates a long-lived OpenRouter API key on your account; revoke it in the OpenRouter dashboard any time. There is no token to refresh.")
+	}
+	if !f.refreshable && providerID != "muse" && providerID != "openrouter" {
 		parts = append(parts, "This login has no refresh token: when it expires, Meguri asks you to sign in again instead of failing silently.")
 	}
 	return strings.Join(parts, " ")
@@ -267,6 +337,7 @@ type deviceFlow struct {
 	tokenURL                string
 	userAgent               string
 	sso                     bool // AWS SSO OIDC JSON dialect (not form-encoded)
+	mintKey                 bool // Muse: mint a chat key from the identity token
 	verificationURIComplete string
 	interval                time.Duration
 	expiresAt               time.Time
@@ -275,11 +346,16 @@ type deviceFlow struct {
 type oauthFlowStore struct {
 	mu      sync.Mutex
 	browser map[string]*browserFlow
-	device  map[string]*deviceFlow
+	// browserByProvider keys a pending browser login by provider
+	// id, for flows whose callback carries no state (OpenRouter
+	// returns only ?code=): the GET /oauth/callback handler and
+	// the paste-code path look the login up here.
+	browserByProvider map[string]string
+	device            map[string]*deviceFlow
 }
 
 func newOAuthFlowStore() *oauthFlowStore {
-	return &oauthFlowStore{browser: map[string]*browserFlow{}, device: map[string]*deviceFlow{}}
+	return &oauthFlowStore{browser: map[string]*browserFlow{}, browserByProvider: map[string]string{}, device: map[string]*deviceFlow{}}
 }
 
 func (s *oauthFlowStore) sweep() {
@@ -287,6 +363,11 @@ func (s *oauthFlowStore) sweep() {
 	for k, v := range s.browser {
 		if now.After(v.expiresAt) {
 			delete(s.browser, k)
+		}
+	}
+	for p, state := range s.browserByProvider {
+		if _, ok := s.browser[state]; !ok {
+			delete(s.browserByProvider, p)
 		}
 	}
 	for k, v := range s.device {
@@ -321,11 +402,22 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	f, ok := oauthFlowFor(providerID)
 	if !ok {
 		meta := oauthProviderMeta(providerID)
-		if meta.OAuthLoginURL != "" {
-			writeError(w, http.StatusBadRequest, "oauth_not_configured", "no OAuth login is wired for "+providerID+" yet — open the provider's login page instead")
+		if meta.Disabled {
+			writeError(w, http.StatusBadRequest, "provider_disabled", providerID+" is disabled: "+meta.DisabledReason)
 			return
 		}
-		writeError(w, http.StatusBadRequest, "api_key_only", providerID+" only takes an API key — add one from the provider's API key tab")
+		if meta.OAuthLoginURL != "" {
+			writeError(w, http.StatusBadRequest, "oauth_not_configured", "no OAuth login is wired for "+providerID+" yet — the provider's login page is shown on its detail page, but Meguri cannot complete a login from it; use an API key instead")
+			return
+		}
+		msg := providerID + " only takes an API key — add one from the provider's API key tab"
+		switch providerID {
+		case "openai":
+			msg = "OpenAI only takes an API key. The Codex (ChatGPT) login is deliberately not wired: its public client only allows the localhost:1455 callback and its tokens target chatgpt.com/backend-api/codex, not Meguri"
+		case "groq":
+			msg = "Groq only takes an API key — Groq has no OAuth login for routers"
+		}
+		writeError(w, http.StatusBadRequest, "api_key_only", msg)
 		return
 	}
 	meta := oauthProviderMeta(providerID)
@@ -338,7 +430,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOAuthBrowserStart(w http.ResponseWriter, r *http.Request, providerID string, f *oauthFlow, meta providers.Metadata, risk string) {
-	clientID, err := s.oauthClientID(f)
+	clientID, err := s.oauthClientID(r.Context(), f)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "oauth_not_configured", err.Error())
 		return
@@ -355,6 +447,8 @@ func (s *Server) handleOAuthBrowserStart(w http.ResponseWriter, r *http.Request,
 		authURL = oauth.ClaudeCodeAuthURL(redirectURI, pkce)
 	case "gemini":
 		authURL = oauth.GoogleAuthURL(clientID, redirectURI, pkce)
+	case "openrouter":
+		authURL = oauth.OpenRouterAuthURL(redirectURI, pkce)
 	}
 	s.oauthFlows.mu.Lock()
 	s.oauthFlows.sweep()
@@ -362,12 +456,25 @@ func (s *Server) handleOAuthBrowserStart(w http.ResponseWriter, r *http.Request,
 		provider: providerID, verifier: pkce.Verifier,
 		redirectURI: redirectURI, expiresAt: time.Now().Add(10 * time.Minute),
 	}
+	if f.keyExchange {
+		// OpenRouter's callback carries no state, so the pending
+		// login is also keyed by provider id.
+		s.oauthFlows.browserByProvider[providerID] = pkce.State
+	}
 	s.oauthFlows.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authorize_url": authURL, "state": pkce.State,
 		"provider": providerID, "login_via": "browser",
 		"redirect_uri": redirectURI, "risk_notice": risk,
-	})
+	}
+	if f.keyExchange {
+		// The authorize page shows the code on screen when no
+		// callback is used; the dashboard offers the paste-code
+		// box for it (the callback URL is still sent, so a normal
+		// redirect back works too).
+		resp["paste_code"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // --- browser flow: callback + paste fallback ---
@@ -380,11 +487,48 @@ func (s *Server) exchangeBrowserCallback(ctx context.Context, code, state string
 	pending, ok := s.oauthFlows.browser[state]
 	if ok {
 		delete(s.oauthFlows.browser, state)
+		if f, ok := oauthFlowFor(pending.provider); ok && f.keyExchange {
+			delete(s.oauthFlows.browserByProvider, pending.provider)
+		}
 	}
 	s.oauthFlows.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("this login session is unknown or already used — start again from Add Account")
 	}
+	return s.exchangePendingBrowser(ctx, pending, code)
+}
+
+// exchangeBrowserCallbackByProvider completes a login for a flow
+// whose callback carries no state (OpenRouter returns only
+// ?code=): the pending login is looked up by provider id instead.
+// The pending login is single-use, like the state-keyed one.
+func (s *Server) exchangeBrowserCallbackByProvider(ctx context.Context, providerID, code string) (*accounts.Account, error) {
+	f, ok := oauthFlowFor(providerID)
+	if !ok || !f.keyExchange {
+		return nil, fmt.Errorf("provider %q has no stateless OAuth login — start again from Add Account", providerID)
+	}
+	s.oauthFlows.mu.Lock()
+	state, ok := s.oauthFlows.browserByProvider[providerID]
+	var pending *browserFlow
+	if ok {
+		pending, ok = s.oauthFlows.browser[state]
+		if ok {
+			delete(s.oauthFlows.browser, state)
+			delete(s.oauthFlows.browserByProvider, providerID)
+		}
+	}
+	s.oauthFlows.mu.Unlock()
+	if !ok || pending == nil {
+		return nil, fmt.Errorf("this login session is unknown or already used — start again from Add Account")
+	}
+	return s.exchangePendingBrowser(ctx, pending, code)
+}
+
+// exchangePendingBrowser swaps one pending browser login's code for
+// its credential and stores the account. Key-exchange flows
+// (OpenRouter) get an API key, stored as an API-key account; every
+// other browser flow gets OAuth tokens.
+func (s *Server) exchangePendingBrowser(ctx context.Context, pending *browserFlow, code string) (*accounts.Account, error) {
 	if time.Now().After(pending.expiresAt) {
 		return nil, fmt.Errorf("this login expired (10 minutes) — start again from Add Account")
 	}
@@ -392,11 +536,22 @@ func (s *Server) exchangeBrowserCallback(ctx context.Context, code, state string
 	if !ok {
 		return nil, fmt.Errorf("provider %q has no OAuth login", pending.provider)
 	}
-	clientID, err := s.oauthClientID(f)
+	if f.keyExchange {
+		key, err := oauth.ExchangeOpenRouterCode(ctx, s.OAuthCfg.httpClient(), s.OAuthCfg.tokenURL(pending.provider, f.tokenURL), code, pending.verifier)
+		if err != nil {
+			return nil, fmt.Errorf("openrouter key exchange failed: %w", err)
+		}
+		row := db.ProviderAccount{
+			ID: newID("oauth-" + pending.provider + "-"), ProviderID: pending.provider,
+			Name: "OpenRouter",
+		}
+		return s.Accounts.Add(ctx, row, key)
+	}
+	clientID, err := s.oauthClientID(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	tc := &oauth.TokenClient{TokenURL: s.OAuthCfg.tokenURL(pending.provider, f.tokenURL), ClientID: clientID, HTTP: s.OAuthCfg.httpClient()}
+	tc := &oauth.TokenClient{TokenURL: s.OAuthCfg.tokenURL(pending.provider, f.tokenURL), ClientID: clientID, ClientSecret: s.oauthClientSecret(ctx, f), HTTP: s.OAuthCfg.httpClient()}
 	resp, err := tc.ExchangeCode(ctx, code, pending.verifier, pending.redirectURI)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
@@ -437,6 +592,10 @@ func (s *Server) completeOAuthLogin(ctx context.Context, providerID, accessToken
 		name = "Qwen"
 	case "amazonq":
 		name = "Amazon Q (Builder ID)"
+	case "muse":
+		name = "Muse AI (Meta Account)"
+	case "openrouter":
+		name = "OpenRouter"
 	}
 	expiresAt := time.Time{}
 	if expiresIn > 0 {
@@ -449,6 +608,85 @@ func (s *Server) completeOAuthLogin(ctx context.Context, providerID, accessToken
 	return s.Accounts.AddOAuth(ctx, row, accessToken, refreshToken, expiresAt)
 }
 
+// completeMuseLogin finishes a Muse device login: the identity
+// token mints the LLM|... chat key, which becomes the stored access
+// token (valid ~24h, treated as 23h), while the identity token is
+// stored as the refresh token so the auto-refresh can mint again.
+// A rejected mint means the Meta sign-in itself is dead.
+func (s *Server) completeMuseLogin(ctx context.Context, identityToken string) (*accounts.Account, error) {
+	key, err := oauth.MintMuseKey(ctx, s.OAuthCfg.httpClient(), s.OAuthCfg.museKeyURL(), identityToken)
+	if err != nil {
+		return nil, err
+	}
+	row := db.ProviderAccount{
+		ID: newID("oauth-muse-"), ProviderID: "muse",
+		Name: "Muse AI (Meta Account)",
+	}
+	return s.Accounts.AddOAuth(ctx, row, key, identityToken, time.Now().Add(oauth.MuseMintedKeyLifetime))
+}
+
+// --- BYO OAuth client setup (dashboard, no meguri.yaml edit) ---
+
+type oauthSetupRequest struct {
+	Provider     string `json:"provider"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// handleOAuthSetup stores a bring-your-own OAuth client (Gemini,
+// GitHub Models) from the dashboard: the client id in the clear
+// (it is public), the secret encrypted with the device key. It
+// also updates the in-memory flow config so the next login start
+// uses it without a restart.
+func (s *Server) handleOAuthSetup(w http.ResponseWriter, r *http.Request) {
+	var body oauthSetupRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return
+	}
+	providerID := strings.TrimSpace(body.Provider)
+	if !accounts.BYOAuthProviders[providerID] {
+		writeError(w, http.StatusBadRequest, "invalid_request", "provider "+providerID+" does not take a bring-your-own OAuth client")
+		return
+	}
+	if strings.TrimSpace(body.ClientID) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "client_id is required")
+		return
+	}
+	if err := s.Accounts.SetOAuthClientConfig(r.Context(), providerID, body.ClientID, body.ClientSecret); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if s.OAuthCfg == nil {
+		s.OAuthCfg = &OAuthFlowConfig{}
+	}
+	switch providerID {
+	case "gemini":
+		s.OAuthCfg.GoogleClientID = strings.TrimSpace(body.ClientID)
+		s.OAuthCfg.GoogleClientSecret = body.ClientSecret
+	case "githubmodels":
+		s.OAuthCfg.GitHubClientID = strings.TrimSpace(body.ClientID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": providerID, "configured": true})
+}
+
+// handleOAuthSetupGet reports whether a BYO OAuth client is stored
+// for a provider (and its public client id). The secret is never
+// returned.
+func (s *Server) handleOAuthSetupGet(w http.ResponseWriter, r *http.Request) {
+	providerID := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if !accounts.BYOAuthProviders[providerID] {
+		writeError(w, http.StatusBadRequest, "invalid_request", "provider "+providerID+" does not take a bring-your-own OAuth client")
+		return
+	}
+	cfg, err := s.Accounts.GetOAuthClientConfig(r.Context(), providerID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"provider": providerID, "configured": cfg.Configured, "client_id": cfg.ClientID})
+}
+
 type oauthCallbackRequest struct {
 	Provider    string `json:"provider"`
 	CallbackURL string `json:"callback_url"`
@@ -458,7 +696,9 @@ type oauthCallbackRequest struct {
 
 // handleOAuthCallback completes a login from a callback URL the
 // user pasted by hand (the fallback when the browser does not return
-// to localhost by itself) or from a direct code + state pair.
+// to localhost by itself), from a direct code + state pair, or from
+// a bare code + provider for flows whose callback carries no state
+// (OpenRouter: paste the code the authorize page shows).
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	var body oauthCallbackRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -470,15 +710,28 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		var err error
 		code, state, err = oauth.ParseCallbackURL(body.CallbackURL)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
+			// Stateless callbacks (OpenRouter) carry only ?code=.
+			if c, err2 := oauth.ParseCallbackCode(body.CallbackURL); err2 == nil {
+				code, state = c, ""
+			} else {
+				writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+				return
+			}
 		}
 	}
-	if code == "" || state == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "code and state are required (or a callback_url)")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "code is required (or a callback_url)")
 		return
 	}
-	acct, err := s.exchangeBrowserCallback(r.Context(), code, state)
+	var acct *accounts.Account
+	var err error
+	if state == "" {
+		// Stateless flow (OpenRouter): the provider names the
+		// pending login instead of a state.
+		acct, err = s.exchangeBrowserCallbackByProvider(r.Context(), strings.TrimSpace(body.Provider), code)
+	} else {
+		acct, err = s.exchangeBrowserCallback(r.Context(), code, state)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "oauth_error", err.Error())
 		return
@@ -497,11 +750,18 @@ func (s *Server) handleOAuthCallbackPage(w http.ResponseWriter, r *http.Request)
 	}
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
-	if code == "" || state == "" {
-		s.writeOAuthCallbackPage(w, false, "Nothing to connect", "This page needs a code and state from the provider. Close this tab and start again from Add Account.")
+	if code == "" {
+		s.writeOAuthCallbackPage(w, false, "Nothing to connect", "This page needs a code from the provider. Close this tab and start again from Add Account.")
 		return
 	}
-	acct, err := s.exchangeBrowserCallback(r.Context(), code, state)
+	var acct *accounts.Account
+	var err error
+	if state == "" {
+		// Stateless callback (OpenRouter returns only ?code=).
+		acct, err = s.exchangeBrowserCallbackByProvider(r.Context(), "openrouter", code)
+	} else {
+		acct, err = s.exchangeBrowserCallback(r.Context(), code, state)
+	}
 	if err != nil {
 		s.writeOAuthCallbackPage(w, false, "Could not finish the login", err.Error())
 		return
@@ -558,7 +818,7 @@ func (s *Server) handleOAuthDeviceStart(w http.ResponseWriter, r *http.Request, 
 		clientID, clientSecret = id, secret
 	} else {
 		var err error
-		clientID, err = s.oauthClientID(f)
+		clientID, err = s.oauthClientID(ctx, f)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "oauth_not_configured", err.Error())
 			return
@@ -581,7 +841,12 @@ func (s *Server) handleOAuthDeviceStart(w http.ResponseWriter, r *http.Request, 
 		form.Set("code_challenge_method", "S256")
 		form.Set("scope", f.scope)
 	default:
-		form.Set("scope", f.scope)
+		// No scope for flows that define none (Meta's device
+		// endpoint takes only client_id — an empty scope param
+		// is not sent).
+		if f.scope != "" {
+			form.Set("scope", f.scope)
+		}
 	}
 	var dc oauth.DeviceCodeResponse
 	var err error
@@ -591,6 +856,13 @@ func (s *Server) handleOAuthDeviceStart(w http.ResponseWriter, r *http.Request, 
 		dc, err = oauth.RequestDeviceCode(ctx, client, deviceCodeURL, form, f.userAgent)
 	}
 	if err != nil {
+		// GitHub answers 404 when the OAuth App client id does
+		// not exist: name the fix instead of echoing the bare
+		// upstream body (a mistyped id in the setup form).
+		if providerID == "githubmodels" && strings.Contains(err.Error(), "HTTP 404") {
+			writeError(w, http.StatusBadGateway, "oauth_error", "GitHub rejected the OAuth App client id (HTTP 404). Check the client id saved in Add Account > OAuth > GitHub OAuth setup — it must be the Client ID of a GitHub OAuth App you created.")
+			return
+		}
 		writeError(w, http.StatusBadGateway, "oauth_error", "device code request failed: "+err.Error())
 		return
 	}
@@ -613,6 +885,7 @@ func (s *Server) handleOAuthDeviceStart(w http.ResponseWriter, r *http.Request, 
 		provider: providerID, deviceCode: dc.DeviceCode,
 		clientID: clientID, clientSecret: clientSecret,
 		verifier: verifier, tokenURL: tokenURL, userAgent: f.userAgent, sso: f.sso,
+		mintKey:                 providerID == "muse",
 		verificationURIComplete: verifyURL,
 		interval:                interval, expiresAt: time.Now().Add(time.Duration(expiresIn) * time.Second),
 	}
@@ -666,10 +939,27 @@ func (s *Server) handleOAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case err == nil:
-		acct, err := s.completeOAuthLogin(r.Context(), df.provider, resp.AccessToken, resp.RefreshToken, resp.ExpiresIn)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "oauth_error", "login succeeded but the account could not be stored: "+err.Error())
-			return
+		var acct *accounts.Account
+		if df.mintKey {
+			// Muse: the device flow returns an identity token,
+			// not a chat credential — mint the LLM|... key now
+			// and store the identity token as the refresh token
+			// (refresh-mint reuses it until Meta rejects it).
+			acct, err = s.completeMuseLogin(r.Context(), resp.AccessToken)
+			if err != nil {
+				if oauth.IsInvalidGrant(err) {
+					writeError(w, http.StatusBadRequest, "oauth_error", "Meta rejected the sign-in while minting the chat key — sign in again from Add Account")
+					return
+				}
+				writeError(w, http.StatusBadGateway, "oauth_error", "login succeeded but the chat key could not be minted: "+err.Error())
+				return
+			}
+		} else {
+			acct, err = s.completeOAuthLogin(r.Context(), df.provider, resp.AccessToken, resp.RefreshToken, resp.ExpiresIn)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "oauth_error", "login succeeded but the account could not be stored: "+err.Error())
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "complete", "account": accountPublic(acct)})
 	case oauth.IsAuthorizationPending(err) || oauth.IsSlowDown(err):

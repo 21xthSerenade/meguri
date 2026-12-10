@@ -103,6 +103,13 @@ type ProviderConfig struct {
 	// empty means OAuth is unavailable for this provider). Claude Code
 	// needs none — it reuses Claude Code's public client id.
 	OAuthClientID string `yaml:"oauth_client_id"`
+	// OAuthClientSecret is the matching client secret (Gemini
+	// Desktop-app clients have one; it is sent on the token
+	// exchange and refresh alongside PKCE). Optional: the flow
+	// still works without it for public clients. The dashboard
+	// setup (Add Account > OAuth) stores the same value encrypted
+	// in SQLite and wins when the yaml value is empty.
+	OAuthClientSecret string `yaml:"oauth_client_secret"`
 }
 
 // RefreshInterval parses DiscoverRefresh: the default (6h) when empty,

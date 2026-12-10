@@ -327,8 +327,9 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	}
 	// OAuth auto-refresh: expired provider tokens refresh where the
 	// provider supports it (Claude Code + Gemini + Qwen have known
-	// token endpoints and public clients); every other provider
-	// reports an honest "log in again" through
+	// token endpoints and public clients; Muse re-mints its chat
+	// key from the stored Meta identity token); every other
+	// provider reports an honest "log in again" through
 	// accounts.ErrReauthRequired. The provider id here is the
 	// registry id ("claudecode", not the config name "claude-code").
 	accts.SetRefresher(func(ctx context.Context, providerID string) (*oauth.TokenClient, error) {
@@ -337,12 +338,24 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 			return &oauth.TokenClient{TokenURL: oauth.ClaudeCodeTokenURL, ClientID: oauth.ClaudeCodeClientID}, nil
 		case "gemini":
 			pc := cfg.ProviderByName("gemini")
-			if pc == nil || strings.TrimSpace(pc.OAuthClientID) == "" {
-				return nil, fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (see README)")
+			if pc != nil && strings.TrimSpace(pc.OAuthClientID) != "" {
+				return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: pc.OAuthClientID, ClientSecret: pc.OAuthClientSecret}, nil
 			}
-			return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: pc.OAuthClientID}, nil
+			// Dashboard-saved BYO client (Add Account > OAuth >
+			// Google OAuth setup) when meguri.yaml has none.
+			if byo, err := accts.GetOAuthClientConfig(ctx, "gemini"); err == nil && byo.Configured {
+				secret, _ := accts.OAuthClientSecret(ctx, "gemini")
+				return &oauth.TokenClient{TokenURL: oauth.GoogleTokenURL, ClientID: byo.ClientID, ClientSecret: secret}, nil
+			}
+			return nil, fmt.Errorf("Gemini OAuth is not set up yet: add oauth_client_id to the gemini provider in meguri.yaml (see README)")
 		case "qwen":
 			return &oauth.TokenClient{TokenURL: oauth.QwenTokenURL, ClientID: oauth.QwenClientID, UserAgent: "node"}, nil
+		case "muse":
+			// Refresh-mint: the stored "refresh token" is the Meta
+			// identity token; Refresh mints a fresh LLM|... key.
+			// A rejected mint surfaces as invalid_grant, so the
+			// account reports "log in again".
+			return &oauth.TokenClient{MintKeyURL: oauth.MetaKeyURL, ClientID: oauth.MetaClientID}, nil
 		default:
 			return nil, fmt.Errorf("provider %q has no known token endpoint for automatic refresh", providerID)
 		}
@@ -358,11 +371,26 @@ func runServe3(configPath, listen, dataDir string, allowLAN bool) {
 	oauthCfg := &api.OAuthFlowConfig{RedirectBase: "http://localhost:" + listenPort}
 	if pc := cfg.ProviderByName("gemini"); pc != nil {
 		oauthCfg.GoogleClientID = pc.OAuthClientID
+		oauthCfg.GoogleClientSecret = pc.OAuthClientSecret
+	}
+	// Dashboard-saved BYO clients (Add Account > OAuth setup, stored
+	// encrypted in SQLite) fill in where meguri.yaml has none, so a
+	// login set up from the dashboard survives a restart.
+	if byo, err := accts.GetOAuthClientConfig(context.Background(), "gemini"); err == nil && byo.Configured {
+		if oauthCfg.GoogleClientID == "" {
+			oauthCfg.GoogleClientID = byo.ClientID
+		}
+		if oauthCfg.GoogleClientSecret == "" {
+			oauthCfg.GoogleClientSecret, _ = accts.OAuthClientSecret(context.Background(), "gemini")
+		}
 	}
 	// "github-models" is the meguri.yaml provider name; the
 	// registry id the API uses is "githubmodels".
 	if pc := cfg.ProviderByName("github-models"); pc != nil {
 		oauthCfg.GitHubClientID = pc.OAuthClientID
+	}
+	if byo, err := accts.GetOAuthClientConfig(context.Background(), "githubmodels"); err == nil && byo.Configured && oauthCfg.GitHubClientID == "" {
+		oauthCfg.GitHubClientID = byo.ClientID
 	}
 	srv.SetOAuthFlowConfig(oauthCfg)
 	srv.SetAuth(authSvc)

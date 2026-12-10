@@ -110,3 +110,29 @@ func TestQuotaSource(t *testing.T) {
 		t.Fatal("HasQuotaEndpoint true with empty endpoint")
 	}
 }
+
+func TestChatUsesOAuthTokenFn(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"model":"muse-spark-1.3","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	defer srv.Close()
+	// A Meta Account login stores the minted LLM|... key as the
+	// OAuth access token: the client must send it as Bearer, or
+	// every chat fails with "no API key configured".
+	p := New(providers.Config{BaseURL: srv.URL, TokenFn: func(ctx context.Context) (string, error) { return "LLM|minted-1", nil }})
+	resp, err := p.Chat(context.Background(), providers.ChatRequest{
+		Messages: []providers.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("resp = %+v, want ok", resp)
+	}
+	if gotAuth != "Bearer LLM|minted-1" {
+		t.Fatalf("Authorization = %q, want Bearer LLM|minted-1 (the minted key was ignored)", gotAuth)
+	}
+}

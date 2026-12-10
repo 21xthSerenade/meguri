@@ -11,15 +11,16 @@ import "github.com/21xthSerenade/meguri/internal/providers"
 // until a BaseURL override is given.
 var liveEntries = []Entry{
 	{
-		ID:           "openrouter",
-		Name:         "OpenRouter",
-		Tier:         providers.TierCheap,
-		Auth:         providers.AuthAPIKey,
-		Capabilities: []providers.Capability{providers.CapChat},
-		Description:  "OpenRouter: one key for 200+ models from many providers. Official OAuth (PKCE) besides API key.",
-		PricingURL:   "https://openrouter.ai/models",
-		BaseURL:      "https://openrouter.ai/api/v1",
-		Kind:         KindOpenAI,
+		ID:            "openrouter",
+		Name:          "OpenRouter",
+		Tier:          providers.TierCheap,
+		Auth:          providers.AuthAPIKey,
+		Capabilities:  []providers.Capability{providers.CapChat},
+		Description:   "OpenRouter: one key for 200+ models from many providers. Official OAuth (PKCE) besides API key.",
+		PricingURL:    "https://openrouter.ai/models",
+		OAuthLoginURL: "https://openrouter.ai/auth",
+		BaseURL:       "https://openrouter.ai/api/v1",
+		Kind:          KindOpenAI,
 		StaticModels: []providers.ModelInfo{
 			chatModel("openrouter/auto", 0),
 			chatModel("deepseek/deepseek-chat", 0),

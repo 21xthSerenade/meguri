@@ -40,7 +40,7 @@ var mockupIDs = []string{
 	"anyscale", "runway", "elevenlabs", "midjourney",
 }
 
-// oauthIDs are the 5 providers with a REAL wired OAuth flow (B09).
+// oauthIDs are the 7 providers with a REAL wired OAuth flow (B09).
 // In the registry they are the entries with an OAuthLoginURL set
 // (claudecode carries the mockup's "Claude" OAuth). Every other
 // provider is API-key only: an OAuthLoginURL that only points at a
@@ -49,10 +49,11 @@ var mockupIDs = []string{
 // OpenAI/Codex was NOT wired on purpose: the Codex public client
 // only allow-lists localhost:1455/auth/callback and its tokens
 // target chatgpt.com/backend-api/codex, not Meguri's callback or
-// api.openai.com. Muse/Meta was not wired either: Meta publishes no
-// public OAuth flow for third-party routers.
+// api.openai.com. Muse/Meta IS wired now (device flow + key mint,
+// 2026-12-10) and OpenRouter IS wired (documented official PKCE).
 var oauthIDs = []string{
 	"gemini", "claudecode", "qwen", "githubmodels", "amazonq",
+	"muse", "openrouter",
 }
 
 func TestRegistryHoldsAllMockupProviders(t *testing.T) {
@@ -77,7 +78,7 @@ func TestRegistryHoldsAllMockupProviders(t *testing.T) {
 	}
 }
 
-func TestOAuthCountIs5(t *testing.T) {
+func TestOAuthCountIs7(t *testing.T) {
 	reg := providers.DefaultRegistry()
 	var oauth []string
 	for _, id := range reg.IDs() {
@@ -89,8 +90,8 @@ func TestOAuthCountIs5(t *testing.T) {
 			oauth = append(oauth, id)
 		}
 	}
-	if len(oauth) != 5 {
-		t.Fatalf("OAuth providers = %d, want 5: %v", len(oauth), oauth)
+	if len(oauth) != 7 {
+		t.Fatalf("OAuth providers = %d, want 7: %v", len(oauth), oauth)
 	}
 	want := make(map[string]bool, len(oauthIDs))
 	for _, id := range oauthIDs {
@@ -112,9 +113,9 @@ func TestOAuthCountIs5(t *testing.T) {
 			t.Errorf("OAuth provider %q missing", id)
 		}
 	}
-	// API-key-only mockup providers: 65 - 5 = 60.
-	if got := 65 - len(oauth); got != 60 {
-		t.Fatalf("API-key-only mockup providers = %d, want 60", got)
+	// API-key-only mockup providers: 65 - 7 = 58.
+	if got := 65 - len(oauth); got != 58 {
+		t.Fatalf("API-key-only mockup providers = %d, want 58", got)
 	}
 }
 

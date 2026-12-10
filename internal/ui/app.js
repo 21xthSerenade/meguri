@@ -1983,7 +1983,7 @@
           ((p.risk_warning || "").indexOf("Deprecated") === 0 ? '<span class="pill deprecated">' + esc(t("provDeprecated")) + "</span>" : "") +
           ((p.risk_warning || "").indexOf("Unofficial") >= 0 ? '<span class="pill warn">' + esc(t("provUnofficialBan")) + "</span>" : "") +
           (n && rr ? '<span class="pill rr">' + esc(t("rrOn")) + "</span>" : "") +
-          ((p.auth === "oauth" || p.oauth_wired) ? '<span class="pill tier">' + esc(t("provAuthBoth")) + "</span>" : '<span class="pill tier">' + esc(t("provAuthKeyOnly")) + "</span>") +
+          ((p.oauth_wired) ? '<span class="pill tier">' + esc(t("provAuthBoth")) + "</span>" : '<span class="pill tier">' + esc(t("provAuthKeyOnly")) + "</span>") +
           "</span>";
         return '<button class="menu-item prov-row" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' +
           '<span class="prov-logo">' + logoHtml(p.id) + "</span>" +
@@ -2194,8 +2194,8 @@
     var html = '<div class="card"><div class="row">' + logoHtml(p.id) + "<div><h2>" + esc(p.name) + "</h2><p>" + esc(t("addAccountSub")) + "</p></div></div></div>" +
       '<div class="card"><div class="seg" role="tablist">' +
       '<button type="button" class="on" data-tab="apikey">' + esc(t("authApiKey")) + "</button>" +
-      (p.oauth_url ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
-      '<button type="button" data-tab="cookie" disabled title="' + esc(t("oauthComing")) + '">' + esc(t("authCookie")) + "</button></div>" +
+      (p.oauth_wired ? '<button type="button" data-tab="oauth">' + esc(t("authOAuth")) + "</button>" : "") +
+      '<button type="button" data-tab="cookie" title="' + esc(t("cookieNotWired")) + '">' + esc(t("authCookie")) + "</button></div>" +
       '<div id="addBody" style="margin-top:14px"></div></div>';
     body.innerHTML = html;
     var oauthTimer = null;
@@ -2214,7 +2214,32 @@
           '<div id="oauthRisk"></div>' +
           '<div class="row"><button class="btn primary" type="button" id="oauthStart">' + esc(t("oauthSignIn", { name: p.name })) + "</button>" +
           (p.oauth_url ? '<a class="btn" href="' + esc(p.oauth_url) + '" target="_blank" rel="noopener">' + esc(t("oauthOpen")) + "</a>" : "") + "</div>" +
+          '<div id="oauthSetup" style="margin-top:14px"></div>' +
           '<div id="oauthArea" style="margin-top:14px"></div><p id="oauthMsg" style="font-size:13px"></p>';
+        // BYO OAuth setup (Gemini, GitHub Models): the login needs a
+        // client the user registers themselves. The form stores it
+        // (id in the clear, secret encrypted) so no meguri.yaml
+        // edit is needed; the status is read back on every open.
+        if (p.id === "gemini" || p.id === "githubmodels") {
+          var setupBox = $("oauthSetup");
+          var drawSetup = function (cfg) {
+            setupBox.innerHTML = '<div class="oauth-note"><b>' + esc(t("oauthSetupTitle")) + "</b><span>" + esc(t("oauthSetupHint")) + "</span>" +
+              (cfg && cfg.configured ? "<span>" + esc(t("oauthSetupConfigured", { id: cfg.client_id || "" })) + "</span>" : "") + "</div>" +
+              '<label class="fld"><span>' + esc(t("oauthSetupClientId")) + '</span><input class="input" id="oauthSetupId" type="text" autocomplete="off" value="' + esc(cfg && cfg.client_id ? cfg.client_id : "") + '"></label>' +
+              '<label class="fld"><span>' + esc(t("oauthSetupClientSecret")) + '</span><input class="input" id="oauthSetupSecret" type="password" autocomplete="off" placeholder="••••••••"></label>' +
+              '<div class="row"><button class="btn" type="button" id="oauthSetupSave">' + esc(t("oauthSetupSave")) + '</button></div><p id="oauthSetupMsg" style="font-size:13px"></p>';
+            $("oauthSetupSave").addEventListener("click", function () {
+              var cid = $("oauthSetupId").value.trim();
+              if (!cid) { $("oauthSetupMsg").textContent = t("errSend", { e: "client_id is required" }); return; }
+              $("oauthSetupMsg").textContent = t("loading");
+              apiPost("/api/v3/oauth/setup", { provider: p.id, client_id: cid, client_secret: $("oauthSetupSecret").value }).then(function () {
+                $("oauthSetupMsg").textContent = t("oauthSetupSaved");
+                drawSetup({ configured: true, client_id: cid });
+              }).catch(function (e) { $("oauthSetupMsg").textContent = t("errSend", { e: e.message }); });
+            });
+          };
+          api("/api/v3/oauth/setup?provider=" + encodeURIComponent(p.id)).then(drawSetup).catch(function () { drawSetup(null); });
+        }
         var beforeIds = {};
         S.accounts.forEach(function (a) { if (a.provider_id === p.id) beforeIds[a.id] = true; });
         var oauthDone = function () {
@@ -2280,15 +2305,20 @@
             }
             window.open(r.authorize_url, "_blank", "noopener");
             $("oauthMsg").textContent = t("oauthWaiting");
+            // OpenRouter's authorize page shows the code on screen
+            // (its callback carries no state): the box takes the
+            // bare code instead of a callback URL.
+            var isPasteCode = !!r.paste_code;
             $("oauthArea").innerHTML =
-              '<label class="fld"><span>' + esc(t("oauthPasteLabel")) + '</span><input class="input" id="oauthCbUrl" type="url" autocomplete="off" placeholder="https://…/oauth/callback?code=…&state=…"></label>' +
-              '<p style="font-size:13px;color:var(--muted)">' + esc(t("oauthPasteHint")) + "</p>" +
+              '<label class="fld"><span>' + esc(t(isPasteCode ? "oauthPasteCodeLabel" : "oauthPasteLabel")) + '</span><input class="input" id="oauthCbUrl" type="text" autocomplete="off" placeholder="' + (isPasteCode ? "code" : "https://…/oauth/callback?code=…&state=…") + '"></label>' +
+              '<p style="font-size:13px;color:var(--muted)">' + esc(t(isPasteCode ? "oauthPasteCodeHint" : "oauthPasteHint")) + "</p>" +
               '<div class="row"><button class="btn" type="button" id="oauthPasteGo">' + esc(t("oauthComplete")) + "</button></div>";
             $("oauthPasteGo").addEventListener("click", function () {
-              var url = $("oauthCbUrl").value.trim();
-              if (!url) return;
+              var val = $("oauthCbUrl").value.trim();
+              if (!val) return;
               $("oauthMsg").textContent = t("loading");
-              apiPost("/api/v3/oauth/callback", { callback_url: url }).then(function () { oauthDone(); })
+              var payload = isPasteCode ? { provider: p.id, code: val } : { callback_url: val };
+              apiPost("/api/v3/oauth/callback", payload).then(function () { oauthDone(); })
                 .catch(function (e) { $("oauthMsg").textContent = t("errSend", { e: e.message }); });
             });
             oauthWatchBrowser();
@@ -2297,6 +2327,25 @@
             $("oauthMsg").textContent = t("errSend", { e: e.message });
           });
         });
+        return;
+      }
+      if (tab === "cookie") {
+        // Cookie sign-in (mockup's third Add Account method): no
+        // provider has a wired cookie login in Meguri yet, so the
+        // tab shows the mockup's session-label field (disabled —
+        // there is nothing to save it into) and the mockup's risk
+        // note, plus an honest per-provider explanation. There is
+        // deliberately NO connect button here: the mockup's
+        // "Hubungkan akun" would create a cookie account that
+        // cannot chat. In 9Router, cookie sign-in only exists for
+        // three web providers (DeepSeek Web, Gemini Web, Kimi Web),
+        // and each one needs its own backend talking to the
+        // provider's website instead of its public API — Meguri
+        // has no such backend (see the OAuth audit doc).
+        var webLane = { deepseek: "DeepSeek Web", gemini: "Gemini Web", kimi: "Kimi Web" }[p.id];
+        box.innerHTML = '<p class="notice">⚠ ' + esc(t("cookieRisk")) + "</p>" +
+          '<label class="fld"><span>' + esc(t("cookieLabelPh")) + '</span><input class="input" type="text" autocomplete="off" disabled></label>' +
+          '<p style="font-size:13px;color:var(--muted)">' + esc(webLane ? t("cookieWhyWebLane", { lane: webLane }) : t("cookieWhy")) + "</p>";
         return;
       }
       box.innerHTML =

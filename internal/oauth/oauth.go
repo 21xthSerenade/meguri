@@ -127,6 +127,19 @@ func ParseCallbackURL(raw string) (code, state string, err error) {
 	return code, state, nil
 }
 
+// ParseCallbackCode extracts just the code from a callback URL
+// whose provider returns no state (OpenRouter: ?code= only).
+func ParseCallbackCode(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("invalid callback URL: %w", err)
+	}
+	if code := u.Query().Get("code"); code != "" {
+		return code, nil
+	}
+	return "", fmt.Errorf("callback URL has no code — paste the full URL from the browser address bar")
+}
+
 // TokenResponse is the token endpoint's answer. RefreshToken is empty
 // when the provider did not rotate it (keep the old one then).
 type TokenResponse struct {
@@ -141,10 +154,15 @@ type TokenResponse struct {
 // HTTP is the transport override (tests); UserAgent overrides the
 // User-Agent header (Qwen's WAF blocks Go's default
 // "Go-http-client/1.1", so Qwen requests send the CLI's "node").
+// MintKeyURL, when set, turns Refresh into a Muse key mint: the
+// "refresh token" is the Meta identity token, and Refresh mints a
+// fresh LLM|... chat key from it instead of posting a
+// refresh_token grant (Meta's identity token cannot be refreshed).
 type TokenClient struct {
 	TokenURL     string
 	ClientID     string
 	ClientSecret string // "" for public clients (PKCE only)
+	MintKeyURL   string // Muse only: mint endpoint for refresh-mint
 	HTTP         *http.Client
 	UserAgent    string
 }
@@ -161,8 +179,18 @@ func (c *TokenClient) ExchangeCode(ctx context.Context, code, verifier, redirect
 }
 
 // Refresh swaps a refresh token for a new access token (and usually a
-// rotated refresh token).
+// rotated refresh token). With MintKeyURL set (Muse), the refresh
+// token is the Meta identity token and Refresh mints a fresh chat
+// key from it; the returned TokenResponse carries the minted key as
+// the access token with MuseMintedKeyLifetime as the expiry.
 func (c *TokenClient) Refresh(ctx context.Context, refreshToken string) (TokenResponse, error) {
+	if c.MintKeyURL != "" {
+		key, err := MintMuseKey(ctx, c.HTTP, c.MintKeyURL, refreshToken)
+		if err != nil {
+			return TokenResponse{}, err
+		}
+		return TokenResponse{AccessToken: key, ExpiresIn: int(MuseMintedKeyLifetime / time.Second)}, nil
+	}
 	return c.postForm(ctx, url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshToken},

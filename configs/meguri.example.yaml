@@ -38,8 +38,12 @@ providers:
     # OAuth (Google login) for Gemini needs a Google OAuth client id:
     # register one in Google Cloud Console (OAuth 2.0 Client ID, type
     # "Desktop app"), then paste the client id here. Without it, Gemini
-    # works with API keys only. See README "OAuth Connections".
+    # works with API keys only. The same id + secret can be set from the
+    # dashboard instead (Add Account > OAuth > Google OAuth setup),
+    # which needs no yaml edit. See README "OAuth Connections".
     oauth_client_id: ""
+    # Optional: the client secret of the same Desktop-app client.
+    oauth_client_secret: ""
 
   - name: openai
     type: openai

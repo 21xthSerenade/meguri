@@ -10,10 +10,12 @@ package accounts
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,6 +117,102 @@ func (s *Service) SetRefresher(fn func(ctx context.Context, providerID string) (
 	s.refresherMu.Lock()
 	defer s.refresherMu.Unlock()
 	s.refresher = fn
+}
+
+// OAuthClientConfig is a BYO OAuth client for one provider (Gemini,
+// GitHub Models): the client id the user registered with the
+// provider, plus its client secret when the provider issued one.
+// The id is public (it goes in authorize URLs); the secret is
+// encrypted at rest with the device key and is never returned by
+// GetOAuthClientConfig — callers that need it for a token exchange
+// use OAuthClientSecret.
+type OAuthClientConfig struct {
+	ClientID     string
+	ClientSecret string // plaintext, only ever held in memory
+	Configured   bool
+}
+
+// BYOAuthProviders are the providers whose OAuth login needs a
+// bring-your-own client id (no usable public client exists for the
+// API lane Meguri calls): Gemini (generativelanguage lane) and
+// GitHub Models (GitHub OAuth App).
+var BYOAuthProviders = map[string]bool{"gemini": true, "githubmodels": true}
+
+// oauthClientSettingKeys are the settings-KV keys for a provider's
+// BYO OAuth client. The secret value is base64(AES-256-GCM
+// ciphertext); the id is stored in the clear (public).
+func oauthClientSettingKeys(providerID string) (idKey, secretKey string) {
+	return "oauth:" + providerID + ":client_id", "oauth:" + providerID + ":client_secret"
+}
+
+// SetOAuthClientConfig stores a BYO OAuth client for a provider,
+// from the dashboard (Add Account > OAuth > setup) instead of
+// meguri.yaml. An empty secret clears a previously stored one.
+func (s *Service) SetOAuthClientConfig(ctx context.Context, providerID, clientID, clientSecret string) error {
+	providerID = strings.TrimSpace(providerID)
+	clientID = strings.TrimSpace(clientID)
+	if !BYOAuthProviders[providerID] {
+		return fmt.Errorf("accounts: provider %q does not take a bring-your-own OAuth client", providerID)
+	}
+	if clientID == "" {
+		return errors.New("accounts: oauth client id is required")
+	}
+	idKey, secretKey := oauthClientSettingKeys(providerID)
+	if err := s.database.SetSetting(ctx, idKey, clientID); err != nil {
+		return fmt.Errorf("accounts: store oauth client id: %w", err)
+	}
+	if strings.TrimSpace(clientSecret) == "" {
+		_ = s.database.DeleteSetting(ctx, secretKey)
+		return nil
+	}
+	enc, err := crypto.Encrypt(s.key, []byte(clientSecret))
+	if err != nil {
+		return fmt.Errorf("accounts: encrypt oauth client secret: %w", err)
+	}
+	if err := s.database.SetSetting(ctx, secretKey, base64.StdEncoding.EncodeToString(enc)); err != nil {
+		return fmt.Errorf("accounts: store oauth client secret: %w", err)
+	}
+	return nil
+}
+
+// GetOAuthClientConfig reads a BYO OAuth client id (from the
+// dashboard setup or, equivalently, what serve3 loaded from
+// meguri.yaml into the API layer). Configured is false when no id
+// is stored. The secret is never returned here; use
+// OAuthClientSecret when a token exchange needs it.
+func (s *Service) GetOAuthClientConfig(ctx context.Context, providerID string) (OAuthClientConfig, error) {
+	idKey, _ := oauthClientSettingKeys(strings.TrimSpace(providerID))
+	id, found, err := s.database.GetSetting(ctx, idKey)
+	if err != nil {
+		return OAuthClientConfig{}, fmt.Errorf("accounts: read oauth client id: %w", err)
+	}
+	if !found || strings.TrimSpace(id) == "" {
+		return OAuthClientConfig{}, nil
+	}
+	return OAuthClientConfig{ClientID: id, Configured: true}, nil
+}
+
+// OAuthClientSecret decrypts a stored BYO OAuth client secret.
+// It returns ("", nil) when no secret was stored (public clients
+// exchange with PKCE alone).
+func (s *Service) OAuthClientSecret(ctx context.Context, providerID string) (string, error) {
+	_, secretKey := oauthClientSettingKeys(strings.TrimSpace(providerID))
+	raw, found, err := s.database.GetSetting(ctx, secretKey)
+	if err != nil {
+		return "", fmt.Errorf("accounts: read oauth client secret: %w", err)
+	}
+	if !found || strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	enc, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return "", fmt.Errorf("accounts: decode oauth client secret: %w", err)
+	}
+	plain, err := crypto.Decrypt(s.key, enc)
+	if err != nil {
+		return "", fmt.Errorf("accounts: decrypt oauth client secret: %w", err)
+	}
+	return string(plain), nil
 }
 
 // Load reads every stored account from SQLite and builds its provider
