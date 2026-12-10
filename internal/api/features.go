@@ -29,7 +29,9 @@ type translatorSettings struct {
 }
 
 func defaultTranslatorSettings() translatorSettings {
-	return translatorSettings{Auto: false, From: translator.FormatOpenAI, To: translator.FormatOpenAI}
+	// Mockup default: auto-translate ON, OpenAI -> Claude (the pair
+	// the mockup's live example translates).
+	return translatorSettings{Auto: true, From: translator.FormatOpenAI, To: translator.FormatAnthropic}
 }
 
 func (s *Server) loadTranslatorSettings(ctx context.Context) translatorSettings {
@@ -138,8 +140,8 @@ func (s *Server) handleTokenSaver(w http.ResponseWriter, r *http.Request) {
 		st := tokensaver.Load(r.Context(), d)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"rtk_enabled": st.RTKEnabled, "caveman_enabled": st.CavemanEnabled,
-			"caveman_level": st.CavemanLevel,
-			"note":          "Token counts are estimates (characters / 4). Caveman saves reply tokens, not prompt tokens.",
+			"caveman_level": st.CavemanLevel, "rtk_threshold": st.RTKThreshold,
+			"note": "Token counts are estimates (characters / 4). Caveman saves reply tokens, not prompt tokens.",
 		})
 	case http.MethodPost:
 		var st tokensaver.Settings
@@ -158,7 +160,7 @@ func (s *Server) handleTokenSaver(w http.ResponseWriter, r *http.Request) {
 		st = tokensaver.Load(r.Context(), d)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"rtk_enabled": st.RTKEnabled, "caveman_enabled": st.CavemanEnabled,
-			"caveman_level": st.CavemanLevel,
+			"caveman_level": st.CavemanLevel, "rtk_threshold": st.RTKThreshold,
 		})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and POST are supported")

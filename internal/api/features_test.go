@@ -15,8 +15,9 @@ func TestTranslatorSettingsAndTranslate(t *testing.T) {
 		t.Fatalf("GET translator settings = %d: %s", rec.Code, rec.Body.String())
 	}
 	body := decodeBody(t, rec)
-	if body["auto"] != false {
-		t.Errorf("auto should default to false: %v", body)
+	// Mockup default: automatic translator ON, OpenAI -> Claude.
+	if body["auto"] != true || body["from"] != "openai" || body["to"] != "anthropic" {
+		t.Errorf("translator should default to auto=true openai->anthropic: %v", body)
 	}
 	rec = doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/translator/settings", `{"auto":true,"from":"anthropic","to":"openai"}`)
 	if rec.Code != http.StatusOK {
@@ -87,8 +88,10 @@ func TestAnthropicAndGeminiEndpoints(t *testing.T) {
 
 func TestAutoTranslatorOnChatCompletions(t *testing.T) {
 	srv, _ := testServer(t)
-	// Auto off by default: a Gemini body to /v1/chat/completions is
-	// an invalid OpenAI request.
+	// Auto is ON by default (mockup default), so turn it off first:
+	// with auto off, a Gemini body to /v1/chat/completions is an
+	// invalid OpenAI request.
+	doReq(t, srv, "127.0.0.1:1", "POST", "/api/v3/translator/settings", `{"auto":false,"from":"openai","to":"anthropic"}`)
 	rec := doReq(t, srv, "127.0.0.1:1", "POST", "/v1/chat/completions",
 		`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
 	if rec.Code != http.StatusBadRequest {

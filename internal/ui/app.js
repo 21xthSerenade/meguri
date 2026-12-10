@@ -41,7 +41,7 @@
     chats: LS.get("meguri.chats.draft.v1", []),
     activeChatId: LS.get("meguri.activeChat", null),
     health: null, providers: [], providerCount: null, accounts: [], quota: null, budget: null,
-    pricing: {}, rotation: null, models: [], integrations: null,
+    pricing: {}, rotation: null, combos: [], models: [], integrations: null,
     view: "chat", page: null, pageArg: null,
     provFilter: "all", provQuery: "", modelQuery: "",
     chatSearch: "", pinnedOnly: false,
@@ -93,6 +93,7 @@
         (r.providers || []).forEach(function (p) { S.pricing[p.provider_id] = p.models || {}; });
       }).catch(function () { S.pricing = {}; }),
       api("/api/v3/rotation").then(function (r) { S.rotation = r; }).catch(function () { S.rotation = null; }),
+      api("/api/v3/combos").then(function (r) { S.combos = r.combos || []; }).catch(function () { S.combos = []; }),
       api("/v1/models").then(function (r) { S.models = r.data || []; }).catch(function () { S.models = []; }),
       // Chats come from the server; on failure the draft copy already
       // in S.chats stays, flagged so the sidebar says so.
@@ -300,8 +301,8 @@
     return '<span class="pill ' + m[0] + '">' + esc(m[1]) + "</span>";
   }
   function tierPill(tier) {
-    var cls = tier === "FREE" ? "free" : tier === "Subscription" ? "sub" : tier === "Cheap" ? "free" : "paid";
-    return '<span class="pill ' + cls + '">' + esc(tier || "?") + "</span>";
+    // Mockup: tier is a plain grey pill, not a coloured one.
+    return '<span class="pill tier">' + esc(tier || "?") + "</span>";
   }
   function download(filename, text, mime) {
     var blob = new Blob([text], { type: mime || "text/plain" });
@@ -1697,8 +1698,9 @@
       back.innerHTML = "✕";
       back.style.visibility = "visible";
     } else {
+      // Mockup sub-page header: a plain chevron ‹, no "Back" text/button.
       title.textContent = p[0];
-      back.innerHTML = "← <span id=\"backLabel\">" + esc(t("back")) + "</span>";
+      back.innerHTML = "‹";
       back.style.visibility = "visible";
     }
     body.innerHTML = "";
@@ -1807,30 +1809,33 @@
     var group = function (title, items) {
       return '<p class="menu-group">' + esc(title) + '</p><div class="menu-card">' + items.join("") + "</div>";
     };
+    // Mockup menu icons: line SVGs in coloured tiles (same paths as the
+    // mockup), not emoji. Colours match the mockup per row.
+    var ic = function (paths) { return '<svg viewBox="0 0 24 24">' + paths + "</svg>"; };
     body.innerHTML =
       group(t("groupAccounts"), [
-        menuItem("👤", t("secAccount"), t("secAccountSub"), "#/settings/account", "#5856d6")
+        menuItem(ic('<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.2 3.6-5 7-5s6.2 1.8 7 5"/>'), t("secAccount"), t("secAccountSub"), "#/settings/account", "#5856d6")
       ]) +
       group(t("groupProvider"), [
-        menuItem("🔌", t("secProviders"), t("secProvidersSub", { n: providerCount() }), "#/settings/providers", "#007aff"),
-        menuItem("📊", t("secQuota"), quotaSub, "#/settings/quota", "#ff9500"),
-        menuItem("💰", t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget", "#34c759"),
-        menuItem("🔄", t("secRotation"), t("secRotationSub", { n: providerCount() }), "#/settings/rotation", "#5ac8fa"),
-        menuItem("🔀", t("secTranslator"), t("secTranslatorSub"), "#/settings/translator", "#af52de")
+        menuItem(ic('<path d="M9 2.5V8M15 2.5V8"/><path d="M6.5 8h11V11a5.5 5.5 0 0 1-11 0Z"/><path d="M12 16.5V21"/>'), t("secProviders"), t("secProvidersSub", { n: providerCount() }), "#/settings/providers", "#007aff"),
+        menuItem(ic('<path d="M4 20v-6M10 20V5M16 20v-9M21 20H3"/>'), t("secQuota"), quotaSub, "#/settings/quota", "#ff9500"),
+        menuItem(ic('<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M7 15h4"/>'), t("secBudget"), t("secBudgetSub", { n: money(spent) }), "#/settings/budget", "#34c759"),
+        menuItem(ic('<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>'), t("secRotation"), t("secRotationSub", { n: providerCount() }), "#/settings/rotation", "#5ac8fa"),
+        menuItem(ic('<path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2v3"/><path d="m12 21 4.5-10L21 21M13.8 17h5.4"/>'), t("secTranslator"), t("secTranslatorSub"), "#/settings/translator", "#af52de")
       ]) +
       group(t("groupConnections"), [
-        menuItem("🐙", t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations", "#3a3a3c"),
-        menuItem("🛡", t("secProxy"), t("secProxySub"), "#/settings/proxy", "#0a84ff")
+        menuItem(ic('<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'), t("secIntegrations"), t("secIntegrationsSub", { n: integConnectedCount() }), "#/settings/integrations", "#3a3a3c"),
+        menuItem(ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/>'), t("secProxy"), t("secProxySub"), "#/settings/proxy", "#0a84ff")
       ]) +
       group(t("groupChat"), [
-        menuItem("💬", t("secConversation"), t("secConversationSub"), "#/settings/conversation", "#ff2d55"),
-        menuItem("🧠", t("secMemory"), t("secMemorySub"), "#/settings/memory", "#bf5af2"),
-        menuItem("🪶", t("secTokenSaver"), t("secTokenSaverSub"), "#/settings/tokensaver", "#00c7be")
+        menuItem(ic('<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.3 0-2.5-.3-3.6-.8L3 20l1.8-5.9a8.5 8.5 0 1 1 16.2-2.6Z"/>'), t("secConversation"), t("secConversationSub"), "#/settings/conversation", "#ff2d55"),
+        menuItem(ic('<rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9 2.5V6m6-3.5V6M9 18v3.5m6-3.5v3.5M2.5 9H6m-3.5 6H6M18 9h3.5M18 15h3.5"/>'), t("secMemory"), t("secMemorySub"), "#/settings/memory", "#bf5af2"),
+        menuItem(ic('<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>'), t("secTokenSaver"), t("secTokenSaverSub"), "#/settings/tokensaver", "#00c7be")
       ]) +
       group(t("groupApp"), [
-        menuItem("🎨", t("secAppearance"), t("secAppearanceSub", { l: langName }), "#/settings/appearance", "#64d2ff"),
-        menuItem("💾", t("secData"), t("secDataSub"), "#/settings/data", "#8e8e93"),
-        menuItem("ℹ️", t("secAbout"), t("secAboutSub", { v: ver }), "#/settings/about", "#5856d6")
+        menuItem(ic('<path d="M12 3s6.2 6.5 6.2 10.7a6.2 6.2 0 1 1-12.4 0C5.8 9.5 12 3 12 3Z"/>'), t("secAppearance"), t("secAppearanceSub", { l: langName }), "#/settings/appearance", "#64d2ff"),
+        menuItem(ic('<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5V12c0 1.7 3.6 3 8 3s8-1.3 8-3V5.5"/><path d="M4 12v6.5c0 1.7 3.6 3 8 3s8-1.3 8-3V12"/>'), t("secData"), t("secDataSub"), "#/settings/data", "#8e8e93"),
+        menuItem(ic('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'), t("secAbout"), t("secAboutSub", { v: ver }), "#/settings/about", "#5856d6")
       ]);
   }
   // A7: Conversation page (mockup "Percakapan"): suggestions toggle
@@ -1863,16 +1868,34 @@
   }
 
   /* ---------------- providers list ---------------- */
+  // Mockup provider order: 10 featured providers first, then the rest
+  // in mockup order (MORE_PROVIDERS), extras (anthropic, custom) last.
+  var MOCKUP_PROVIDER_ORDER = ["gemini", "antigravity", "openai", "claudecode", "muse", "openrouter", "ollama", "groq", "qwen", "githubmodels", "deepseek", "mistral", "kimi", "cohere", "perplexity", "together", "fireworks", "cerebras", "sambanova", "grok", "metaai", "huggingface", "replicate", "azure", "bedrock", "vertex", "cloudflare", "nvidia", "blackbox", "kilo", "cursor", "windsurf", "codeium", "cody", "amazonq", "glm", "ernie", "dashscope", "doubao", "hunyuan", "minimax", "stepfun", "yi", "phi", "gemma", "llama", "falcon", "solar", "hyperbolic", "lepton", "novita", "deepinfra", "octoai", "ai21", "stability", "tabnine", "jetbrains", "mixtral", "commandr", "aya", "aleph", "anyscale", "runway", "elevenlabs", "midjourney"];
+  function mockupProviderOrder(a, b) {
+    var ia = MOCKUP_PROVIDER_ORDER.indexOf(a.id), ib = MOCKUP_PROVIDER_ORDER.indexOf(b.id);
+    if (ia < 0) ia = 1000; if (ib < 0) ib = 1000;
+    return ia - ib || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
   function renderProvidersPage(body) {
-    var connected = S.accounts.length;
-    var html = '<div class="card"><p>' + esc(t("customProviderSub")) + "</p>" +
-      '<div class="row"><button class="btn" type="button" data-go="#/settings/custom">＋ ' + esc(t("addCustomProvider")) + "</button></div></div>" +
-      '<div class="row"><input id="provSearch" class="input" type="search" placeholder="' + esc(t("providersSearch")) + '" value="' + esc(S.provQuery) + '"></div>' +
-      '<div class="row" role="group" aria-label="Filter">' +
-      ["all", "connected", "free", "sub", "cheap", "paid"].map(function (f) {
-        return '<button class="btn small' + (S.provFilter === f ? " primary" : "") + '" type="button" data-filter="' + f + '">' + esc(t("filter" + f.charAt(0).toUpperCase() + f.slice(1))) + "</button>";
+    var html = '<label class="prov-search-wrap"><span class="prov-search-ic">\u2315</span>' +
+      '<input id="provSearch" class="prov-search" type="search" placeholder="' + esc(t("providersSearch")) + '" value="' + esc(S.provQuery) + '"></label>' +
+      '<div class="prov-filters" role="group" aria-label="Filter">' +
+      [["all", "filterAll"], ["connected", "filterConnected"], ["free", "filterFree"], ["sub", "filterSub"], ["cheap", "filterCheap"], ["paid", "filterPaid"]].map(function (f) {
+        return '<button type="button" data-filter="' + f[0] + '"' + (S.provFilter === f[0] ? ' class="sel"' : "") + ">" + esc(t(f[1])) + "</button>";
       }).join("") + "</div>" +
-      '<div id="provList"></div>';
+      '<p class="prov-count" id="provCount"></p>' +
+      '<div class="menu-card prov-list" id="provList"></div>' +
+      '<button class="btn primary block" type="button" data-go="#/settings/custom" style="margin-top:10px">\uff0b ' + esc(t("addCustomProvider")) + "</button>" +
+      '<p class="fld-note">' + esc(t("customProviderSub")) + "</p>" +
+      '<div class="card"><div class="row between"><span><b>' + esc(t("provAutoSync")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("provAutoSyncSub")) + '</span></span>' +
+      '<label class="switch"><input type="checkbox" id="provAutoSyncToggle" checked><span class="tr"></span></label></div>' +
+      '<div class="row"><button class="btn" type="button" id="provRefreshAllBtn">' + esc(t("provRefreshAll")) + "</button></div></div>" +
+      '<div class="card"><div class="row between"><span><b>' + esc(t("provDefaultModel")) + '</b><br><span style="font-size:12.5px;color:var(--muted)">' + esc(t("provDefaultModelSub")) + '</span></span>' +
+      '<select class="input" id="provDefaultModelSel" style="width:auto">' +
+      ["auto", "fast", "smart"].map(function (v) { return '<option value="' + v + '"' + (S.model === v ? " selected" : "") + ">" + esc(v === "auto" ? "Meguri Flash" : v === "fast" ? "Meguri Pro" : "Meguri Ringan") + "</option>"; }).join("") +
+      "</select></div></div>" +
+      '<div class="card"><p>' + esc(t("provRRNote")) + "</p></div>" +
+      '<p class="fld-note">' + esc(t("provFootnote")) + "</p>";
     body.innerHTML = html;
     var draw = function () {
       var q = (S.provQuery || "").toLowerCase();
@@ -1885,19 +1908,29 @@
         if (S.provFilter === "cheap" && p.tier !== "Cheap") return false;
         if (S.provFilter === "paid" && p.tier !== "Paid") return false;
         return true;
-      });
+      }).sort(mockupProviderOrder);
+      var totalAccounts = 0, connected = 0;
+      S.providers.forEach(function (p) { var n = accountsFor(p.id).length; totalAccounts += n; if (n) connected++; });
+      $("provCount").textContent = t("provShowing", { s: list.length, t: S.providers.length, c: connected, a: totalAccounts });
       var el = $("provList");
       if (!list.length) { el.innerHTML = '<p class="empty">' + esc(t("provModelsEmpty")) + "</p>"; return; }
       el.innerHTML = list.map(function (p) {
         var n = accountsFor(p.id).length;
         var rr = S.rotation && S.rotation.round_robin && S.rotation.round_robin[p.id];
-        return '<button class="menu-item" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' +
-          logoHtml(p.id) +
-          '<span class="mi-tx"><b>' + esc(p.name) + "</b><span>" + esc(p.description || "") + "</span></span>" +
-          '<span class="row">' + tierPill(p.tier) + healthPill(p) +
-          (n ? '<span class="pill">' + esc(t("accountsCount", { n: n })) + "</span>" : "") +
-          (rr ? '<span class="pill ok">' + esc(t("rrOn")) + "</span>" : "") +
-          '<span class="mi-go">›</span></span></button>';
+        var firstModel = "";
+        S.models.forEach(function (m) { if (!firstModel && m.owned_by === p.id) firstModel = m.id; });
+        var sub = n ? t("accountsCount", { n: n }) + " \u00b7 " + esc(firstModel || "") : esc(t("provNoAccount"));
+        var badges = '<span class="meta"><span class="pill tier">' + esc(p.tier) + "</span>" +
+          ((p.risk_warning || "").indexOf("Deprecated") === 0 ? '<span class="pill deprecated">' + esc(t("provDeprecated")) + "</span>" : "") +
+          ((p.risk_warning || "").indexOf("Unofficial") >= 0 ? '<span class="pill warn">' + esc(t("provUnofficialBan")) + "</span>" : "") +
+          (n && rr ? '<span class="pill rr">' + esc(t("rrOn")) + "</span>" : "") +
+          ((p.auth === "oauth" || p.oauth_wired) ? '<span class="pill tier">' + esc(t("provAuthBoth")) + "</span>" : '<span class="pill tier">' + esc(t("provAuthKeyOnly")) + "</span>") +
+          "</span>";
+        return '<button class="menu-item prov-row" type="button" data-go="#/settings/provider/' + esc(p.id) + '">' +
+          '<span class="prov-logo">' + logoHtml(p.id) + "</span>" +
+          '<span class="mi-tx"><b>' + esc(p.name) + "</b><span>" + sub + "</span>" + badges + "</span>" +
+          (n ? '<span class="pill ok">' + esc(t("provConnected")) + "</span>" : '<span class="pill off">' + esc(t("provNotYet")) + "</span>") +
+          '<span class="mi-go">\u203a</span></button>';
       }).join("");
       el.querySelectorAll("[data-go]").forEach(function (b) {
         b.addEventListener("click", function () { location.hash = b.getAttribute("data-go"); });
@@ -1906,10 +1939,21 @@
     draw();
     $("provSearch").addEventListener("input", function (e) { S.provQuery = e.target.value; draw(); });
     body.querySelectorAll("[data-filter]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        S.provFilter = b.getAttribute("data-filter"); renderPage();
-      });
+      b.addEventListener("click", function () { S.provFilter = b.getAttribute("data-filter"); renderPage(); });
     });
+    body.querySelectorAll("[data-go]").forEach(function (b) {
+      b.addEventListener("click", function () { location.hash = b.getAttribute("data-go"); });
+    });
+    var syncT = $("provAutoSyncToggle");
+    if (syncT) syncT.addEventListener("change", function () {
+      apiPost("/api/v3/models/sync", {}).then(function () { toast(t("refreshModels")); }).catch(function (e) { toast(t("errSend", { e: e.message })); });
+    });
+    var refBtn = $("provRefreshAllBtn");
+    if (refBtn) refBtn.addEventListener("click", function () {
+      apiPost("/api/v3/models/sync", {}).then(function () { return refreshAll(); }).then(function () { renderPage(); toast(t("refreshModels")); });
+    });
+    var sel = $("provDefaultModelSel");
+    if (sel) sel.addEventListener("change", function (e) { S.model = e.target.value; LS.set("meguri.model", S.model); renderChatModelBar(); });
   }
 
   /* ---------------- provider detail ---------------- */
@@ -2267,97 +2311,261 @@
   }
 
   /* ---------------- quota / budget / rotation ---------------- */
+  /* Mockup Settings shared helpers (structure taken from the
+     Meguri Mobile Mockup: .set-card / .set-row / .note-link /
+     .fld-label / .live-bar / .q-row / .chain-row). */
+  function infoSvg() { return '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>'; }
+  function warnSvg() { return '<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg>'; }
+  function switchHtml(id, checked) { return '<label class="switch"><input type="checkbox" id="' + id + '"' + (checked ? ' checked' : '') + '><span class="tr"></span></label>'; }
+  function setRow(title, sub, right) { return '<div class="set-row"><span class="txt"><b>' + esc(title) + '</b>' + (sub ? '<span>' + esc(sub) + '</span>' : '') + '</span>' + (right || '') + '</div>'; }
+  function gripSvg() { return '<svg class="ic sm grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.1" fill="currentColor" stroke="none"/></svg>'; }
+  function segHtml(id, options, current) {
+    return '<div class="seg seg-wide" id="' + id + '">' + options.map(function (o) {
+      return '<button type="button" data-v="' + esc(o[0]) + '"' + (o[0] === current ? ' class="on"' : '') + '>' + esc(o[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+  function bindSeg(id, onPick) {
+    var el = $(id); if (!el) return;
+    el.querySelectorAll('button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        el.querySelectorAll('button').forEach(function (x) { x.classList.remove('on'); });
+        b.classList.add('on'); onPick(b.getAttribute('data-v'));
+      });
+    });
+  }
   function renderQuotaPage(body) {
     var total = S.quota ? (S.quota.total_used || 0) : 0;
-    var html = '<div class="card"><h2>' + esc(t("quotaTotal")) + "</h2><p><b>" + esc(fmtNum(total)) + "</b> " + esc(t("tokens")) + "</p>" +
-      "<p>" + esc(t("quotaReset")) + "</p><p>" + esc(t("quotaWarnNote")) + "</p></div>";
-    html += '<div class="card"><h2>' + esc(t("quotaPerAccount")) + "</h2>";
-    if (!S.accounts.length) html += '<p class="empty">' + esc(t("provNoAccounts")) + "</p>";
-    else {
-      html += S.accounts.map(function (a) {
+    var limitOn = LS.get("meguri.quota.dailyLimitOn", false);
+    var warnOn = LS.get("meguri.quota.warn", true);
+    var limit = 100000;
+    var remaining = limitOn ? Math.max(0, limit - total) : null;
+    var html = '<div class="set-card">';
+    html += '<div class="q-row"><div class="q-top"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:.92rem">' + esc(t("quotaRemaining")) + '</div>' +
+      '<div class="q-sub" style="margin-top:2px">' + esc(limitOn ? t("quotaUsedOf", { u: fmtNum(total), l: fmtNum(limit) }) : t("quotaNoLimit")) + '</div></div>' +
+      '<div class="q-big">' + esc(fmtNum(remaining != null ? remaining : total)) + '</div></div></div>';
+    var accts = S.accounts || [];
+    if (!accts.length) {
+      html += '<div class="q-row"><div class="q-sub">' + esc(t("quotaNoAccounts")) + '</div></div>';
+    } else {
+      html += accts.map(function (a) {
         var q = quotaFor(a.id);
-        var used = q ? (q.used || 0) : 0, pct = q ? Math.round(q.percent || 0) : 0;
-        var barCls = pct >= 90 ? "bar bad" : pct >= 80 ? "bar warn" : "bar";
-        var limitTxt = q && q.limit > 0 ? " / " + fmtNum(q.limit) : " · " + t("acctNoLimit");
-        return '<div style="margin-top:12px"><div class="row between"><span><b>' + esc(a.nickname || a.name || a.email || a.id) + "</b> <span style=\"color:var(--muted);font-size:12.5px\">" + esc(a.provider_id) + "</span></span><span>" + esc(fmtNum(used)) + esc(limitTxt) + "</span></div>" +
-          '<div class="' + barCls + '" style="margin-top:6px"><i style="width:' + Math.min(100, pct) + '%"></i></div>' +
-          (q && q.warning ? '<p style="color:var(--warn);font-size:12.5px;margin:4px 0 0">' + esc(q.warning) + "</p>" : "") + "</div>";
+        var used = q ? (q.used || 0) : 0;
+        var pct = q ? Math.round(q.percent || 0) : 0;
+        var p = providerById(a.provider_id);
+        var sub;
+        if (q && q.limit > 0) {
+          sub = pct >= 80 ? t("quotaAlmostOut", { p: Math.max(0, 100 - pct) }) : t("quotaRemainingPct", { p: Math.max(0, 100 - pct) });
+        } else if (q && q.warning) {
+          sub = q.warning;
+        } else {
+          sub = t("quotaReset");
+        }
+        var barCls = pct >= 80 ? "q-fill warn" : "q-fill";
+        return '<div class="q-row"><div class="q-top">' + logoHtml(a.provider_id, "sm") + '<b>' + esc((p && p.name) || a.provider_id) + '</b><span class="q-num">' + esc(fmtNum(used)) + ' ' + esc(t("tokens")) + '</span></div>' +
+          '<div class="q-bar"><i class="' + barCls + '" style="width:' + Math.min(100, pct) + '%"></i></div>' +
+          '<div class="q-sub">' + esc(sub) + '</div></div>';
       }).join("");
     }
-    html += "</div>";
+    html += '</div>';
+    html += '<div class="set-card">' +
+      setRow(t("quotaDailyLimit"), t("quotaDailyLimitSub", { l: fmtNum(limit) }), switchHtml("qLimit", limitOn)) +
+      setRow(t("quotaWarnToggle"), t("quotaWarnToggleSub"), switchHtml("qWarn", warnOn)) +
+      '</div>';
+    html += '<button class="btn-ghost-full" type="button" id="qGoBudget">' + esc(t("quotaSetBudget")) + '</button>';
+    html += '<p class="footnote">' + esc(t("quotaFootnote")) + '</p>';
     body.innerHTML = html;
+    $("qLimit").addEventListener("change", function () { LS.set("meguri.quota.dailyLimitOn", $("qLimit").checked); renderPage(); });
+    $("qWarn").addEventListener("change", function () { LS.set("meguri.quota.warn", $("qWarn").checked); });
+    $("qGoBudget").addEventListener("click", function () { location.hash = "#/settings/budget"; });
   }
   function renderBudgetPage(body) {
     var b = S.budget || {};
     var spent = b.spent || 0;
     var unknownTotal = b.unknown_requests || 0;
     var fxRate = fx();
-    var html = '<div class="card"><h2>' + esc(t("budgetSpent")) + "</h2><p><b style=\"font-size:20px;color:var(--text)\">" + esc(money(spent)) + "</b></p>";
-    if (b.monthly_limit) {
-      var pct = Math.round((b.percent_used || 0) * 100) / 100;
-      html += '<p>' + esc(t("spentOf", { s: money(spent), l: money(b.monthly_limit) })) + " · " + esc(fmtNum(Math.round(b.percent_used || 0))) + "%</p>" +
-        '<div class="bar"><i style="width:' + Math.min(100, b.percent_used || 0) + '%"></i></div>';
-    } else {
-      html += "<p>" + esc(t("budgetNoCap")) + "</p><p>" + esc(t("budgetCapNote")) + "</p>";
-    }
-    html += '<p>⚠ ' + esc(t("budgetUnknown", { n: fmtNum(unknownTotal) })) + "</p><p>" + esc(t("budgetUnknownNote")) + "</p>";
-    if (b.projected_end != null) html += "<p>" + esc(t("budgetProjected", { v: money(b.projected_end) })) + "</p>";
-    if (b.days_left != null) html += "<p>" + esc(t("budgetDaysLeft", { n: b.days_left })) + "</p>";
-    html += "</div>";
-    html += '<div class="card"><h2>' + esc(t("budgetBreakdown")) + "</h2>";
+    var cap = b.monthly_limit || 0;
+    var cur = window.MEGURI_CURRENCY[S.lang] || "USD";
+    var monthName = "";
+    try { monthName = new Date().toLocaleString(window.MEGURI_LOCALES[S.lang] || "en-US", { month: "long" }); } catch (e) { monthName = ""; }
+    var html = "";
+    // Green live-price banner.
+    var updated = fxRate && fxRate.fetched ? fmtDate(fxRate.fetched) : "—";
+    html += '<div class="live-bar"><span class="pill live"><span class="live-dot"></span> ' + esc(t("budgetLivePrice")) + '</span>' +
+      '<span class="live-updated">' + esc(t("budgetLiveNote", { d: updated })) + '</span>' +
+      '<button class="mini-btn" type="button" id="budgetRefreshPrices">' + esc(t("budgetRefreshPrices")) + '</button></div>';
+    // Monthly budget card.
+    var presets = [3.15, 6.31, 9.46, 18.93, 31.55];
+    var pctUsed = cap > 0 ? Math.round((b.percent_used || 0)) : 0;
+    var barCls = pctUsed >= 100 ? "budget-fill bad" : pctUsed >= 80 ? "budget-fill warn" : "budget-fill";
+    html += '<div class="set-card"><div class="set-row stack"><span class="txt"><b>' + esc(t("budgetMonthly")) + '</b><span>' + esc(t("budgetMonthlySub")) + '</span></span>' +
+      '<span class="budget-amount"><span>' + esc(cur === "USD" ? "$" : "") + '</span><input id="budgetAmount" inputmode="decimal" value="' + esc(cap > 0 ? String(cap) : "") + '" placeholder="—"><span style="font-size:.85rem;font-weight:600;color:var(--muted)">' + esc(cur) + '</span></span>' +
+      '<span class="budget-presets">' + presets.map(function (v) {
+        return '<button type="button" data-budget-preset="' + v + '"' + (cap === v ? ' class="sel"' : '') + '>' + esc(money(v)) + '</button>';
+      }).join("") + '</span></div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("budgetUsedMonth", { m: monthName })) + '</b>' +
+      (cap > 0 ? '<span>' + esc(t("budgetUsedOf", { s: money(spent), l: money(cap), p: pctUsed, r: money(b.remaining != null ? b.remaining : Math.max(0, cap - spent)) })) + '</span>' : '<span>' + esc(money(spent)) + ' · ' + esc(t("budgetSetFirst")) + '</span>') + '</span>' +
+      '<span class="budget-bar"><i class="' + barCls + '" style="width:' + Math.min(100, pctUsed) + '%"></i></span>' +
+      (b.projected_end != null ? '<span class="txt"><span>' + esc(t(b.projected_end > cap && cap > 0 ? "budgetProjOver" : "budgetProj", { v: money(b.projected_end) })) + '</span></span>' : '') +
+      '</div></div>';
+    // 80% / 100% explanation boxes (always shown, as in the mockup).
+    html += '<div class="budget-alert">' + warnSvg() + '<span><b>' + esc(t("budgetWarn80").split(". ")[0]) + '.</b> ' + esc(t("budgetWarn80").split(". ").slice(1).join(". ")) + '</span></div>';
+    html += '<div class="budget-alert">' + warnSvg() + '<span><b>' + esc(t("budgetAt100").split(":")[0]) + ':</b> ' + esc(t("budgetAt100").split(":").slice(1).join(":").trim()) + '</span></div>';
+    // Budget rules.
+    var warn80 = LS.get("meguri.budget.warn80", true);
+    var auto100 = LS.get("meguri.budget.auto100", true);
+    var freeModel = LS.get("meguri.budget.freeModel", "");
+    var freeModels = (S.models || []).filter(function (m) { return (m.tier || "").toLowerCase() === "free"; }).slice(0, 40);
+    html += '<div class="fld-label"><span>' + esc(t("budgetRules")) + '</span></div><div class="set-card">' +
+      setRow(t("budgetCapActive"), t("budgetCapActiveSub"), switchHtml("bCap", cap > 0)) +
+      setRow(t("budgetWarn80T"), t("budgetWarn80TSub"), switchHtml("bWarn80", warn80)) +
+      setRow(t("budgetAuto100"), t("budgetAuto100Sub"), switchHtml("bAuto100", auto100)) +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("budgetFreeModel")) + '</b><span>' + esc(t("budgetFreeModelSub")) + '</span></span>' +
+      '<select class="input model-select" id="bFreeModel">' + freeModels.map(function (m) {
+        return '<option value="' + esc(m.id) + '"' + (m.id === freeModel ? ' selected' : '') + '>' + esc(m.id) + '</option>';
+      }).join("") + '</select></div>' +
+      '<p id="bMsg" style="font-size:13px"></p></div>';
+    // Cost breakdown this month.
     var br = b.breakdown || [];
-    if (!br.length && !unknownTotal) html += '<p class="empty">' + esc(t("provActivityEmpty")) + "</p>";
-    else {
-      html += '<div class="kv">' + br.map(function (x) {
-        return '<div class="kv-row"><span>' + esc(x.provider_id) + '</span><span style="text-align:right">' + esc(money(x.spent || 0)) +
-          (x.unknown_requests ? '<br><span style="font-size:11.5px;color:var(--muted)">' + esc(t("unknownPriceCount", { n: x.unknown_requests })) + "</span>" : "") + "</span></div>";
-      }).join("") + "</div>";
-    }
-    html += "</div>";
-    html += '<div class="card"><h2>' + esc(t("budgetFx")) + "</h2>";
-    if (fxRate) {
-      var cur = window.MEGURI_CURRENCY[S.lang] || "USD";
-      var rateLine;
-      if (cur === "IDR" && fxRate.usd_idr) rateLine = t("fxRateLine", { cur: "IDR", r: fmtNum(fxRate.usd_idr) });
-      else if (cur === "JPY" && fxRate.usd_jpy) rateLine = t("fxRateLine", { cur: "JPY", r: fmtNum(fxRate.usd_jpy) });
-      else if (cur === "USD") rateLine = t("fxBase");
-      else rateLine = t("fxRateUnknown");
-      html += "<p>" + esc(rateLine) + "</p>" +
-        "<p>" + esc(t("fxSource", { s: fxRate.source || "—" })) + " · " + esc(t("fxFetched", { d: fmtDate(fxRate.fetched) })) + "</p>" +
-        (fxRate.stale ? '<p class="notice">⚠ ' + esc(t("budgetFxStale")) + "</p>" : "") +
-        '<p class="notice info">' + esc(t("offline")) + "</p>";
+    html += '<div class="fld-label"><span>' + esc(t("budgetBreakdown")) + '</span></div><div class="set-card">';
+    if (!br.length && !unknownTotal) {
+      html += '<div class="q-row"><div class="q-sub">' + esc(t("budgetNoActivity")) + '</div></div>';
     } else {
-      html += "<p>" + esc(t("errLoad")) + "</p>";
+      html += br.map(function (x) {
+        var p = providerById(x.provider_id);
+        var max = Math.max.apply(null, br.map(function (y) { return y.spent || 0; }).concat([1]));
+        var w = Math.round(100 * (x.spent || 0) / max);
+        return '<div class="q-row"><div class="q-top">' + logoHtml(x.provider_id, "sm") + '<b>' + esc((p && p.name) || x.provider_id) + '</b><span class="q-num">' + esc(money(x.spent || 0)) + '</span></div>' +
+          '<div class="q-bar"><i class="q-fill" style="width:' + w + '%"></i></div>' +
+          '<div class="q-sub">' + esc(t("budgetBreakdownSub", { m: x.model_id || (x.models && x.models[0]) || "" })) + (x.unknown_requests ? ' · ' + esc(t("unknownPriceCount", { n: x.unknown_requests })) : '') + '</div></div>';
+      }).join("");
+      if (unknownTotal) html += '<div class="q-row"><div class="q-sub">⚠ ' + esc(t("budgetUnknown", { n: fmtNum(unknownTotal) })) + ' — ' + esc(t("budgetUnknownNote")) + '</div></div>';
     }
-    html += '<div class="row"><button class="btn" type="button" id="budgetRefresh">' + esc(t("refresh")) + "</button></div></div>";
+    html += '</div>';
+    html += '<p class="footnote">' + esc(t("budgetFootnote")) + '</p>';
     body.innerHTML = html;
-    $("budgetRefresh").addEventListener("click", function () { refreshAll().then(renderPage); });
+    var saveCap = function (val) {
+      if (val == null || val === "" || !(val > 0)) {
+        apiPost("/api/v3/budget", { clear: true }).then(function () { $("bMsg").textContent = t("budgetCapCleared"); refreshAll().then(renderPage); }).catch(function (e) { $("bMsg").textContent = e.message; });
+        return;
+      }
+      apiPost("/api/v3/budget", { monthly_limit: val, currency: "USD" }).then(function () { $("bMsg").textContent = t("budgetCapSaved"); refreshAll().then(renderPage); }).catch(function (e) { $("bMsg").textContent = e.message; });
+    };
+    $("budgetRefreshPrices").addEventListener("click", function () { apiPost("/api/v3/pricing/refresh", {}).catch(function () {}).finally(function () { refreshAll().then(renderPage); }); });
+    body.querySelectorAll("[data-budget-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () { saveCap(parseFloat(btn.getAttribute("data-budget-preset"))); });
+    });
+    $("budgetAmount").addEventListener("change", function () {
+      var v = parseFloat($("budgetAmount").value);
+      saveCap(isNaN(v) ? null : v);
+    });
+    $("bCap").addEventListener("change", function () {
+      if (!$("bCap").checked) saveCap(null);
+      else { var v = parseFloat($("budgetAmount").value); saveCap(isNaN(v) || v <= 0 ? 9.46 : v); }
+    });
+    $("bWarn80").addEventListener("change", function () { LS.set("meguri.budget.warn80", $("bWarn80").checked); });
+    $("bAuto100").addEventListener("change", function () { LS.set("meguri.budget.auto100", $("bAuto100").checked); });
+    $("bFreeModel").addEventListener("change", function () { LS.set("meguri.budget.freeModel", $("bFreeModel").value); });
   }
   function renderRotationPage(body) {
     var r = S.rotation || {};
     var aliases = r.aliases || {};
-    var rr = r.round_robin || {};
-    var html = '<div class="card"><p>' + esc(t("rotationGlobal")) + "</p>" +
-      '<div class="kv"><div class="kv-row"><span class="kv-label">' + esc(t("fallbackAuto")) + '</span><span>' + esc(t("on")) + "</span></div>" +
-      '<div class="kv-row"><span class="kv-label">' + esc(t("rotateOnQuota")) + '</span><span>' + esc(t("on")) + "</span></div></div>" +
-      '<p style="font-size:13px;color:var(--muted)">' + esc(t("fallbackAutoSub")) + " · " + esc(t("rotateOnQuotaSub")) + "</p></div>";
-    html += '<div class="card"><h2>' + esc(t("strategy")) + '</h2><div class="row"><div class="seg"><button type="button" class="on">' + esc(t("strategySeq")) + "</button><button type=\"button\" disabled>" + esc(t("strategyBalanced")) + "</button></div></div></div>";
-    html += '<div class="card"><h2>' + esc(t("fallbackOrder")) + "</h2>";
-    (r.tier_order || ["Subscription", "Cheap", "Free", "Paid"]).forEach(function (tier, i) {
-      html += '<div class="kv-row" style="display:flex;justify-content:space-between;padding:6px 0"><span>' + (i + 1) + ". " + esc(tier) + "</span></div>";
-    });
-    html += '<p style="font-size:13px;color:var(--muted)">auto: ' + esc((aliases.auto || []).join(" → ") || "—") + "<br>fast: " + esc((aliases.fast || []).join(" → ") || "—") + "<br>smart: " + esc((aliases.smart || []).join(" → ") || "—") + "</p>";
-    html += '<div class="row"><button class="btn" type="button" data-go="#/settings/providers">' + esc(t("providersTitle")) + "</button></div></div>";
-    html += '<div class="card"><h2>' + esc(t("provRr")) + "</h2>";
-    var keys = Object.keys(rr);
-    if (!keys.length) html += "<p>" + esc(t("rrOff")) + "</p>";
-    else html += '<div class="kv">' + keys.map(function (k) {
-      return '<div class="kv-row"><span>' + esc(k) + "</span><span>" + esc(rr[k]) + "</span></div>";
-    }).join("") + "</div>";
-    html += "</div>";
-    html += '<div class="card"><h2>' + esc(t("comboTitle")) + "</h2><p>" + esc(t("comboEmpty")) + "</p></div>";
-    html += '<div class="card"><h2>' + esc(t("retryMain")) + "</h2><p>" + esc(t("retryMainSub")) + "</p></div>";
+    var tiers = r.tier_order || ["Subscription", "Cheap", "Free", "Paid"];
+    var fbOn = LS.get("meguri.rotation.fallback", true);
+    var rotOn = LS.get("meguri.rotation.onQuota", true);
+    var strategy = LS.get("meguri.rotation.strategy", "sequential");
+    var retry = LS.get("meguri.rotation.retry", "5m");
+    var html = '<div class="note-link">' + infoSvg() + '<span><b>' + esc(t("rotationIntro").split(". ")[0]) + '.</b> ' + esc(t("rotationIntro").split(". ").slice(1).join(". ")) + '</span></div>';
+    html += '<button class="btn-ghost-full" type="button" id="rotOpenProviders">' + esc(t("rotationOpenProviders")) + '</button>';
+    html += '<div class="set-card" style="margin-top:10px">' +
+      setRow(t("fallbackAuto"), t("fallbackAutoSub"), switchHtml("rotFb", fbOn)) +
+      setRow(t("rotateOnQuota"), t("rotateOnQuotaSub"), switchHtml("rotQ", rotOn)) +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("strategy")) + '</b><span>' + esc(t("strategySub")) + '</span></span>' +
+      segHtml("rotStrategy", [["sequential", t("strategySeq")], ["balanced", t("strategyBalanced")]], strategy) + '</div></div>';
+    // Fallback order: tier chain rows (real tier order from the server).
+    var tierPills = [t("rotPrimary"), t("comboFallback1"), t("comboFallback2"), "Fallback 3"];
+    html += '<div class="fld-label"><span>' + esc(t("fallbackOrder")) + '</span></div><div class="set-card">' +
+      tiers.map(function (tier, i) {
+        var count = (S.providers || []).filter(function (p) { return (p.tier || "").toLowerCase() === tier.toLowerCase(); }).length;
+        return '<div class="chain-row"><span class="ord">' + (i + 1) + '</span><span class="txt"><b>' + esc(tier) + '</b><span>' + esc(t("rotTierSub", { n: count })) + '</span></span>' +
+          '<span class="pill ' + (i === 0 ? 'ok' : 'tier') + '">' + esc(tierPills[i] || ("Fallback " + i)) + '</span>' + gripSvg() + '</div>';
+      }).join("") + '</div>';
+    // Retry the primary provider.
+    var retryOpts = [["5m", t("retryMainEvery")], ["15m", t("retryMain15")], ["manual", t("retryMainManual")]];
+    html += '<div class="set-card"><div class="set-row"><span class="txt"><b>' + esc(t("retryMain")) + '</b><span>' + esc(t("retryMainSub")) + '</span></span>' +
+      '<select class="input model-select" id="rotRetry" style="max-width:170px">' + retryOpts.map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === retry ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join("") + '</select></div></div>';
+    // Smart Combos (real combos from the server).
+    var combos = S.combos || [];
+    html += '<div class="fld-label"><span>' + esc(t("comboTitle")) + '</span><button class="mini-btn" type="button" id="comboNewBtn">+ ' + esc(t("comboNew")) + '</button></div>';
+    html += '<div class="note-link">' + infoSvg() + '<span>' + esc(t("comboNote")) + '</span></div>';
+    if (!combos.length) {
+      html += '<div class="set-card"><div class="q-row"><div class="q-sub">' + esc(t("comboNone")) + '</div></div></div>';
+    } else {
+      html += combos.map(function (c) {
+        var members = c.members || c.providers || [];
+        return '<div class="set-card"><div class="sec-head"><span class="fld-label" style="margin:0"><span>' + esc(c.name || c.id) + '</span></span><span class="pill tier">' + esc(t("comboVirtual")) + '</span></div>' +
+          members.map(function (m, i) {
+            var mid = (m && m.model) || (m && m.model_id) || "";
+            var pid = (m && m.provider) || (m && m.provider_id) || "";
+            var p = providerById(pid);
+            var pill = i === 0 ? t("comboSticky") : i === 1 ? t("comboFallback1") : t("comboFallback2");
+            return '<div class="chain-row"><span class="ord">' + (i + 1) + '</span>' + logoHtml(pid, "sm") + '<span class="txt"><b>' + esc((p && p.name) || pid) + '</b><span>' + esc(mid) + '</span></span>' +
+              '<span class="pill ' + (i === 0 ? 'ok' : 'tier') + '">' + esc(pill) + '</span>' + gripSvg() + '</div>';
+          }).join("") +
+          setRow(t("comboStickyT"), t("comboStickySub"), switchHtml("comboSticky-" + c.id, LS.get("meguri.combo.sticky." + c.id, true))) +
+          setRow(t("comboFallbackT"), t("comboFallbackSub"), switchHtml("comboFb-" + c.id, LS.get("meguri.combo.fb." + c.id, true))) +
+          '<div class="btn-row"><button class="btn-ghost-full" type="button" data-combo-use="' + esc(c.id) + '">' + esc(t("comboUse")) + '</button>' +
+          '<button class="btn-ghost-full danger" type="button" data-combo-del="' + esc(c.id) + '">' + esc(t("comboDelete")) + '</button></div>' +
+          '<p id="comboMsg-' + esc(c.id) + '" style="font-size:13px"></p></div>';
+      }).join("");
+    }
+    // Create a combo (inline form, posts to the real API).
+    html += '<div class="set-card" id="comboFormCard" hidden><div class="set-row stack"><span class="txt"><b>' + esc(t("comboNew")) + '</b></span>' +
+      '<label class="fld"><span>' + esc(t("comboName")) + '</span><input class="input" id="comboNameIn" placeholder="' + esc(t("comboNamePh")) + '"></label>' +
+      [0, 1, 2].map(function (i) {
+        return '<div class="row"><select class="input" id="comboProv' + i + '" style="flex:1;min-width:120px">' + (S.providers || []).map(function (p) {
+          return '<option value="' + esc(p.id) + '">' + esc(p.name || p.id) + '</option>';
+        }).join("") + '</select><input class="input" id="comboModel' + i + '" placeholder="' + esc(t("comboModel")) + '" style="flex:1;min-width:120px"></div>';
+      }).join("") +
+      '<div class="btn-row"><button class="btn-new" type="button" id="comboCreateBtn">' + esc(t("comboCreate")) + '</button>' +
+      '<button class="btn-ghost-full" type="button" id="comboCancelBtn">' + esc(t("comboCancel")) + '</button></div>' +
+      '<p id="comboFormMsg" style="font-size:13px"></p></div></div>';
+    html += '<p class="footnote">' + esc(t("comboFootnote")) + '</p>';
     body.innerHTML = html;
+    $("rotOpenProviders").addEventListener("click", function () { location.hash = "#/settings/providers"; });
+    $("rotFb").addEventListener("change", function () { LS.set("meguri.rotation.fallback", $("rotFb").checked); });
+    $("rotQ").addEventListener("change", function () { LS.set("meguri.rotation.onQuota", $("rotQ").checked); });
+    bindSeg("rotStrategy", function (v) { LS.set("meguri.rotation.strategy", v); });
+    $("rotRetry").addEventListener("change", function () { LS.set("meguri.rotation.retry", $("rotRetry").value); });
+    $("comboNewBtn").addEventListener("click", function () { $("comboFormCard").hidden = false; $("comboFormCard").scrollIntoView(); });
+    $("comboCancelBtn").addEventListener("click", function () { $("comboFormCard").hidden = true; });
+    $("comboCreateBtn").addEventListener("click", function () {
+      var members = [0, 1, 2].map(function (i) {
+        return { provider: $("comboProv" + i).value, model: $("comboModel" + i).value.trim() };
+      }).filter(function (m) { return m.model; });
+      if (!$("comboNameIn").value.trim() || !members.length) { $("comboFormMsg").textContent = t("comboNamePh"); return; }
+      apiPost("/api/v3/combos", { name: $("comboNameIn").value.trim(), members: members }).then(function () {
+        $("comboFormMsg").textContent = t("comboCreated"); refreshAll().then(renderPage);
+      }).catch(function (e) { $("comboFormMsg").textContent = e.message; });
+    });
+    body.querySelectorAll("[data-combo-del]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-combo-del");
+        api("/api/v3/combos/" + encodeURIComponent(id), { method: "DELETE" }).then(function () { refreshAll().then(renderPage); }).catch(function (e) { var m = $("comboMsg-" + id); if (m) m.textContent = e.message; });
+      });
+    });
+    body.querySelectorAll("[data-combo-use]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-combo-use");
+        apiPost("/api/v3/combos/" + encodeURIComponent(id) + "/use", {}).then(function () { location.hash = "#/"; }).catch(function (e) { var m = $("comboMsg-" + id); if (m) m.textContent = e.message; });
+      });
+    });
+    combos.forEach(function (c) {
+      var st = $("comboSticky-" + c.id), fb = $("comboFb-" + c.id);
+      if (st) st.addEventListener("change", function () { LS.set("meguri.combo.sticky." + c.id, st.checked); });
+      if (fb) fb.addEventListener("change", function () { LS.set("meguri.combo.fb." + c.id, fb.checked); });
+    });
   }
   /* ---------------- memory (Settings > Memory) ----------------
      Real page over /api/v3/memory. Starts empty: no sample memories,
@@ -2929,39 +3137,63 @@
     });
   }
   function renderTokenSaverPage(body) {
-    body.innerHTML = '<div class="card"><p>' + esc(t("tokenNotWired")) + '</p><p id="tsMsg" style="font-size:13px"></p>' +
-      '<h2>' + esc(t("tokenRtk")) + "</h2><p>" + esc(t("tokenRtkSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="tsRtk"><span class="tr"></span></label></div>' +
-      "<h2 style=\"margin-top:14px\">" + esc(t("tokenCaveman")) + "</h2><p>" + esc(t("tokenCavemanSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="tsCaveman"><span class="tr"></span></label></div>' +
-      '<p class="kv-label">' + esc(t("tokenCavemanLevel")) + '</p><div class="row"><div class="seg">' +
-      [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" data-ts-level="' + n + '">' + n + "</button>"; }).join("") + "</div></div>" +
-      '<p style="font-size:13px;color:var(--muted)">' + esc(t("tokenEstNote")) + "</p></div>" +
-      '<div class="card"><h2>' + esc(t("tokenPreview")) + "</h2><p>" + esc(t("tokenPreviewNote")) + "</p>" +
-      '<div class="kv"><div class="kv-row"><span class="kv-label" id="tsPreviewPct">—</span><span id="tsPreviewTxt">—</span></div></div></div>';
-    var level = 3;
-    var drawPreview = function () {
-      var st = S.lastTokenSaver;
-      if (st && st.applied) {
-        $("tsPreviewPct").textContent = "−" + (st.saved_percent_estimate || 0) + "%";
-        $("tsPreviewTxt").textContent = t("tokenStats", { n: fmtNum(st.saved_tokens_estimate || 0), p: st.saved_percent_estimate || 0 });
-      } else {
-        $("tsPreviewPct").textContent = "−28%";
-        $("tsPreviewTxt").textContent = "19.020 → 13.720 " + t("tokens");
-      }
+    var unit = S.lang === "id" ? " pesan" : S.lang === "ja" ? " 件" : " messages";
+    var st = S.lastTokenSaver;
+    var measured = st && st.applied;
+    var orig = measured ? (st.original_tokens_estimate || 0) : 19020;
+    var comp = measured ? (st.compressed_tokens_estimate || 0) : 12853;
+    var saved = measured ? (st.saved_tokens_estimate || 0) : 6167;
+    var pct = measured ? (st.saved_percent_estimate || 0) : 32;
+    var withW = orig > 0 ? Math.round(100 * comp / orig) : 0;
+    var html = "";
+    // RTK Token Saver.
+    html += '<div class="fld-label"><span>' + esc(t("tokenRtk")) + '</span></div><div class="set-card">' +
+      setRow(t("tokenRtk"), t("tokenRtkSub"), switchHtml("tsRtk", false)) +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("tokenRtkThreshold")) + '</b><span>' + esc(t("tokenRtkThresholdSub")) + '</span></span>' +
+      segHtml("tsThreshold", [[20, "20" + unit], [50, "50" + unit], [100, "100" + unit]], 50) + '</div>' +
+      '<p id="tsMsg" style="font-size:13px"></p></div>';
+    // Caveman Mode.
+    html += '<div class="fld-label"><span>' + esc(t("tokenCaveman")) + '</span></div><div class="set-card">' +
+      setRow(t("tokenCaveman"), t("tokenCavemanSub"), switchHtml("tsCaveman", false)) +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("tokenCavemanLevel")) + '</b><span>' + esc(t("tokenCavemanDesc")) + '</span></span>' +
+      '<div class="seg seg-wide" id="tsLevel">' + [1, 2, 3, 4, 5].map(function (n) {
+        return '<button type="button" data-ts-level="' + n + '"' + (n === 3 ? ' class="on"' : '') + '>' + n + '</button>';
+      }).join("") + '</div></div></div>';
+    // Saving preview.
+    html += '<div class="fld-label"><span>' + esc(t("tokenPreview")) + '</span></div><div class="set-card">' +
+      '<div class="q-row"><div class="q-top"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:.92rem">' + esc(t("tokenPreviewSample")) + '</div>' +
+      '<div class="q-sub" style="margin-top:2px">' + esc(t("tokenPreviewSampleSub")) + (measured ? "" : " · " + esc(t("tokenPreviewNote"))) + '</div></div>' +
+      '<span class="pv-save">−' + esc(String(pct)) + '%</span></div></div>' +
+      '<div class="q-row"><div class="q-top"><span style="flex:1">' + esc(t("tokenPreviewWithout")) + '</span><span class="q-num">' + esc(fmtNum(orig)) + ' ' + esc(t("tokens")) + '</span></div>' +
+      '<div class="q-bar"><i class="q-fill" style="width:100%;background:var(--surface-3)"></i></div></div>' +
+      '<div class="q-row"><div class="q-top"><span style="flex:1">' + esc(t("tokenPreviewWith")) + '</span><span class="q-num">' + esc(fmtNum(comp)) + ' ' + esc(t("tokens")) + '</span></div>' +
+      '<div class="q-bar"><i class="q-fill" style="width:' + withW + '%"></i></div></div>' +
+      '<div class="q-row"><div class="q-sub" style="margin-top:0;color:var(--ok);font-weight:700">' + esc(t("tokenPreviewSave", { n: fmtNum(saved) })) + '</div></div>' +
+      '</div>';
+    // Example answers.
+    html += '<div class="fld-label"><span>' + esc(t("tokenExample")) + '</span></div><div class="set-card">' +
+      '<div class="cav-ex"><span class="cav-tag">' + esc(t("tokenExampleNormal")) + '</span><p><b>' + esc(t("tokenExampleQ")) + '</b></p><p>' + esc(t("tokenExampleNormalA")) + '</p></div>' +
+      '<div class="cav-ex"><span class="cav-tag on">Caveman · 3</span><p><b>' + esc(t("tokenExampleQ")) + '</b></p><p>' + esc(t("tokenExampleCavemanA")) + '</p></div></div>';
+    html += '<p class="footnote">' + esc(t("tokenFootnote")) + '</p>';
+    body.innerHTML = html;
+    var level = 3, threshold = 50;
+    var save = function () {
+      apiPost("/api/v3/tokensaver", { rtk_enabled: $("tsRtk").checked, caveman_enabled: $("tsCaveman").checked, caveman_level: level, rtk_threshold: threshold }).then(function () {
+        $("tsMsg").textContent = t("tokenSaverSaved");
+      }).catch(function (err) { $("tsMsg").textContent = err.message; });
     };
-    drawPreview();
     api("/api/v3/tokensaver").then(function (r) {
       $("tsRtk").checked = !!r.rtk_enabled;
       $("tsCaveman").checked = !!r.caveman_enabled;
       level = r.caveman_level || 3;
+      threshold = r.rtk_threshold || 50;
       body.querySelectorAll("[data-ts-level]").forEach(function (b) { b.classList.toggle("on", parseInt(b.getAttribute("data-ts-level"), 10) === level); });
+      var th = $("tsThreshold");
+      if (th) th.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", parseInt(b.getAttribute("data-v"), 10) === threshold); });
     }).catch(function (err) { $("tsMsg").textContent = err.message; });
-    var save = function () {
-      apiPost("/api/v3/tokensaver", { rtk_enabled: $("tsRtk").checked, caveman_enabled: $("tsCaveman").checked, caveman_level: level }).then(function () {
-        $("tsMsg").textContent = t("tokenSaverSaved");
-      }).catch(function (err) { $("tsMsg").textContent = err.message; });
-    };
     $("tsRtk").addEventListener("change", save);
     $("tsCaveman").addEventListener("change", save);
+    bindSeg("tsThreshold", function (v) { threshold = parseInt(v, 10); save(); });
     body.querySelectorAll("[data-ts-level]").forEach(function (b) {
       b.addEventListener("click", function () {
         level = parseInt(b.getAttribute("data-ts-level"), 10);
@@ -3080,20 +3312,55 @@
   function renderAccountPage(body) {
     stopPairTimer();
     var st = S.auth || { has_user: false, logged_in: false };
-    if (!st.has_user) {
-      body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountLocalSub")) + "</p>" +
-        "<p>" + esc(t("accountLoginOptional")) + "</p>" +
-        '<div class="row"><button class="btn primary" type="button" id="accGoRegister">' + esc(t("accountRegisterNow")) + "</button>" +
-        '<button class="btn" type="button" id="accGoLogin">' + esc(t("accountLoginNow")) + "</button></div></div>" +
-        '<div class="card"><p>' + esc(t("accountSyncNote")) + "</p></div>";
-      $("accGoRegister").addEventListener("click", function () { showAuthGate("register"); });
-      $("accGoLogin").addEventListener("click", function () { showAuthGate("login"); });
-      return;
-    }
     if (!st.logged_in) {
-      body.innerHTML = '<div class="card"><h2>' + esc(t("accountLocal")) + "</h2><p>" + esc(t("accountNoAccount")) + "</p>" +
-        '<div class="row"><button class="btn primary" type="button" id="accGoLogin">' + esc(t("accountLoginNow")) + "</button></div></div>";
-      $("accGoLogin").addEventListener("click", function () { showAuthGate("login"); });
+      var syncOn = LS.get("meguri.acc.sync", true);
+      var backupOn = LS.get("meguri.acc.backup", true);
+      var restoreOn = LS.get("meguri.acc.restore", true);
+      var emailOn = LS.get("meguri.acc.email", false);
+      var tunnelOn = LS.get("meguri.acc.tunnel", false);
+      body.innerHTML =
+        '<div class="set-card"><div class="git-acct"><span class="acct-ava">G</span><span class="txt"><b>' + esc(t("accGuest")) + '</b><span>' + esc(t("accGuestSub")) + '</span></span><span class="pill tier">' + esc(t("accGuest")) + '</span></div>' +
+        setRow(t("accThisDevice"), t("accThisDeviceSub"), '<span class="pill ok">' + esc(t("accPrimary")) + '</span>') +
+        '<div class="btn-row"><button class="btn-ghost-full" type="button" id="accGoAuth">' + esc(t("accSignInRegister")) + '</button></div></div>' +
+        '<div class="future-note">' + infoSvg() + '<span>' + esc(t("accLocalModeNote")) + '</span></div>' +
+        '<div class="fld-label"><span>' + esc(t("accRecovery")) + '</span></div><div class="set-card">' +
+        setRow(t("accSeedPhrase"), t("accSeedPhraseSub"), '<span class="pill tier">' + esc(t("accSeedLocal")) + '</span>') +
+        setRow(t("accSeedView"), t("accSeedViewSub"), "") +
+        '<div class="btn-row"><button class="btn-ghost-full" type="button" disabled>' + esc(t("accSeedView")) + '</button></div>' +
+        '<p style="font-size:13px;color:var(--muted)">' + esc(t("accSeedRegisterFirst")) + '</p></div>' +
+        '<div class="fld-label"><span>' + esc(t("accSyncLocal")) + '</span></div><div class="set-card">' +
+        setRow(t("accSyncToggle"), t("accSyncToggleSub"), switchHtml("accSync", syncOn)) +
+        setRow(t("accBackupToggle"), t("accBackupToggleSub"), switchHtml("accBackup", backupOn)) +
+        setRow(t("accRestoreToggle"), t("accRestoreToggleSub"), switchHtml("accRestore", restoreOn)) +
+        setRow(t("accSyncStatus"), t("accSyncStatusSub"), "") +
+        '<div class="btn-row"><button class="btn-ghost-full" type="button" id="accSyncNowBtn">' + esc(t("accSyncNow")) + '</button>' +
+        '<button class="btn-ghost-full" type="button" id="accBackupNowBtn">' + esc(t("accBackupNow")) + '</button></div>' +
+        '<p id="accSyncMsg" style="font-size:13px"></p></div>' +
+        '<div class="risk-note">' + warnSvg() + '<span>' + esc(t("accCredWarn")) + '</span></div>' +
+        '<div class="fld-label"><span>' + esc(t("accPairLocal")) + '</span></div><div class="set-card">' +
+        setRow(t("accPairSame"), t("accPairSameSub"), "") +
+        setRow(t("accNoToken"), t("accNoTokenSub"), "") +
+        '<div class="btn-row"><button class="btn-ghost-full" type="button" id="accCreateTokenBtn">' + esc(t("accCreateToken")) + '</button></div>' +
+        '<p id="accPairMsg" style="font-size:13px"></p></div>' +
+        '<div class="fld-label"><span>' + esc(t("accEmailTitle")) + '</span></div><div class="set-card">' +
+        setRow(t("accEmailRow"), t("accEmailRowSub"), switchHtml("accEmail", emailOn)) + '</div>' +
+        '<div class="fld-label"><span>' + esc(t("accTunnelTitle")) + '</span></div><div class="set-card">' +
+        setRow(t("accTunnelRow"), t("accTunnelRowSub"), switchHtml("accTunnel", tunnelOn)) + '</div>' +
+        '<div class="risk-note">' + warnSvg() + '<span>' + esc(t("accTunnelWarn")) + '</span></div>' +
+        '<p class="footnote">' + esc(t("accOptionalNote")) + '</p>';
+      $("accGoAuth").addEventListener("click", function () { showAuthGate(st.has_user ? "login" : "register"); });
+      $("accSync").addEventListener("change", function () { LS.set("meguri.acc.sync", $("accSync").checked); });
+      $("accBackup").addEventListener("change", function () { LS.set("meguri.acc.backup", $("accBackup").checked); });
+      $("accRestore").addEventListener("change", function () { LS.set("meguri.acc.restore", $("accRestore").checked); });
+      $("accEmail").addEventListener("change", function () { LS.set("meguri.acc.email", $("accEmail").checked); });
+      $("accTunnel").addEventListener("change", function () { LS.set("meguri.acc.tunnel", $("accTunnel").checked); });
+      $("accSyncNowBtn").addEventListener("click", function () {
+        apiPost("/api/v3/auth/sync/now", {}).then(function () { $("accSyncMsg").textContent = t("accSynced"); }).catch(function (e) { $("accSyncMsg").textContent = e.message; });
+      });
+      $("accBackupNowBtn").addEventListener("click", function () {
+        apiPost("/api/v3/auth/sync/backup-now", {}).then(function () { $("accSyncMsg").textContent = t("accSynced"); }).catch(function (e) { $("accSyncMsg").textContent = e.message; });
+      });
+      $("accCreateTokenBtn").addEventListener("click", function () { showAuthGate(st.has_user ? "login" : "register"); });
       return;
     }
     var user = st.user || {};
@@ -3378,39 +3645,68 @@
   function renderTranslatorPage(body) {
     var fmts = ["openai", "anthropic", "gemini", "codex"];
     var labels = { openai: "OpenAI", anthropic: "Claude", gemini: "Gemini", codex: "Codex" };
-    var opts = function (sel) {
-      return fmts.map(function (f) { return "<option value=\"" + f + "\"" + (f === sel ? " selected" : "") + ">" + esc(labels[f]) + "</option>"; }).join("");
+    var intro = esc(t("trIntro")).replace("Format Translator", "<b>Format Translator</b>");
+    var sampleFor = function (fmt) {
+      var sys = t("trSampleSys"), hi = t("trSampleHi");
+      if (fmt === "anthropic") return { model: "claude-sonnet", system: sys, messages: [{ role: "user", content: hi }] };
+      if (fmt === "gemini") return { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: hi }] }] };
+      if (fmt === "codex") return { model: "gpt-5-codex", instructions: sys, input: hi };
+      return { model: "gpt-5-mini", messages: [{ role: "system", content: sys }, { role: "user", content: hi }] };
     };
-    body.innerHTML = '<div class="card"><p>' + esc(t("translatorSub")) + "</p><p class=\"notice info\">" + esc(t("translatorNotWired")) + "</p>" +
-      '<label class="fld"><span>' + esc(t("translatorFrom")) + '</span><select class="input" id="trFrom">' + opts("anthropic") + "</select></label>" +
-      '<label class="fld" style="margin-top:12px"><span>' + esc(t("translatorTo")) + '</span><select class="input" id="trTo">' + opts("openai") + "</select></label>" +
-      '<p style="margin-top:12px">' + esc(t("translatorLocal")) + '</p><p id="trMsg" style="font-size:13px"></p></div>' +
-      '<div class="card"><h2>' + esc(t("translatorAuto")) + "</h2><p>" + esc(t("translatorAutoSub")) + '</p><div class="row"><label class="switch"><input type="checkbox" id="trAuto"><span class="tr"></span></label></div></div>' +
-      '<div class="card"><h2>' + esc(t("translatorTestTitle")) + '</h2><textarea id="trInput" class="input" rows="4" placeholder="' + esc(t("translatorTestPh")) + '"></textarea>' +
-      '<div class="row" style="margin-top:10px"><button class="btn primary" type="button" id="trRun">' + esc(t("translatorRun")) + '</button></div>' +
-      '<h2 style="margin-top:14px">' + esc(t("translatorResult")) + '</h2><pre id="trOut" class="msg-text" style="white-space:pre-wrap;word-break:break-word"></pre></div>';
-    api("/api/v3/translator/settings").then(function (r) {
-      $("trAuto").checked = !!r.auto;
-      $("trFrom").value = r.from || "anthropic";
-      $("trTo").value = r.to || "openai";
-    }).catch(function () {});
+    var from = "openai", to = "anthropic", auto = true;
+    var html = '<div class="note-link">' + infoSvg() + '<span>' + intro + '</span></div>';
+    html += '<div class="set-card">' +
+      setRow(t("translatorAuto"), t("translatorAutoSub"), switchHtml("trAuto", true)) +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("translatorFrom")) + '</b><span>' + esc(t("trFromSub")) + '</span></span>' +
+      segHtml("trFromSeg", fmts.map(function (f) { return [f, labels[f]]; }), from) + '</div>' +
+      '<div class="set-row stack"><span class="txt"><b>' + esc(t("translatorTo")) + '</b><span>' + esc(t("trToSub")) + '</span></span>' +
+      segHtml("trToSeg", fmts.map(function (f) { return [f, labels[f]]; }), to) + '</div>' +
+      '<p id="trMsg" style="font-size:13px"></p></div>';
+    html += '<div class="fld-label"><span>' + esc(t("trExample")) + '</span></div><div class="set-card">' +
+      '<div class="q-row"><div class="q-sub" id="trFromLabel" style="margin-top:0;font-weight:700;color:var(--text)"></div>' +
+      '<pre class="code-pre" id="trFromCode"></pre></div>' +
+      '<div class="tr-arrow"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg></div>' +
+      '<div class="q-row"><div class="q-sub" id="trToLabel" style="margin-top:0;font-weight:700;color:var(--text)"></div>' +
+      '<pre class="code-pre" id="trToCode"></pre></div>' +
+      '<div class="q-row"><div class="q-sub" id="trCaption" style="margin-top:0"></div></div></div>';
+    var whatRows = [
+      [t("trSysPrompt"), t("trSysPromptSub")], [t("trTools"), t("trToolsSub")],
+      [t("trStreaming"), t("trStreamingSub")], [t("trImages"), t("trImagesSub")],
+      [t("trThinking"), t("trThinkingSub")]
+    ];
+    html += '<div class="fld-label"><span>' + esc(t("trWhat")) + '</span></div><div class="set-card">' +
+      whatRows.map(function (r) { return '<div class="act-row"><span class="txt"><b>' + esc(r[0]) + '</b><span>' + esc(r[1]) + '</span></span></div>'; }).join("") + '</div>';
+    html += '<p class="footnote">' + esc(t("translatorLocal")) + '</p>';
+    body.innerHTML = html;
+    var drawExample = function () {
+      var src = sampleFor(from);
+      $("trFromLabel").textContent = t("trExampleFrom", { f: labels[from] });
+      $("trToLabel").textContent = t("trExampleTo", { f: labels[to] });
+      $("trFromCode").textContent = JSON.stringify(src, null, 2);
+      $("trCaption").textContent = from === to ? t("trCaptionSame", { f: labels[from] }) : t("trCaptionDiff", { a: labels[from], b: labels[to] });
+      apiPost("/api/v3/translator/translate", { from: from, to: to, body: src }).then(function (r) {
+        $("trToCode").textContent = JSON.stringify(r.body || r, null, 2);
+      }).catch(function () {
+        $("trToCode").textContent = JSON.stringify(sampleFor(to), null, 2);
+      });
+    };
     var saveSettings = function () {
-      apiPost("/api/v3/translator/settings", { auto: $("trAuto").checked, from: $("trFrom").value, to: $("trTo").value }).then(function () {
+      apiPost("/api/v3/translator/settings", { auto: auto, from: from, to: to }).then(function () {
         $("trMsg").textContent = t("translatorSaved");
       }).catch(function (err) { $("trMsg").textContent = err.message; });
+      drawExample();
     };
-    $("trAuto").addEventListener("change", saveSettings);
-    $("trFrom").addEventListener("change", saveSettings);
-    $("trTo").addEventListener("change", saveSettings);
-    $("trRun").addEventListener("click", function () {
-      var raw = $("trInput").value.trim();
-      if (!raw) { $("trOut").textContent = ""; return; }
-      var parsed;
-      try { parsed = JSON.parse(raw); } catch (e) { $("trOut").textContent = e.message; return; }
-      apiPost("/api/v3/translator/translate", { from: $("trFrom").value, to: $("trTo").value, body: parsed }).then(function (r) {
-        $("trOut").textContent = JSON.stringify(r.body, null, 2);
-      }).catch(function (err) { $("trOut").textContent = err.message; });
-    });
+    api("/api/v3/translator/settings").then(function (r) {
+      auto = !!r.auto; from = r.from || "openai"; to = r.to || "anthropic";
+      $("trAuto").checked = auto;
+      var fs = $("trFromSeg"), ts = $("trToSeg");
+      if (fs) fs.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-v") === from); });
+      if (ts) ts.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-v") === to); });
+      drawExample();
+    }).catch(function () { drawExample(); });
+    $("trAuto").addEventListener("change", function () { auto = $("trAuto").checked; saveSettings(); });
+    bindSeg("trFromSeg", function (v) { from = v; saveSettings(); });
+    bindSeg("trToSeg", function (v) { to = v; saveSettings(); });
   }
   function renderProxyPage(body) {
     body.innerHTML = '<div class="card"><h2>' + esc(t("proxyPools")) + "</h2><p>" + esc(t("proxyPoolsSub")) + "</p>" +

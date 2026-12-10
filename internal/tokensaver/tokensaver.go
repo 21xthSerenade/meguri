@@ -37,10 +37,14 @@ type Settings struct {
 	// CavemanLevel is 1-5 (default 3). Out-of-range values are
 	// clamped on load, never rejected.
 	CavemanLevel int `json:"caveman_level"`
+	// RTKThreshold is the history length (messages) above which RTK
+	// starts condensing: 20, 50 or 100 (default 50). Shorter
+	// histories are sent whole.
+	RTKThreshold int `json:"rtk_threshold"`
 }
 
 func DefaultSettings() Settings {
-	return Settings{RTKEnabled: false, CavemanEnabled: false, CavemanLevel: 3}
+	return Settings{RTKEnabled: false, CavemanEnabled: false, CavemanLevel: 3, RTKThreshold: 50}
 }
 
 func (s Settings) clamped() Settings {
@@ -50,13 +54,19 @@ func (s Settings) clamped() Settings {
 	if s.CavemanLevel > 5 {
 		s.CavemanLevel = 5
 	}
+	switch s.RTKThreshold {
+	case 20, 50, 100:
+	default:
+		s.RTKThreshold = 50
+	}
 	return s
 }
 
 const (
-	settingRTK     = "tokensaver:rtk_enabled"
-	settingCaveman = "tokensaver:caveman_enabled"
-	settingLevel   = "tokensaver:caveman_level"
+	settingRTK       = "tokensaver:rtk_enabled"
+	settingCaveman   = "tokensaver:caveman_enabled"
+	settingLevel     = "tokensaver:caveman_level"
+	settingThreshold = "tokensaver:rtk_threshold"
 )
 
 // Load reads the settings from the SQLite settings KV. A nil DB
@@ -78,6 +88,12 @@ func Load(ctx context.Context, d *db.DB) Settings {
 			st.CavemanLevel = n
 		}
 	}
+	if v, found, err := d.GetSetting(ctx, settingThreshold); err == nil && found {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			st.RTKThreshold = n
+		}
+	}
 	return st.clamped()
 }
 
@@ -93,7 +109,10 @@ func Save(ctx context.Context, d *db.DB, st Settings) error {
 	if err := d.SetSetting(ctx, settingCaveman, boolStr(st.CavemanEnabled)); err != nil {
 		return err
 	}
-	return d.SetSetting(ctx, settingLevel, fmt.Sprintf("%d", st.CavemanLevel))
+	if err := d.SetSetting(ctx, settingLevel, fmt.Sprintf("%d", st.CavemanLevel)); err != nil {
+		return err
+	}
+	return d.SetSetting(ctx, settingThreshold, fmt.Sprintf("%d", st.RTKThreshold))
 }
 
 func boolStr(b bool) string {
@@ -259,7 +278,7 @@ func Apply(msgs []providers.Message, st Settings) ([]providers.Message, Stats) {
 	}
 	out := msgs
 	stats := Stats{Applied: true, OriginalTokens: EstimateMessages(msgs)}
-	if st.RTKEnabled {
+	if st.RTKEnabled && len(msgs) > st.RTKThreshold {
 		var s Stats
 		out, s = Compress(out)
 		stats.RTKApplied = s.RTKApplied

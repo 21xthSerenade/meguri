@@ -120,12 +120,29 @@ func TestApplyCavemanMergesIntoExistingSystem(t *testing.T) {
 
 func TestApplyRTKAndCavemanTogether(t *testing.T) {
 	long := strings.Repeat("Wordy sentence here. ", 30)
-	in := append(msgs(long, long, long, long, long, long), providers.Message{Role: "user", Content: "last question"})
-	out, stats := Apply(in, Settings{RTKEnabled: true, CavemanEnabled: true, CavemanLevel: 3})
+	// 25 messages clears the 20-message threshold, so RTK condenses.
+	in := append(msgs(long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long, long), providers.Message{Role: "user", Content: "last question"})
+	out, stats := Apply(in, Settings{RTKEnabled: true, CavemanEnabled: true, CavemanLevel: 3, RTKThreshold: 20})
 	if !stats.RTKApplied || !stats.CavemanApplied {
 		t.Errorf("both should apply: %+v", stats)
 	}
 	if out[0].Role != "system" {
 		t.Errorf("caveman system prompt should be first: %+v", out)
+	}
+}
+
+// RTK must not condense a history shorter than the threshold, even
+// when enabled: the threshold is the "start condensing after" point.
+func TestApplyRTKThresholdGate(t *testing.T) {
+	long := strings.Repeat("Wordy sentence here. ", 30)
+	in := append(msgs(long, long, long), providers.Message{Role: "user", Content: "last question"})
+	_, stats := Apply(in, Settings{RTKEnabled: true, RTKThreshold: 20})
+	if stats.RTKApplied {
+		t.Errorf("RTK should not apply below the threshold: %+v", stats)
+	}
+	// An out-of-range threshold snaps to the 50 default.
+	st := Settings{RTKThreshold: 7}.clamped()
+	if st.RTKThreshold != 50 {
+		t.Errorf("threshold should clamp to 50, got %d", st.RTKThreshold)
 	}
 }
